@@ -61,6 +61,14 @@ Each run:
    other. When the required checks pass it squash-merges, then starts **Release** (tag and
    publish) and **CI** (staging, then production).
 
+   In forge mode (the project's push mirror is on), Stratum refuses promotions, so the
+   script merges the accepted change in Stratum instead, once its required checks pass
+   (SI-316). The mirror's push of that merge changes `package.json` on `main`, which
+   starts **Release** and **CI**. The policy's required approval still applies, and the
+   release token's own does not count, so a forge-mode run ends by naming the change for a
+   maintainer to approve and merge on its page. See
+   [Forge mode cutover: Releases](forge-mode-cutover.md#releases).
+
 **What waits for a person:** a release whose notes include `Breaking` or `Removed` entries.
 Autopilot opens that PR with the `release-hold` label and doesn't merge it. Merging it
 publishes as usual, and no release is cut until it's resolved.
@@ -71,7 +79,8 @@ publishes as usual, and no release is cut until it's resolved.
 gates, and opens, merges and publishes nothing.
 
 **It needs** the repository secret `STRATUM_API_TOKEN`: a Stratum token that may create
-workspaces and changes on `@stratum/stratum` and promote them. Without it the cut fails and
+workspaces and changes on `@stratum/stratum` and promote them, and in forge mode merge them,
+which takes a person's token: an agent credential cannot merge. Without it the cut fails and
 opens the `release-blocked` issue.
 
 ### When a release is blocked

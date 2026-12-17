@@ -13,14 +13,23 @@
  *      exactly the gated commit plus those files, stopping if the answer
  *      carries no tree to check;
  *   3. opens a change and waits for its gates to accept it;
- *   4. promotes it to a draft pull request, and prints the PR for the
- *      workflow, which marks it ready and merges it once its checks are green.
+ *   4. lands it, which depends on where the project merges:
+ *      - layer mode (GitHub is the source of truth): promotes it to a draft
+ *        pull request and prints the PR for the workflow, which marks it ready
+ *        and merges it once its checks are green;
+ *      - forge mode (a push mirror is on, SI-316): Stratum refuses every
+ *        promotion, so it waits for the change's required checks and merges it
+ *        in Stratum. The mirror's push of that merge to GitHub `main` changes
+ *        `package.json`, which starts release.yml. A held release is left for a
+ *        person to approve and merge.
  *
  * Run with: node --experimental-strip-types scripts/release-stratum.ts
  *
  * Environment:
  *   STRATUM_API_TOKEN   token that may create workspaces, changes and promote
- *                       on the project (required; never printed)
+ *                       on the project, and in forge mode merge there, which
+ *                       takes a person's token, not an agent's (required;
+ *                       never printed)
  *   STRATUM_URL         default https://app.usestratum.dev; an override must be
  *                       https with no user name or password in it, and
  *                       redirects are refused, so the token goes nowhere else
@@ -28,8 +37,10 @@
  *   VERSION             the planned version, e.g. 0.8.1 (required)
  *   PLANNED_SHA         the main commit the release was gated on (required)
  *   PR_BODY             pull request body (optional)
- *   GITHUB_OUTPUT       when set, `url`, `number`, `change` and `moved` are
- *                       written there
+ *   HOLD                why the release waits for a person (optional); in forge
+ *                       mode a held release is not merged
+ *   GITHUB_OUTPUT       when set, `url`, `number`, `change`, `moved` and, in
+ *                       forge mode, `merged` are written there
  *
  * It only reads the working tree and talks to Stratum; it never pushes to git.
  */
@@ -195,6 +206,279 @@ function reportCleanup(failures: string[]): void {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * A Stratum API answer that was not a success. The message is the same one the
+ * script has always printed; `status` and `code` let a caller tell one
+ * refusal from another without parsing it.
+ */
+export class StratumApiError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+  readonly body: unknown;
+
+  constructor(method: string, path: string, status: number, text: string) {
+    super(`${method} ${path} answered ${status}: ${text.slice(0, 500)}`);
+    this.name = "StratumApiError";
+    this.status = status;
+    let body: unknown;
+    try {
+      body = text ? JSON.parse(text) : undefined;
+    } catch {
+      body = undefined;
+    }
+    this.body = body;
+    const code = (body as { code?: unknown } | undefined)?.code;
+    this.code = typeof code === "string" ? code : undefined;
+  }
+
+  /** The answer's `reasons`, for a merge blocked by branch protection. */
+  get reasons(): string[] {
+    const reasons = (this.body as { reasons?: unknown } | undefined)?.reasons;
+    return Array.isArray(reasons) ? reasons.filter((r): r is string => typeof r === "string") : [];
+  }
+}
+
+/**
+ * Whether the project merges in Stratum (forge mode: its push mirror is on) or
+ * on GitHub (layer mode). Reading the mirror takes a project admin, which the
+ * release token need not be, so any refusal or failure answers "unknown" and
+ * the caller asks the promotion instead, which refuses a forge-mode project
+ * with `409 PUSH_MIRROR_ENABLED` before it does anything.
+ */
+export async function projectMergeMode(
+  api: StratumApi,
+  projectPath: string,
+): Promise<"forge" | "layer" | "unknown"> {
+  try {
+    const answer = await api<{ mirror?: { enabled?: unknown } | null }>(
+      "GET",
+      `/api/projects/${projectPath}/mirror`,
+    );
+    if (answer.mirror === null) return "layer";
+    if (answer.mirror === undefined || typeof answer.mirror.enabled !== "boolean") return "unknown";
+    return answer.mirror.enabled ? "forge" : "layer";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * What a merge's branch-protection reasons mean for the wait (SI-316). The
+ * reasons are the server's own words from `src/merge/protection.ts`, which
+ * knows which checks the policy requires; the script does not repeat that
+ * list. Anything not known to be pending or an approval counts as a failed
+ * gate, so an unfamiliar reason stops the release instead of waiting on it.
+ */
+export function mergeBlock(reasons: string[]): {
+  pending: string[];
+  approvals: string[];
+  failed: string[];
+} {
+  const pending: string[] = [];
+  const approvals: string[] = [];
+  const failed: string[] = [];
+  for (const reason of reasons) {
+    if (
+      reason === "Evaluation is still pending" ||
+      /^Required check '.+' is (queued|still running)$/.test(reason) ||
+      /^Required check '.+' has not been reported for the evaluated revision/.test(reason)
+    ) {
+      pending.push(reason);
+    } else if (/^Requires \d+ approvals?, has \d+$/.test(reason)) {
+      approvals.push(reason);
+    } else {
+      failed.push(reason);
+    }
+  }
+  return { pending, approvals, failed };
+}
+
+export interface LandOptions {
+  /** The project as `namespace/slug`, URL-encoded, and as written by people. */
+  projectPath: string;
+  projectRef: string;
+  changeId: string;
+  version: string;
+  /** Stratum's origin, for links to the change page. */
+  base: string;
+  /** Why the release waits for a person, if it does. */
+  hold?: string;
+  prBody?: string;
+  /** How long to wait for the required checks in forge mode. */
+  checksTimeoutMs?: number;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  log?: (line: string) => void;
+}
+
+export type LandResult =
+  | { kind: "promoted"; url: string; number: number }
+  | { kind: "merged"; commit?: string }
+  | { kind: "held" }
+  | { kind: "moved"; reason: string };
+
+/**
+ * Land an accepted release change: promote it in layer mode, merge it in
+ * Stratum in forge mode. Throws, with a message that says what a person
+ * should do, whenever it stops without landing it and the change was not
+ * simply overtaken by `main`.
+ */
+export async function landRelease(api: StratumApi, options: LandOptions): Promise<LandResult> {
+  const mode = await projectMergeMode(api, options.projectPath);
+  if (mode === "forge") return mergeInStratum(api, options);
+  let promoted: { github?: { pullRequestUrl?: string; pullRequestNumber?: number } };
+  try {
+    promoted = await api("POST", `/api/changes/${encodeURIComponent(options.changeId)}/github-pr`, {
+      title: `chore(release): v${options.version}`,
+      ...(options.prBody ? { body: options.prBody } : {}),
+      draft: true,
+    });
+  } catch (error) {
+    if (
+      error instanceof StratumApiError &&
+      error.status === 409 &&
+      error.code === "PUSH_MIRROR_ENABLED"
+    ) {
+      return mergeInStratum(api, options);
+    }
+    throw error;
+  }
+  const url = promoted.github?.pullRequestUrl;
+  const number = promoted.github?.pullRequestNumber;
+  if (!url || number === undefined) {
+    throw new Error(
+      `promotion answered without a pull request: ${JSON.stringify(promoted).slice(0, 300)}`,
+    );
+  }
+  return { kind: "promoted", url, number };
+}
+
+/**
+ * Forge mode: merge the accepted change in Stratum once its required checks
+ * pass. The merge route is asked, not a copy of the policy: it answers 403
+ * `PROTECTION_BLOCKED` with the reasons while checks are queued or running,
+ * which is the wait, and merges as soon as nothing blocks. Checks read back
+ * from GitHub Actions can take minutes after the change is accepted.
+ */
+async function mergeInStratum(api: StratumApi, options: LandOptions): Promise<LandResult> {
+  const { changeId, version } = options;
+  const page = `${options.base}/changes/${changeId}`;
+  const log = options.log ?? ((line: string) => console.log(line));
+  if (options.hold) {
+    log(
+      `::notice::v${version} is held for a person: ${options.hold}. Change ${changeId} is accepted and was not merged: a maintainer reads its CHANGELOG.md section, approves it and merges it at ${page}. The push mirror's push to main then publishes the release.`,
+    );
+    return { kind: "held" };
+  }
+  const sleepFor = options.sleep ?? sleep;
+  const now = options.now ?? Date.now;
+  const timeoutMs = options.checksTimeoutMs ?? 70 * 60 * 1000;
+  const pollMs = options.pollMs ?? 30_000;
+  const deadline = now() + timeoutMs;
+  const path = `/api/changes/${encodeURIComponent(changeId)}/merge`;
+  let waitingOn: string[] = [];
+  for (;;) {
+    try {
+      const merged = await api<{
+        merged?: boolean;
+        commit?: string;
+        postMerge?: { status?: string };
+      }>("POST", path);
+      if (merged.merged !== true) {
+        throw new Error(
+          `the merge of change ${changeId} answered without merging: ${JSON.stringify(merged).slice(0, 300)}`,
+        );
+      }
+      if (merged.postMerge?.status === "reverted") {
+        throw new Error(
+          `change ${changeId} merged${merged.commit ? ` as ${merged.commit}` : ""}, then Stratum's post-merge check reverted it, so v${version} does not ship. See ${page}`,
+        );
+      }
+      return merged.commit ? { kind: "merged", commit: merged.commit } : { kind: "merged" };
+    } catch (error) {
+      if (!(error instanceof StratumApiError)) throw error;
+      const outcome = mergeRefusal(error, options, page);
+      if (outcome.kind === "moved") return outcome;
+      waitingOn = outcome.waitingOn;
+    }
+    if (now() >= deadline) {
+      throw new Error(
+        `change ${changeId} could not merge within ${Math.round(timeoutMs / 60_000)} minutes; still waiting on: ${waitingOn.join("; ")}. Nothing was merged. See ${page}`,
+      );
+    }
+    log(`Waiting to merge change ${changeId}: ${waitingOn.join("; ")}`);
+    await sleepFor(pollMs);
+  }
+}
+
+/**
+ * What one refused merge means: wait and ask again, the release was
+ * overtaken, or (thrown) a stop that needs a person.
+ */
+function mergeRefusal(
+  error: StratumApiError,
+  options: LandOptions,
+  page: string,
+): { kind: "wait"; waitingOn: string[] } | { kind: "moved"; reason: string } {
+  const { changeId, version, projectRef } = options;
+  // An agent credential is refused outright (401), and a token without write
+  // access gets 403 or 404. The merge rights are not widened for the release:
+  // the secret has to be a token that may merge.
+  if (
+    error.status === 401 ||
+    error.status === 404 ||
+    (error.status === 403 && error.code !== "PROTECTION_BLOCKED")
+  ) {
+    throw new Error(
+      `STRATUM_API_TOKEN may not merge change ${changeId} (${error.status}${error.code ? ` ${error.code}` : ""}). In forge mode the release merges in Stratum, which takes a person's API token with write access to ${projectRef}; agent credentials cannot merge. Set the secret to such a token, or have a maintainer merge the change at ${page}. Nothing was merged.`,
+    );
+  }
+  if (error.status === 409 && error.code === "MERGE_FROZEN") {
+    throw new Error(
+      `merges are frozen on ${projectRef}, so change ${changeId} was not merged. Run Release Autopilot again once the freeze is lifted, or merge the change at ${page} then.`,
+    );
+  }
+  // `main` advanced after the change was evaluated: like `moved` before the
+  // change opened, the next run cuts the release again from the new main.
+  if (error.status === 409 && error.code === "STALE_BASE") {
+    return {
+      kind: "moved",
+      reason: `main advanced after change ${changeId} was evaluated, so it was not merged.`,
+    };
+  }
+  if (error.status === 409 && error.code === "EVALUATION_PENDING") {
+    return { kind: "wait", waitingOn: ["evaluation is still pending"] };
+  }
+  // Could not read a freeze, the base or the workspace just now: ask again.
+  if (
+    error.status >= 500 ||
+    (error.status === 409 && error.code === "WORKSPACE_UNVERIFIABLE") ||
+    error.code === "BASE_UNVERIFIABLE" ||
+    error.code === "MERGE_FREEZE_UNVERIFIABLE"
+  ) {
+    return { kind: "wait", waitingOn: [`Stratum answered ${error.status}; trying again`] };
+  }
+  if (error.status === 403 && error.code === "PROTECTION_BLOCKED") {
+    const block = mergeBlock(error.reasons);
+    if (block.failed.length > 0) {
+      throw new Error(
+        `change ${changeId} cannot merge: ${block.failed.join("; ")}. v${version} was not released. See ${page}`,
+      );
+    }
+    if (block.pending.length > 0) return { kind: "wait", waitingOn: block.pending };
+    if (block.approvals.length > 0) {
+      throw new Error(
+        `v${version}'s change ${changeId} passed its gates and required checks, but it needs an approval to merge (${block.approvals.join("; ")}), and the release token's own approval does not count. A maintainer approves it and merges it at ${page}; the push mirror's push to main then publishes the release. Nothing was merged.`,
+      );
+    }
+    throw new Error(
+      `change ${changeId} was refused by branch protection with no reason given. See ${page}`,
+    );
+  }
+  throw error;
+}
+
 async function main(): Promise<void> {
   const token = required("STRATUM_API_TOKEN");
   const base = stratumBase(process.env.STRATUM_URL);
@@ -222,9 +506,7 @@ async function main(): Promise<void> {
       throw new Error(`${method} ${path} answered with a redirect, which is refused`);
     }
     const text = await response.text();
-    if (!response.ok) {
-      throw new Error(`${method} ${path} answered ${response.status}: ${text.slice(0, 500)}`);
-    }
+    if (!response.ok) throw new StratumApiError(method, path, response.status, text);
     return (text ? JSON.parse(text) : {}) as T;
   };
 
@@ -341,23 +623,41 @@ async function main(): Promise<void> {
     );
   }
 
-  const promoted = await api<{ github?: { pullRequestUrl?: string; pullRequestNumber?: number } }>(
-    "POST",
-    `/api/changes/${encodeURIComponent(changeId)}/github-pr`,
-    {
-      title: `chore(release): v${version}`,
-      ...(process.env.PR_BODY ? { body: process.env.PR_BODY } : {}),
-      draft: true,
-    },
-  );
-  const url = promoted.github?.pullRequestUrl;
-  const number = promoted.github?.pullRequestNumber;
-  if (!url || number === undefined) {
-    throw new Error(
-      `promotion answered without a pull request: ${JSON.stringify(promoted).slice(0, 300)}`,
-    );
+  const landed = await landRelease(api, {
+    projectPath,
+    projectRef,
+    changeId,
+    version,
+    base,
+    ...(process.env.HOLD ? { hold: process.env.HOLD } : {}),
+    ...(process.env.PR_BODY ? { prBody: process.env.PR_BODY } : {}),
+  });
+  switch (landed.kind) {
+    case "promoted":
+      output({
+        moved: "false",
+        change: changeId,
+        url: landed.url,
+        number: String(landed.number),
+      });
+      return;
+    case "merged":
+      output({ moved: "false", change: changeId, merged: "true" });
+      console.log(
+        `::notice::v${version} merged in Stratum${landed.commit ? ` as ${landed.commit}` : ""}; the push mirror's push to main starts Release and CI.`,
+      );
+      return;
+    case "held":
+      output({ moved: "false", change: changeId, merged: "false" });
+      return;
+    case "moved":
+      reportCleanup(
+        await discardRelease(api, { projectId, workspace: workspace.workspace, changeId }),
+      );
+      output({ moved: "true", change: changeId, merged: "false" });
+      console.log(`::notice::${landed.reason} The next run starts again.`);
+      return;
   }
-  output({ moved: "false", change: changeId, url, number: String(number) });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

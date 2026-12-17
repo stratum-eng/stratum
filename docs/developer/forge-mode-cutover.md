@@ -47,7 +47,7 @@ the dry run.
 - [ ] Stratum runs on its own Cloudflare account (SI-170).
 - [ ] `@stratum/stratum` is a pinned backup project and a restore drill has passed (SI-165). See the [backup and restore runbook](../runbooks/backup-restore.md).
 - [ ] The [break-glass runbook](../runbooks/break-glass-self-hosting.md) has been rehearsed on staging, with a row in its rehearsal log (SI-164).
-- [ ] The release pipeline runs on Stratum (SI-166).
+- [ ] Release Autopilot merges release changes in Stratum in forge mode (SI-316), and `STRATUM_API_TOKEN` is a person's API token with write access to `@stratum/stratum`, not an agent credential: an agent credential cannot merge.
 - [ ] Dependency updates reach Stratum as changes, as [mirror pull requests](../user-guide/mirror-pull-requests.md). Dependabot's updates to manifests and lockfiles are imported without a person once the mirror's **Import dependency updates automatically** setting is on (SI-120, [Dependency updates](../user-guide/mirror-pull-requests.md#dependency-updates)); decide whether to turn it on at step 6.
 
 Also ready before the day, found while writing this runbook:
@@ -87,7 +87,11 @@ What keeps running on GitHub, and needs watching there:
   Stratum merge has no merged pull request on GitHub, so it posts nothing.
   Stratum notes the deploy on the change page instead, within about five
   minutes of the deploy (SI-296).
-- **Releases.** Not covered: see step 6 and SI-166.
+- **Releases.** Release Autopilot merges each release change in Stratum
+  (SI-316), and the mirror's push of that merge starts **Release**. The project
+  requires an approval the release token's own does not count for, so each
+  release waits for a maintainer to approve and merge it on its change page:
+  see [Releases](#releases).
 - **Workshop.** Stays off until it merges in Stratum: the merge pass for
   forge mode is built in the Workshop's own repository and waits to be merged
   there and called from this one (SI-297).
@@ -549,7 +553,7 @@ branches back to one line, and roll back once the mirror is `ok`. A mirror that
 can't be brought back to `ok` means the rollback stops here: Stratum stays the
 place merges happen, still frozen, until it can.
 
-### 6. Keep deploys on GitHub Actions, and stop releases
+### 6. Keep deploys and releases on GitHub Actions
 
 #### Deploys
 
@@ -583,47 +587,65 @@ Leave **Deploy Production** (`deploy-production.yml`) and **D1 Migrate**
 read GitHub `main`, which now follows every Stratum merge, and the break-glass
 runbook refers to the first.
 
-Save the workflows' states, so the rollback below turns back on only what was
-on:
-
-```bash
-gh workflow list -R "$REPO" --all --json name,path,state > workflows-before.json
-```
-
 #### Releases
 
-**Not possible yet:** Stratum has no release pipeline. Release Autopilot cuts a
-release by promoting a Stratum change to a GitHub pull request
-(`scripts/release-stratum.ts`), and in forge mode Stratum refuses every
-promotion with `409 PUSH_MIRROR_ENABLED`. Tracked in SI-166, which is a
-prerequisite. Rewrite this part when SI-166 lands.
+Release Autopilot keeps cutting releases, in Stratum (SI-316). It prepares the
+release on GitHub Actions as before and hands it to
+`scripts/release-stratum.ts`, which commits it to a Stratum workspace, opens a
+change and waits for it to be `accepted`. Then:
 
-Until then, turn Release Autopilot off, so it does not open a
-`release-blocked` issue every day:
+- In forge mode Stratum refuses every promotion (`409 PUSH_MIRROR_ENABLED`),
+  so the script merges the change in Stratum instead. It reads the project's
+  mirror first; if the token may not read it (that takes a project admin), it
+  asks for the promotion, and that refusal is the answer. It then asks
+  `POST /api/changes/:id/merge` until the merge goes through, waiting up to 70
+  minutes while the merge is refused only because required checks are queued,
+  running or not yet reported: the checks from GitHub Actions arrive minutes
+  after the change is accepted.
+- The merge lands on Stratum's `main`, the mirror pushes it to GitHub `main`,
+  and because it changes `package.json` that push starts **Release**
+  (`release.yml`), which tags and publishes, and **CI - Main Branch**, which
+  deploys.
+- A failed check, a failed gate or a stuck check stops the run without a merge,
+  and the failed run opens or updates the `release-blocked` issue, as before.
+- `merge.requiredApprovals: 1` applies to release changes too, and the author's
+  own approval does not count, so with the release token as the author every
+  release waits for a person. Once the checks pass, the run stops with an error
+  that names the change and its page: a maintainer other than the token's user
+  approves the change there and merges it. The run's failure opens the
+  `release-blocked` issue, which is the notice; it closes when that release
+  publishes.
+- A held release (`Breaking` or `Removed` entries) is not merged: the run
+  leaves the change `accepted` and says so. A maintainer reads its
+  `CHANGELOG.md` section, approves it and merges it.
+- Merging takes a person's token. If `STRATUM_API_TOKEN` is an agent credential,
+  or has no write access to the project, the merge is refused and the run stops
+  saying so. Nothing widens merge rights for releases.
+- If `main` moves after the change is evaluated, the merge is refused as stale,
+  the script rejects the change and deletes its workspace, and the next run cuts
+  the release again.
 
-```bash
-gh workflow disable release-autopilot.yml -R "$REPO"
-```
+Leave the release workflows as they are: nothing on GitHub changes for this
+step. Release Autopilot's scheduled runs stay off (`RELEASE_AUTOPILOT` from step
+1) until step 7 turns them back on.
 
 **Check:**
 
 ```bash
 gh workflow list -R "$REPO" --all --json name,state \
-  --jq '.[] | select(.name == "CI - Main Branch" or .name == "Release Autopilot") | "\(.name): \(.state)"'
+  --jq '.[] | select(.name == "CI - Main Branch" or .name == "Release Autopilot" or .name == "Release") | "\(.name): \(.state)"'
 # CI - Main Branch: active
-# Release Autopilot: disabled_manually
+# Release Autopilot: active
+# Release: active
 ```
 
-The deploys themselves are checked in step 7.
+The deploys themselves are checked in step 7. The first release after the
+switch is the release check: its Autopilot run ends at the approval error with
+the change's page, a maintainer approves and merges it there, and **Release**
+runs on the mirror's push and publishes the tag and the GitHub release.
 
-**Rollback:** turn Release Autopilot back on if it was on before step 6:
-
-```bash
-if jq -e 'any(.[]; .path == ".github/workflows/release-autopilot.yml" and .state == "active")' \
-    workflows-before.json > /dev/null; then
-  gh workflow enable release-autopilot.yml -R "$REPO"
-fi
-```
+**Rollback:** nothing to undo. In layer mode the script promotes the release
+change to a pull request, as before the switch.
 
 ### 7. Merge the first change through Stratum
 
@@ -666,6 +688,12 @@ today in the [cutover log](#cutover-log).
    approval, has 0".
 4. The second maintainer approves it (`stratum change review <id> --verdict approve`), and it merges (`stratum change merge <id>`).
 5. Announce that merging is open, in Stratum only.
+6. Turn Release Autopilot's scheduled runs back on, now that merges are open
+   (step 1 turned them off; the Workshop stays off, see gap 8):
+
+   ```bash
+   gh variable set RELEASE_AUTOPILOT --body on -R "$REPO"
+   ```
 
 **Check:**
 
@@ -693,7 +721,8 @@ The mirror is `ok` with `lastPushedSha` equal to GitHub's `main`. The newest
 **CI - Main Branch** run is for that commit, started by `push`, and finished
 `success` with its staging and production deploy jobs run, not skipped. Production
 reports that commit, Stratum lists no new deployment, and the last command
-prints nothing: this change's checks pull request is closed. In the dry run, `ci.yml`'s deploy jobs skip (they run only in
+prints nothing: this change's checks pull request is closed. `gh variable list -R "$REPO"`
+shows `RELEASE_AUTOPILOT` as `on`. In the dry run, `ci.yml`'s deploy jobs skip (they run only in
 `stratum-eng/stratum`) and staging reports its own commit, so there the check
 is that the run started at all, for the mirrored commit, and its **Test** job
 passed.
@@ -773,12 +802,15 @@ wrong before the cutover.
    merged as PR #911 on Dec 17, 2026. `.stratum/ci.yaml` comes out in step 0, because its listed steps
    would block every merge while the executor is paused.
 
-1. **No release pipeline on Stratum (SI-166).** Release Autopilot promotes a
+1. **Releases in forge mode: done (SI-316).** Release Autopilot promoted a
    change to cut a release, which forge mode refuses with
-   `409 PUSH_MIRROR_ENABLED`. Until SI-166 lands, no tested way to cut a
-   release exists after the switch. Tags are part of it: a project's remote does
-   not accept tag pushes, so release tags made on GitHub stay on the mirror
-   only.
+   `409 PUSH_MIRROR_ENABLED`. It now merges the release change in Stratum once
+   its required checks pass, and the mirror's push of that merge starts
+   `release.yml`. Each release still waits for a maintainer's approval, which
+   the policy requires and the release token cannot give itself: see
+   [Releases](#releases). Tags stay a GitHub matter: `release.yml` tags the
+   commit on GitHub, and a project's remote does not accept tag pushes, so
+   release tags stay on the mirror only (SI-166).
 2. **Security scanning stays on GitHub Actions.** The dependency audit and the
    gitleaks scan keep running in `security.yml` on each change's draft checks
    pull request, and reach the change page through `github_checks`. Neither is
