@@ -107,6 +107,14 @@ appends it to that file itself, creating the file with its header if it's missin
 earlier rows as they are. That file is where the trend toward the bars across models, prompts and
 budgets is read.
 
+**Launch bar status (SI-321).** `npm run launch-bar:status` prints the recall bar and both cost
+figures in one table: the newest row of [launch-bar-runs.md](launch-bar-runs.md), and the newest
+weekly AI review cost report from production, read through the Stratum API. Each is judged against
+`launch-bar.json` as it is now, and a model that differs between the eval and production is named.
+The production read needs a token that can read `@stratum/stratum`, in `STRATUM_API_TOKEN` or in a
+file only you can read, passed as `--token-file`. Without one the production row reads unknown and
+the eval rows still print.
+
 **Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
 that reviewer's budget unless a flag says otherwise: the reviewer job's time (above; 120 seconds a
 call under `--budget inline`, the longest a policy allows), 100,000 diff characters and 16,000 output tokens, since a reasoning model spends its thinking from the
