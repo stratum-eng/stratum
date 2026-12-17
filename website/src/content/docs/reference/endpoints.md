@@ -75,7 +75,9 @@ body must confirm the exact path:
 
 Returns `202 Accepted` with `{ "status": "deleting", "jobId": "del_…" }` — the
 cascade runs asynchronously and is idempotent/resumable. A mismatched `confirm`
-returns `400`; a non-owner returns `404`.
+returns `400`; a non-owner returns `404`. The owner's agent tokens count as the
+owner here; the `deletion.requested` audit entry then records the agent (actor
+type `agent`, with the owner's id) rather than a person.
 
 ### Move a project into an organization
 `POST /api/projects/{namespace}/{slug}/move`
