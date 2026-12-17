@@ -599,27 +599,46 @@ export function policyEntries(text: string): PolicyEntries {
 }
 
 /**
- * The `.stratum/policy.yaml` entries the dry run's scratch project needs,
- * from production's file (this working tree's), as YAML to paste.
+ * Whether a ruleset `ref_name` entry names `refs/heads/main`: the default
+ * branch, every ref, or a name or fnmatch pattern that matches it (`*` within
+ * one path segment, `**` across them, `?` one character), as GitHub reads them.
  */
+export function refPatternMatchesMain(pattern: unknown): boolean {
+  if (typeof pattern !== "string") return false;
+  if (pattern === "~DEFAULT_BRANCH" || pattern === "~ALL") return true;
+  const source = pattern
+    .split(/(\*\*|\*|\?)/)
+    .map((part) =>
+      part === "**"
+        ? ".*"
+        : part === "*"
+          ? "[^/]*"
+          : part === "?"
+            ? "[^/]"
+            : part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
+    )
+    .join("");
+  return new RegExp(`^${source}$`).test("refs/heads/main");
+}
+
 /**
- * Whether a branch ruleset applies to `main`: its `ref_name` conditions
- * include the default branch, every branch or `refs/heads/main` by name, and
- * exclude none of them. A ruleset with the right name but scoped to another
- * branch protects nothing the cutover relies on.
+ * Whether a branch ruleset applies to `main`: some `ref_name` include matches
+ * it and no exclude does. A ruleset with the right name but scoped away from
+ * `main` protects nothing the cutover relies on.
  */
 export function rulesetCoversMain(ruleset: Record<string, unknown>): boolean {
   if (ruleset.target !== undefined && ruleset.target !== "branch") return false;
   const refName = asObject(field(ruleset.conditions, "ref_name"));
-  const include = asArray(refName?.include);
-  const exclude = asArray(refName?.exclude);
-  const names = ["~DEFAULT_BRANCH", "~ALL", "refs/heads/main"];
   return (
-    include.some((name) => names.includes(name as string)) &&
-    !exclude.some((name) => ["~DEFAULT_BRANCH", "refs/heads/main"].includes(name as string))
+    asArray(refName?.include).some(refPatternMatchesMain) &&
+    !asArray(refName?.exclude).some(refPatternMatchesMain)
   );
 }
 
+/**
+ * The `.stratum/policy.yaml` entries the dry run's scratch project needs,
+ * from production's file (this working tree's), as YAML to paste.
+ */
 export function scratchPolicyEntries(productionPolicy: string): string {
   const entries = policyEntries(productionPolicy);
   const doc: Record<string, unknown> = {};

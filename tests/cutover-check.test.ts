@@ -22,6 +22,7 @@ import {
   parseArgs,
   parseGhInclude,
   readToken,
+  refPatternMatchesMain,
   resolveTarget,
   rulesetCoversMain,
   runChecks,
@@ -1225,6 +1226,24 @@ describe("step checks", () => {
     expect(rulesetCoversMain(ruleset(["~ALL"], ["~DEFAULT_BRANCH"]))).toBe(false);
     expect(rulesetCoversMain(ruleset(["~ALL"], [], "tag"))).toBe(false);
     expect(rulesetCoversMain({})).toBe(false);
+    // Patterns, as GitHub reads them.
+    expect(rulesetCoversMain(ruleset(["refs/heads/*"]))).toBe(true);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/heads/*"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/heads/ma?n"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/**"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["~ALL"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/heads/release/*"]))).toBe(true);
+  });
+
+  it("matches ref patterns against refs/heads/main", () => {
+    expect(refPatternMatchesMain("refs/heads/main")).toBe(true);
+    expect(refPatternMatchesMain("refs/heads/m*")).toBe(true);
+    expect(refPatternMatchesMain("refs/*/main")).toBe(true);
+    expect(refPatternMatchesMain("refs/**")).toBe(true);
+    expect(refPatternMatchesMain("refs/heads/main2")).toBe(false);
+    expect(refPatternMatchesMain("refs/*")).toBe(false);
+    expect(refPatternMatchesMain("refs/heads/ma.n")).toBe(false);
+    expect(refPatternMatchesMain(7)).toBe(false);
   });
 
   it("step-5: the mirror is on, ok and level with both mains; the sync refusal is by hand", async () => {
