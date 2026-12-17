@@ -8,8 +8,9 @@
  * the injected `fetch`. GitHub is only read with `gh api -i <path>`, through
  * the injected `gh`: no `-X`, `-f`, `-F` or `--input`, so `gh` sends GET, and
  * the runner pins it to github.com (see `ghEnvironment`).
- * Every path is built from the validated `--project` and `--repo` parts and
- * fixed text. A check that needs a person to look, or that would write (a
+ * Every path is built from the validated `--project`, `--repo` and `--change`
+ * parts, ids GitHub gave as numbers, and fixed text (production's repository,
+ * read with gh alone in a dry run). A check that needs a person to look, or that would write (a
  * POST that is expected to be refused, say), is printed as "by hand".
  *
  * No I/O of its own, so tests/cutover-check.test.ts drives it with stubs. The
@@ -591,7 +592,7 @@ class Reader {
     return oid ? { oid } : { error: "Stratum's branches list has no main" };
   }
 
-  async protectMain(): Promise<{ ruleset?: Record<string, unknown>; error?: string }> {
+  async protectMain(): Promise<{ ruleset?: Record<string, unknown>; id?: number; error?: string }> {
     const list = await this.gh(this.repoPath("/rulesets?per_page=100"));
     if (list.status !== 200) return { error: describeFailure(list, "the repository's rulesets") };
     const found = asArray(list.body).find((ruleset) => field(ruleset, "name") === "Protect Main");
@@ -600,7 +601,21 @@ class Reader {
     const reply = await this.gh(this.repoPath(`/rulesets/${id}`));
     const ruleset = asObject(reply.body);
     if (reply.status !== 200 || !ruleset) {
-      return { error: describeFailure(reply, "the Protect Main ruleset") };
+      return { id, error: describeFailure(reply, "the Protect Main ruleset") };
+    }
+    return { ruleset, id };
+  }
+
+  /**
+   * A ruleset by the id that `rules/branches/main` gives a rule. With
+   * `includes_parents`, so a ruleset set on the organization is found too.
+   */
+  async rulesetById(id: number): Promise<{ ruleset?: Record<string, unknown>; error?: string }> {
+    if (!Number.isSafeInteger(id) || id <= 0) return { error: `ruleset id ${id} is not an id` };
+    const reply = await this.gh(this.repoPath(`/rulesets/${id}?includes_parents=true`));
+    const ruleset = asObject(reply.body);
+    if (reply.status !== 200 || !ruleset) {
+      return { error: describeFailure(reply, `ruleset ${id}`) };
     }
     return { ruleset };
   }
@@ -655,18 +670,24 @@ export function policyEntries(text: string): PolicyEntries {
  * `/main` matches), and `[...]` character classes (`[!...]` or `[^...]`
  * negated).
  */
-export function refPatternMatchesMain(pattern: unknown): boolean {
+export function refPatternMatchesMain(pattern: unknown): boolean | undefined {
   if (typeof pattern !== "string") return false;
   if (pattern === "~DEFAULT_BRANCH" || pattern === "~ALL") return true;
-  return fnmatchRegExp(pattern).test("refs/heads/main");
+  // undefined: a pattern this reading can't turn into an expression (a
+  // `[z-a]` range, say), so whether it names main is for a person to see.
+  return fnmatchRegExp(pattern)?.test("refs/heads/main");
 }
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 }
 
-/** An fnmatch pattern (path mode) as an anchored regular expression. */
-export function fnmatchRegExp(pattern: string): RegExp {
+/**
+ * An fnmatch pattern (path mode) as an anchored regular expression, or
+ * undefined when the pattern makes no valid one (a `[z-a]` range): never a
+ * throw, since the pattern comes from GitHub's reply.
+ */
+export function fnmatchRegExp(pattern: string): RegExp | undefined {
   let source = "";
   let i = 0;
   while (i < pattern.length) {
@@ -709,21 +730,27 @@ export function fnmatchRegExp(pattern: string): RegExp {
     source += escapeRegExp(char);
     i += 1;
   }
-  return new RegExp(`^${source}$`);
+  try {
+    return new RegExp(`^${source}$`);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * Whether a branch ruleset applies to `main`: some `ref_name` include matches
  * it and no exclude does. A ruleset with the right name but scoped away from
- * `main` protects nothing the cutover relies on.
+ * `main` protects nothing the cutover relies on. undefined when the answer
+ * turns on a pattern that can't be read, which is for a person to check.
  */
-export function rulesetCoversMain(ruleset: Record<string, unknown>): boolean {
+export function rulesetCoversMain(ruleset: Record<string, unknown>): boolean | undefined {
   if (ruleset.target !== undefined && ruleset.target !== "branch") return false;
   const refName = asObject(field(ruleset.conditions, "ref_name"));
-  return (
-    asArray(refName?.include).some(refPatternMatchesMain) &&
-    !asArray(refName?.exclude).some(refPatternMatchesMain)
-  );
+  const included = asArray(refName?.include).map(refPatternMatchesMain);
+  const excluded = asArray(refName?.exclude).map(refPatternMatchesMain);
+  if (excluded.includes(true)) return false;
+  if (!included.includes(true)) return included.includes(undefined) ? undefined : false;
+  return excluded.includes(undefined) ? undefined : true;
 }
 
 /**
@@ -1097,6 +1124,14 @@ async function checkPolicyMatchesWorkingTree(ctx: Context): Promise<void> {
     if (!sameSet(ourWorkflows, theirWorkflows)) {
       problems.push(`github_checks.workflows is [${theirWorkflows.join(", ")}]`);
     }
+    // The whole entry, as printed above: equal, or absent from both.
+    const ourDeadline = ours.githubChecks?.deadlineMs;
+    const theirDeadline = theirs.githubChecks.deadlineMs;
+    if (ourDeadline !== theirDeadline) {
+      problems.push(
+        `github_checks.deadlineMs is ${theirDeadline === undefined ? "absent" : JSON.stringify(theirDeadline)}, expected ${ourDeadline === undefined ? "none" : JSON.stringify(ourDeadline)}`,
+      );
+    }
   }
   const ourRequired = asArray(ours.merge?.requiredChecks);
   const theirRequired = asArray(theirs.merge?.requiredChecks);
@@ -1265,12 +1300,22 @@ async function checkWorkflowSecrets(ctx: Context): Promise<void> {
   );
 }
 
+/** `repos/<production's repository>` plus `suffix`: fixed text, never from the arguments. */
+function productionRepoPath(suffix: string): string {
+  return `repos/${PRODUCTION_REPO}${suffix}`;
+}
+
+/**
+ * The latest `ci.yml` run on main: of the target repository, or with
+ * `repoPath` of another (production's, in a dry run). Read with gh only.
+ */
 async function latestMainRun(
   ctx: Context,
   event?: "push",
+  repoPath: (suffix: string) => string = (suffix) => ctx.read.repoPath(suffix),
 ): Promise<{ run?: Record<string, unknown>; error?: string }> {
   const query = `?branch=main${event ? `&event=${event}` : ""}&per_page=1`;
-  const reply = await ctx.read.gh(ctx.read.repoPath(`/actions/workflows/ci.yml/runs${query}`));
+  const reply = await ctx.read.gh(repoPath(`/actions/workflows/ci.yml/runs${query}`));
   if (reply.status !== 200) return { error: describeFailure(reply, "ci.yml's runs") };
   const run = asObject(asArray(field(reply.body, "workflow_runs"))[0]);
   return run ? { run } : { error: "ci.yml has no run on main" };
@@ -1291,11 +1336,15 @@ function runConclusion(run: Record<string, unknown>): { ok: boolean; detail: str
     : { ok: false, detail: `the latest run (${sha}) concluded ${conclusion ?? "nothing"}` };
 }
 
-async function runJobs(ctx: Context, run: Record<string, unknown>): Promise<Map<string, string>> {
+async function runJobs(
+  ctx: Context,
+  run: Record<string, unknown>,
+  repoPath: (suffix: string) => string = (suffix) => ctx.read.repoPath(suffix),
+): Promise<Map<string, string>> {
   const jobs = new Map<string, string>();
   const id = run.id;
-  if (typeof id !== "number") return jobs;
-  const reply = await ctx.read.gh(ctx.read.repoPath(`/actions/runs/${id}/jobs?per_page=100`));
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return jobs;
+  const reply = await ctx.read.gh(repoPath(`/actions/runs/${id}/jobs?per_page=100`));
   for (const job of asArray(field(reply.body, "jobs"))) {
     const name = asString(field(job, "name"));
     if (name)
@@ -1383,13 +1432,47 @@ async function checkDeploysStillRun(ctx: Context): Promise<void> {
   ctx.emit(ok ? "pass" : "fail", "CI - Main Branch on main", detail, BEFORE);
   if (ok) await checkDeployJobs(ctx, run, BEFORE);
   if (!ctx.target.production) {
+    await checkProductionDeploysInDryRun(ctx);
     ctx.emit(
       "by hand",
       "Production deploys",
-      `the deploy box counts production's CI - Main Branch on ${PRODUCTION_REPO}, not the scratch repository's`,
+      `the deploy box counts production's CI - Main Branch on ${PRODUCTION_REPO}, not the scratch repository's; tick it from the line above`,
       BEFORE,
     );
   }
+}
+
+/**
+ * In a dry run, production's own latest CI - Main Branch run on main, which
+ * is the run the deploy box counts. Read with gh only, from a fixed path:
+ * no Stratum request, so the token goes nowhere. Never a fail: production's
+ * CI doesn't block the dry run, and `--production`'s preflight fails on it.
+ */
+async function checkProductionDeploysInDryRun(ctx: Context): Promise<void> {
+  const check = `Production's CI - Main Branch on main (${PRODUCTION_REPO})`;
+  const { run, error } = await latestMainRun(ctx, undefined, productionRepoPath);
+  if (!run) {
+    ctx.emit("by hand", check, `${error ?? "no run"}; check it on ${PRODUCTION_REPO}`, BEFORE);
+    return;
+  }
+  const { ok, detail } = runConclusion(run);
+  if (!ok) {
+    ctx.emit("by hand", check, `${detail}; the deploy box is not ticked yet`, BEFORE);
+    return;
+  }
+  const jobs = await runJobs(ctx, run, productionRepoPath);
+  const deploys = ["Deploy to Staging", "Deploy to Production"].map(
+    (name) => `${name} ${jobs.get(name) ?? "not in the run"}`,
+  );
+  const deployed = ["Deploy to Staging", "Deploy to Production"].every(
+    (name) => jobs.get(name) === "success",
+  );
+  ctx.emit(
+    deployed ? "pass" : "by hand",
+    check,
+    `${detail}; ${deploys.join(", ")}${deployed ? "" : "; the deploy box is not ticked yet"}`,
+    BEFORE,
+  );
 }
 
 async function readFreeze(
@@ -1554,9 +1637,105 @@ async function step0(ctx: Context): Promise<void> {
   }
 }
 
+/** A ruleset's `ref_name` holds a pattern that makes no valid expression. */
+const REF_PATTERN_UNREAD =
+  "one of its ref_name patterns can't be read (a malformed range such as [z-a]); check on the ruleset's settings page that it applies to main";
+
 /** GitHub leaves `bypass_actors` out of a ruleset its caller can't edit. */
 const BYPASS_UNSEEN =
   "GitHub's reply has no bypass_actors list, which it leaves out when your gh sign-in can't edit the ruleset; check the bypass list on the ruleset's settings page";
+
+/** Who may bypass a ruleset that locks `main`: nobody (step 1), or only the App (step 4). */
+type BypassRule = { kind: "none" } | { kind: "app"; appId: number | undefined };
+
+/** A ruleset's bypass list against step 1's or step 4's expectation. */
+function bypassVerdict(
+  ruleset: Record<string, unknown>,
+  rule: BypassRule,
+): { status: Status; detail: string } {
+  if (!Array.isArray(ruleset.bypass_actors)) return { status: "by hand", detail: BYPASS_UNSEEN };
+  const bypass = ruleset.bypass_actors as unknown[];
+  const canBypass = JSON.stringify(ruleset.current_user_can_bypass ?? null);
+  if (rule.kind === "none") {
+    const ok = bypass.length === 0 && ruleset.current_user_can_bypass === "never";
+    return {
+      status: ok ? "pass" : "fail",
+      detail: `${bypass.length} bypass actors, current_user_can_bypass ${canBypass}${ok ? "" : '; expected none and "never"'}`,
+    };
+  }
+  const { appId } = rule;
+  const only = bypass[0];
+  const ok =
+    appId !== undefined &&
+    bypass.length === 1 &&
+    field(only, "actor_id") === appId &&
+    field(only, "actor_type") === "Integration" &&
+    field(only, "bypass_mode") === "always" &&
+    ruleset.current_user_can_bypass === "never";
+  return {
+    status: ok ? "pass" : "fail",
+    detail: ok
+      ? `only App ${appId}, always; "never" for you`
+      : `${JSON.stringify(bypass).slice(0, 160)}, current_user_can_bypass ${canBypass}; expected only App ${appId ?? "?"} (Integration, always) and "never"`,
+  };
+}
+
+/**
+ * The ids of the rulesets that put the `update` rule on `main`, from
+ * `rules/branches/main` (each rule names its `ruleset_id`), and whether some
+ * `update` rule named none.
+ */
+export function updateRulesetIds(rules: unknown): { ids: number[]; unattributed: boolean } {
+  const ids: number[] = [];
+  let unattributed = false;
+  for (const rule of asArray(rules)) {
+    if (field(rule, "type") !== "update") continue;
+    const id = field(rule, "ruleset_id");
+    if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) {
+      if (!ids.includes(id)) ids.push(id);
+    } else unattributed = true;
+  }
+  return { ids, unattributed };
+}
+
+/**
+ * Steps 1 and 4 check Protect Main's bypass list, but the `update` lock may
+ * come from another ruleset, whose own bypass list decides who can still
+ * push. Each such ruleset's list is checked the same way.
+ */
+async function checkUpdateRulesets(
+  ctx: Context,
+  rules: unknown,
+  protectMainId: number | undefined,
+  rule: BypassRule,
+  source: string,
+): Promise<void> {
+  const { ids, unattributed } = updateRulesetIds(rules);
+  if (unattributed) {
+    ctx.emit(
+      "by hand",
+      "Bypass on the update ruleset",
+      "GitHub's rules for main name no ruleset_id for an update rule; find the ruleset that carries it and check its bypass list on its settings page",
+      source,
+    );
+  }
+  for (const id of ids) {
+    if (id === protectMainId) continue;
+    const { ruleset, error } = await ctx.read.rulesetById(id);
+    if (!ruleset) {
+      ctx.emit("fail", `Bypass on ruleset ${id}`, `it carries the update rule; ${error}`, source);
+      continue;
+    }
+    const name = JSON.stringify(clip(asString(ruleset.name) ?? "?", 60));
+    const { status, detail } = bypassVerdict(ruleset, rule);
+    ctx.emit(
+      status,
+      `Bypass on ruleset ${id} ${name}`,
+      `it carries the update rule, not Protect Main: ${detail}`,
+      source,
+    );
+  }
+}
 
 async function step1(ctx: Context): Promise<void> {
   const source = "Step 1 Check";
@@ -1572,20 +1751,14 @@ async function step1(ctx: Context): Promise<void> {
       source,
     );
   }
-  const { ruleset, error } = await ctx.read.protectMain();
+  const { ruleset, id, error } = await ctx.read.protectMain();
   if (!ruleset) ctx.emit("fail", "Protect Main bypass", error ?? "missing", source);
-  else if (!Array.isArray(ruleset.bypass_actors)) {
-    ctx.emit("by hand", "Protect Main bypass", BYPASS_UNSEEN, source);
-  } else {
-    const bypass = ruleset.bypass_actors as unknown[];
-    const canBypass = ruleset.current_user_can_bypass;
-    const ok = bypass.length === 0 && canBypass === "never";
-    ctx.emit(
-      ok ? "pass" : "fail",
-      "Protect Main bypass",
-      `${bypass.length} bypass actors, current_user_can_bypass ${JSON.stringify(canBypass ?? null)}${ok ? "" : '; expected none and "never"'}`,
-      source,
-    );
+  else {
+    const { status, detail } = bypassVerdict(ruleset, { kind: "none" });
+    ctx.emit(status, "Protect Main bypass", detail, source);
+  }
+  if (rules.status === 200) {
+    await checkUpdateRulesets(ctx, rules.body, id, { kind: "none" }, source);
   }
   const pulls = await ctx.read.gh(ctx.read.repoPath("/pulls?state=open&per_page=100"));
   if (pulls.status !== 200)
@@ -1735,29 +1908,16 @@ async function step4(ctx: Context): Promise<void> {
       source,
     );
   }
-  const { ruleset, error } = await ctx.read.protectMain();
+  const { ruleset, id, error } = await ctx.read.protectMain();
+  // The App's id comes from Protect Main's stratum/evaluation check (item 1).
+  const appId = ruleset ? evaluationAppId(ruleset) : undefined;
   if (!ruleset) ctx.emit("fail", "Protect Main bypass", error ?? "missing", source);
-  else if (!Array.isArray(ruleset.bypass_actors)) {
-    ctx.emit("by hand", "Protect Main bypass", BYPASS_UNSEEN, source);
-  } else {
-    const appId = evaluationAppId(ruleset);
-    const bypass = ruleset.bypass_actors as unknown[];
-    const only = bypass[0];
-    const ok =
-      appId !== undefined &&
-      bypass.length === 1 &&
-      field(only, "actor_id") === appId &&
-      field(only, "actor_type") === "Integration" &&
-      field(only, "bypass_mode") === "always" &&
-      ruleset.current_user_can_bypass === "never";
-    ctx.emit(
-      ok ? "pass" : "fail",
-      "Protect Main bypass",
-      ok
-        ? `only App ${appId}, always; "never" for you`
-        : `${JSON.stringify(bypass).slice(0, 160)}, current_user_can_bypass ${JSON.stringify(ruleset.current_user_can_bypass ?? null)}; expected only App ${appId ?? "?"} (Integration, always) and "never"`,
-      source,
-    );
+  else {
+    const { status, detail } = bypassVerdict(ruleset, { kind: "app", appId });
+    ctx.emit(status, "Protect Main bypass", detail, source);
+  }
+  if (rules.status === 200) {
+    await checkUpdateRulesets(ctx, rules.body, id, { kind: "app", appId }, source);
   }
   const list = await ctx.read.gh(ctx.read.repoPath("/rulesets?per_page=100"));
   const force = asArray(list.body).find((item) => field(item, "name") === "Block force pushes");
@@ -1780,17 +1940,25 @@ async function step4(ctx: Context): Promise<void> {
       reply.status === 200 &&
       rs.enforcement === "active" &&
       ruleTypes.includes("non_fast_forward") &&
-      coversMain;
+      coversMain !== false;
     const status: Status =
-      !rest || (bypassSeen && bypassCount > 0) ? "fail" : bypassSeen ? "pass" : "by hand";
+      !rest || (bypassSeen && bypassCount > 0)
+        ? "fail"
+        : bypassSeen && coversMain === true
+          ? "pass"
+          : "by hand";
+    const unread = [
+      ...(coversMain === undefined ? [REF_PATTERN_UNREAD] : []),
+      ...(bypassSeen ? [] : [BYPASS_UNSEEN]),
+    ];
     ctx.emit(
       status,
       "Block force pushes ruleset",
       status === "pass"
         ? "active on main, non_fast_forward, no bypass"
         : status === "by hand"
-          ? `active on main, non_fast_forward; ${BYPASS_UNSEEN}`
-          : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain ? "applies to main" : "does not apply to main"}`,
+          ? `active${coversMain === true ? " on main" : ""}, non_fast_forward; ${unread.join("; ")}`
+          : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain === true ? "applies to main" : coversMain === false ? "does not apply to main" : "a ref pattern can't be read"}`,
       "Step 4, item 3",
     );
   }
@@ -1902,6 +2070,42 @@ async function step6(ctx: Context): Promise<void> {
   );
 }
 
+/**
+ * The checks branch is deleted once the change merges, not only its pull
+ * request closed. 404 is gone, but only while GitHub answers for the
+ * repository at all (`repoReadable`): it answers 404 for a private repository
+ * gh can't read, too.
+ */
+async function checkChecksBranchGone(
+  ctx: Context,
+  changeId: string,
+  repoReadable: boolean,
+  source: string,
+): Promise<void> {
+  const check = "Checks branch deleted";
+  const branch = `stratum/checks/${changeId}`;
+  const reply = await ctx.read.gh(ctx.read.repoPath(`/git/ref/heads/${branch}`));
+  if (reply.status === 404 && repoReadable) {
+    ctx.emit("pass", check, `${branch} is gone (404)`, source);
+  } else if (reply.status === 200) {
+    ctx.emit(
+      "fail",
+      check,
+      `${branch} is still on ${ctx.target.repo} (Stratum deletes it with the pull request, within five minutes of the merge)`,
+      source,
+    );
+  } else {
+    ctx.emit(
+      "by hand",
+      check,
+      reply.status === 404
+        ? `404 for ${branch}, but GitHub's main could not be read either, so a 404 proves nothing; check the branch list`
+        : `${describeFailure(reply, branch)}; check the branch list`,
+      source,
+    );
+  }
+}
+
 async function step7(ctx: Context): Promise<void> {
   const source = "Step 7 Check";
   await checkFreeze(ctx, false, "Step 7, item 2");
@@ -1973,6 +2177,16 @@ async function step7(ctx: Context): Promise<void> {
     );
     return;
   }
+  // The id goes into GitHub paths: check its shape here too, not only in parseArgs.
+  if (!CHANGE_ID_RE.test(changeId)) {
+    ctx.emit(
+      "fail",
+      "Checks pull request closed",
+      "the change id is not one like chg_0123abcd",
+      source,
+    );
+    return;
+  }
   const head = `${ctx.target.owner}:stratum/checks/${changeId}`;
   const pulls = await ctx.read.gh(ctx.read.repoPath(`/pulls?state=open&head=${head}&per_page=100`));
   if (pulls.status !== 200)
@@ -1993,6 +2207,7 @@ async function step7(ctx: Context): Promise<void> {
       source,
     );
   }
+  await checkChecksBranchGone(ctx, changeId, github.sha !== undefined, source);
   const checks = await stratumGet(ctx.deps, ctx.target, `/api/changes/${changeId}/checks`);
   if (checks.status !== 200) {
     ctx.emit(
