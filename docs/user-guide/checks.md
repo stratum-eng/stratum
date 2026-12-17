@@ -493,6 +493,11 @@ spaces.
    again, up to five times, and then left with its error in the log. A branch
    that is pushed again while its cleanup runs (the change is evaluated again)
    is left open for that new push.
+4. When the project is deleted, the deletion closes every such pull request
+   and deletes its branch first, open changes included, while the project's
+   GitHub credential still exists. A branch it could not close is listed in
+   the deletion's leftovers by repository and branch name, so you can delete
+   it on GitHub.
 
 A new revision starts again from step 1, on the same branch and pull request.
 

@@ -47,6 +47,8 @@ export interface ChangeListRow {
   evalPassed?: boolean;
   evalRequestedAt?: string;
   touchesProtectedConfig: boolean;
+  /** The evaluated diff edits `.github/` (SI-301, migration 115). */
+  touchesGitHubConfig?: boolean;
   createdAt: string;
   mergedAt?: string;
   promotedAt?: string;
@@ -190,6 +192,7 @@ interface ListRow {
   eval_passed: number | null;
   eval_requested_at: string | null;
   touches_protected_config: number | null;
+  touches_github_config: number | null;
   created_at: string;
   merged_at: string | null;
   promoted_at: string | null;
@@ -208,6 +211,7 @@ function toRow(row: ListRow): ChangeListRow {
     workspace: row.workspace,
     status: row.status as Change["status"],
     touchesProtectedConfig: row.touches_protected_config === 1,
+    touchesGitHubConfig: row.touches_github_config === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -262,7 +266,8 @@ export async function listChangePage(
       .prepare(
         `SELECT c.id, c.workspace, c.title, c.status, c.agent_id, a.name AS agent_name,
                 u.username AS author_username, c.eval_passed, c.eval_requested_at,
-                c.touches_protected_config, c.created_at, c.merged_at, c.promoted_at,
+                c.touches_protected_config, c.touches_github_config, c.created_at,
+                c.merged_at, c.promoted_at,
                 c.github_pr_number, c.github_pr_url, c.github_pr_state, c.github_pr_draft,
                 CASE WHEN c.status = 'accepted' AND c.promotion_waiting_sha = c.evaluated_sha
                   THEN c.promotion_waiting_reason END AS promotion_waiting_reason,

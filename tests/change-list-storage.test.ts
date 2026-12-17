@@ -343,4 +343,15 @@ describe("a change waiting on a person to promote it (SI-54)", () => {
       result.data.rows.find((r) => r.id === "c-accepted")?.promotionWaitingReason,
     ).toBeUndefined();
   });
+
+  it("carries whether the evaluated diff edits .github/ (SI-310)", async () => {
+    raw.prepare("UPDATE changes SET touches_github_config = 1 WHERE id = 'c-accepted'").run();
+    const result = await page("open");
+    if (!result.success) throw result.error;
+    const rows = result.data.rows;
+    expect(rows.find((r) => r.id === "c-accepted")?.touchesGitHubConfig).toBe(true);
+    expect(rows.filter((r) => r.id !== "c-accepted").every((r) => !r.touchesGitHubConfig)).toBe(
+      true,
+    );
+  });
 });

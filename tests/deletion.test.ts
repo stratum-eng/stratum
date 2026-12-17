@@ -213,6 +213,21 @@ describe("deleteProjectCascade", () => {
     }
   });
 
+  it("reads the open GitHub checks branches before it deletes their rows (SI-310)", async () => {
+    const { db, executed } = makeRecordingD1();
+    const result = await deleteProjectCascade(
+      makeEnv({ db, kv: kvStub.kv }),
+      makeTarget(),
+      mockLogger,
+    );
+
+    expect(result.success).toBe(true);
+    const read = sqlIndex(executed, "SELECT * FROM github_check_branches");
+    const removed = sqlIndex(executed, "DELETE FROM github_check_branches");
+    expect(read).toBeGreaterThanOrEqual(0);
+    expect(read).toBeLessThan(removed);
+  });
+
   // issue_comments and issue_labels key on issue_id alone, so a project-scoped
   // DELETE cannot reach them, and migration 036 declares no foreign keys. Left
   // out of the cascade they survive their project forever and ride along into
