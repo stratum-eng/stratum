@@ -1,2 +1,0 @@
-### Added
-- **`review.verify: true` checks each AI review finding before it is posted.** A second call is shown each finding with the code it cites and confirms or drops it; dropped findings are not posted and don't fail the change, and are kept with the verifier's reason in the stored review. A finding the verifier can't check, because a budget refused the call or it ran out of time, stands as reported and the review says so. Off by default; `review.verifyModel` picks the model. The call's tokens count toward the review's own budgets.

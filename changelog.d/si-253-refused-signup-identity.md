@@ -1,2 +1,0 @@
-### Changed
-- **A refused sign-up says which identity was checked.** While sign-up is invite-only, a refused sign-up now names what Stratum looked for on the invite list: the verified email and GitHub account from **Continue with GitHub**, the email from **Continue with Google**, or the address typed into the email form. It is shown only on the page answering that sign-up, never in a URL or a log.
