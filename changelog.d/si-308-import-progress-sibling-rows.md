@@ -1,2 +1,0 @@
-### Fixed
-- **A new import or sync no longer rewrites an earlier import of the same project.** Each import and sync of a project keeps its own record, and a progress update for the current one could also land on an older record that had taken the same number of updates, resetting that finished import's status, log and completion time to the current job's. Updates now touch only the current job's record.

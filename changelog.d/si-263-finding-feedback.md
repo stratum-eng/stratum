@@ -1,2 +1,0 @@
-### Added
-- **Mark an AI review finding useful or wrong.** Each finding on the change page has Mark useful and Mark wrong for people who can write to the project, with an optional one-line reason on Wrong. The same is `POST /api/changes/{id}/review-findings/{findingKey}/feedback` and the `stratum_mark_review_finding` tool, which agents may call. The weekly AI review cost report counts the marks per model, with the verifier pass on or off, so review precision can be measured on real changes. Marks are kept in KV for 180 days; no migration.
