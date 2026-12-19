@@ -1,2 +1,0 @@
-### Changed
-- **A merge freeze says when more changes merged than it lists.** Freezing names at most 20 changes that merged while the freeze was being set. Its answer now has `landedTruncated`, which is `true` when more than 20 merged, and its message says to read `main` for the rest. The endpoint docs now also say that freezing can answer after about 30 seconds with `"settled": false` when a merge already landing has not finished.
