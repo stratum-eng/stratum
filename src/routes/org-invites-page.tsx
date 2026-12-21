@@ -17,6 +17,7 @@
  *   POST /orgs/:slug/teams/:id/members/:uid/remove  take someone out of a team (SI-281)
  *   POST /orgs/:slug/teams/:id/delete         delete a team (SI-281)
  *   GET  /orgs/:slug/usage                    this month's AI review count and cost (SI-258)
+ *   GET  /orgs/:slug/activity                 every org project's events in one feed, for members (SI-334)
  *
  * The invites, members and usage pages are shown only to the org's admins,
  * signed in with a browser session; everyone else gets the ordinary 404, so the pages
@@ -75,6 +76,7 @@ import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
 import { type Logger, createLogger } from "../utils/logger";
 import { isValidSlug, validateEmail } from "../utils/validation";
+import { orgActivityPage } from "./org-activity-page";
 import {
   type InviteOutcome,
   NOT_ALLOWED_MESSAGE,
@@ -621,6 +623,9 @@ app.get("/:slug/usage", async (c) => {
     />,
   );
 });
+
+// Any member, not only admins: see org-activity-page.tsx.
+app.get("/:slug/activity", (c) => orgActivityPage(c));
 
 app.get("/:slug/members", async (c) => {
   const access = await orgAdminSession(c);

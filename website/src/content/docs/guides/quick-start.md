@@ -225,6 +225,15 @@ and `POST /api/orgs/{slug}/teams/{id}/members`. Until then their agent's
 first workspace, commit or change is refused with `PROJECT_READ_ONLY`, which
 says so.
 
+To see what everyone did, people and agents alike, open the org's activity
+page (`/orgs/{slug}/activity`, linked from the members page and from each
+project's **Activity** tab). It lists every change opened, gate result,
+review, merge, issue and sync across the org's projects, newest first, with
+the project on each line. Filter it by project or by kind of event, and use
+**Older** to page back. Any member can open it, and it shows only the projects
+they can read, each as that project's own Activity page would: push-mirror
+events and failure details stay with the people who can change the project.
+
 - Stratum tries to email every address you invite, after it answers you. The
   answer says only that the email was attempted (`emailed: "queued"`), or that
   this instance has no email set up (`"not_configured"`), not that it arrived,

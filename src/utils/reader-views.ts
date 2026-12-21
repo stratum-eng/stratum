@@ -17,7 +17,10 @@ import type { Change, ImportProgress, PromotionWaiting } from "../types";
 
 /** Event types that describe the project's push-mirror configuration, which
  * only project admins can see or change (routes/mirror.ts). */
-const WRITER_ONLY_EVENT_TYPES: ReadonlySet<string> = new Set(["mirror.diverged", "mirror.failed"]);
+export const WRITER_ONLY_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "mirror.diverged",
+  "mirror.failed",
+]);
 
 /** Payload keys that carry raw failure text from a deploy or sync: exception
  * messages, upstream git and HTTP errors, secret and env names. */

@@ -192,6 +192,105 @@ export async function listProjectEvents(
   }
 }
 
+/** A place in a merged activity feed: the last event shown, by time and then id. */
+export interface EventCursor {
+  createdAt: string;
+  id: string;
+}
+
+/** Projects whose events are listed together, less any event types left out for them. */
+export interface ProjectEventGroup {
+  projectIds: readonly string[];
+  /** Event types left out for these projects: writer-only types for a reader. */
+  excludeTypes?: readonly string[];
+}
+
+/** Project ids per query, well under D1's 100 bound parameters a statement. */
+const PROJECT_ID_BATCH = 50;
+
+/** Newest first; equal times by id, descending, so the order is total. */
+function newestFirst(a: EventRecord, b: EventRecord): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
+}
+
+/**
+ * Events of several projects in one feed, newest first (SI-334): the org
+ * activity page. Keyed by `project_id` like {@link listProjectEvents}, so rows
+ * with no project id are never listed. Ordered by `created_at DESC, id DESC`
+ * and paged with a cursor on both, so events with the same timestamp are
+ * neither repeated nor skipped across pages. Ids are queried in batches, each
+ * asking for `limit + 1` rows; the merged batches give the page and whether
+ * an older one exists.
+ */
+export async function listEventsForProjects(
+  db: D1Database,
+  logger: Logger,
+  opts: {
+    groups: readonly ProjectEventGroup[];
+    /** Only events of this type. */
+    type?: string;
+    /** Only events older than this one. */
+    before?: EventCursor;
+    limit?: number;
+  },
+): Promise<Result<{ events: EventRecord[]; hasMore: boolean }, AppError>> {
+  const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 50), 1), 200);
+  const statements: D1PreparedStatement[] = [];
+  for (const group of opts.groups) {
+    const exclude = [...new Set(group.excludeTypes ?? [])];
+    if (opts.type !== undefined && exclude.includes(opts.type)) continue;
+    const ids = [...new Set(group.projectIds)];
+    for (let i = 0; i < ids.length; i += PROJECT_ID_BATCH) {
+      const batch = ids.slice(i, i + PROJECT_ID_BATCH);
+      const where = [`project_id IN (${batch.map(() => "?").join(", ")})`];
+      const binds: unknown[] = [...batch];
+      if (opts.type !== undefined) {
+        where.push("type = ?");
+        binds.push(opts.type);
+      }
+      if (exclude.length > 0) {
+        where.push(`type NOT IN (${exclude.map(() => "?").join(", ")})`);
+        binds.push(...exclude);
+      }
+      if (opts.before !== undefined) {
+        where.push("(created_at < ? OR (created_at = ? AND id < ?))");
+        binds.push(opts.before.createdAt, opts.before.createdAt, opts.before.id);
+      }
+      binds.push(limit + 1);
+      statements.push(
+        db
+          .prepare(
+            `SELECT * FROM events WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`,
+          )
+          .bind(...binds),
+      );
+    }
+  }
+  if (statements.length === 0) return ok({ events: [], hasMore: false });
+  try {
+    const results = await Promise.all(statements.map((s) => s.all<EventRow>()));
+    const seen = new Set<string>();
+    const merged: EventRecord[] = [];
+    for (const result of results) {
+      for (const row of result.results) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        merged.push(rowToEvent(row, logger));
+      }
+    }
+    merged.sort(newestFirst);
+    return ok({ events: merged.slice(0, limit), hasMore: merged.length > limit });
+  } catch (error) {
+    const appError = toAppError(error, "listEventsForProjects", {
+      groups: opts.groups.length,
+    });
+    logger.error("Failed to list events for projects", appError);
+    return err(appError);
+  }
+}
+
 export async function listRecentEvents(
   db: D1Database,
   logger: Logger,

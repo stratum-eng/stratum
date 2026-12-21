@@ -84,7 +84,14 @@ import { getLabelsForIssues, listIssueLabels } from "../storage/issue-labels";
 import { getIssueByNumber, listIssues } from "../storage/issues";
 import { type MergeFreezeView, getMergeFreeze, toMergeFreezeView } from "../storage/merge-freezes";
 import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
-import { getOrgBySlug, getOrgMemberRole, isOrgAdmin, listOrgsForUser } from "../storage/orgs";
+import {
+  getOrg,
+  getOrgBySlug,
+  getOrgMemberRole,
+  isOrgAdmin,
+  isOrgMember,
+  listOrgsForUser,
+} from "../storage/orgs";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
 import { projectForChange } from "../storage/project-for-change";
 import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-namespace";
@@ -2423,6 +2430,24 @@ app.get("/:namespace/:slug/changes", async (c) => {
   return renderChangesList(c, project, userResult, logger);
 });
 
+/**
+ * The org that owns the project, when the signed-in viewer is a member of it:
+ * the project's Activity page links the org's feed (SI-334), which only its
+ * members can open. Undefined for anyone else, or when a lookup fails.
+ */
+async function orgOfProjectForMember(
+  db: D1Database,
+  logger: ReturnType<typeof createLogger>,
+  project: ProjectEntry,
+  userId: string | undefined,
+): Promise<{ slug: string; name: string } | undefined> {
+  if (project.ownerType !== "org" || userId === undefined) return undefined;
+  const member = await isOrgMember(db, logger, project.ownerId, userId);
+  if (!member.success || !member.data) return undefined;
+  const org = await getOrg(db, logger, project.ownerId);
+  return org.success ? { slug: org.data.slug, name: org.data.name } : undefined;
+}
+
 // GET /:namespace/:slug/activity — Project activity feed
 app.get("/:namespace/:slug/activity", async (c) => {
   const { namespace, slug } = c.req.param();
@@ -2477,6 +2502,7 @@ app.get("/:namespace/:slug/activity", async (c) => {
       ),
     ),
   ]);
+  const org = await orgOfProjectForMember(c.env.DB, logger, project, userId);
   return c.html(
     <ActivityPage
       project={projectRef(project)}
@@ -2485,6 +2511,7 @@ app.get("/:namespace/:slug/activity", async (c) => {
       user={userResult}
       actors={actors.success ? actors.data : NO_ACTOR_NAMES}
       changeTitles={changeTitles}
+      {...(org !== undefined ? { org } : {})}
     />,
   );
 });

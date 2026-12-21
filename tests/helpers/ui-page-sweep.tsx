@@ -14,7 +14,7 @@ import type { EventRecord } from "../../src/storage/events";
 import type { IssueComment } from "../../src/storage/issue-comments";
 import type { Issue } from "../../src/storage/issues";
 import { groupChangeRows, toChangeRowView } from "../../src/ui/change-list-view";
-import { ActivityPage } from "../../src/ui/pages/activity";
+import { ACTIVITY_EVENT_TYPES, ActivityPage } from "../../src/ui/pages/activity";
 import { AdminFlagsPage } from "../../src/ui/pages/admin-flags";
 import { AwaitingPage } from "../../src/ui/pages/awaiting";
 import { BranchesPage } from "../../src/ui/pages/branches";
@@ -31,6 +31,7 @@ import { GitHubAppSetupPage } from "../../src/ui/pages/github-app-setup";
 import { HomePage, PUBLIC_PROJECT } from "../../src/ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../../src/ui/pages/issues";
 import { NewProjectPage } from "../../src/ui/pages/new-project";
+import { OrgActivityPage } from "../../src/ui/pages/org-activity";
 import { ProjectSettingsPage } from "../../src/ui/pages/project-settings";
 import { RepoPage } from "../../src/ui/pages/repo";
 import { SecurityPage } from "../../src/ui/pages/security";
@@ -347,6 +348,33 @@ export function renderAllPages(): RenderedPage[] {
             event({ id: "evt_2", type: "change.created", actorType: "agent" }),
           ]}
           user={user}
+        />
+      ),
+    ],
+    [
+      "org-activity",
+      () => (
+        <OrgActivityPage
+          user={user}
+          org={{ slug: "acme", name: "Acme" }}
+          isAdmin={true}
+          projects={[
+            { id: "prj_api", name: "api", slug: "api", path: "/@acme/api" },
+            { id: "prj_web", name: "web", slug: "web", path: "/@acme/web" },
+          ]}
+          types={ACTIVITY_EVENT_TYPES}
+          filters={{ project: "api" }}
+          events={[
+            event({
+              id: "evt_1",
+              projectId: "prj_api",
+              type: "change.merged",
+              payload: { changeId: "chg_42" },
+            }),
+            event({ id: "evt_2", projectId: "prj_web", type: "issue.opened", actorType: "agent" }),
+          ]}
+          older="2026-12-05T09:00:00.000Z~evt_2"
+          paged={true}
         />
       ),
     ],

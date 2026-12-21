@@ -1,0 +1,223 @@
+/**
+ * The org activity page (SI-334): `GET /orgs/:slug/activity`, registered on the
+ * `/orgs` page router (org-invites-page.tsx).
+ *
+ * One feed of every org project's events, for a member of the org signed in
+ * with a browser session; everyone else gets the ordinary 404, as on the
+ * org's other pages. Each project is checked with the project feed's own
+ * rules: a project the viewer can't read (`canReadProject`) contributes
+ * nothing, not even its name, and each project's events are cut down for a
+ * reader (`eventsForViewer`) by that project's own `canWriteProject`. The
+ * writer-only event types are left out in the query for a reader's projects,
+ * so a page is never short of rows because some were dropped after it.
+ */
+import type { Context } from "hono";
+import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
+import { type EventCursor, type EventRecord, listEventsForProjects } from "../storage/events";
+import { getOrgBySlug, isOrgAdmin, isOrgMember } from "../storage/orgs";
+import { listProjectsByNamespace } from "../storage/state";
+import { getUser } from "../storage/users";
+import type { Env, ProjectEntry } from "../types";
+import { ACTIVITY_EVENT_TYPES } from "../ui/pages/activity";
+import { ErrorPage, notFoundResponse, serverErrorResponse } from "../ui/pages/error";
+import { OrgActivityPage, type OrgActivityProject } from "../ui/pages/org-activity";
+import { canReadProject, canWriteProject, credentialBindingFrom } from "../utils/authz";
+import { NotFoundError } from "../utils/errors";
+import { createLogger } from "../utils/logger";
+import { WRITER_ONLY_EVENT_TYPES, eventsForViewer } from "../utils/reader-views";
+import { changeTitlesById } from "./ui";
+
+type AppContext = Context<{ Bindings: Env }>;
+
+/** Rows a page shows. */
+export const ORG_ACTIVITY_PAGE_SIZE = 50;
+
+const CURSOR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const CURSOR_ID = /^evt_[A-Za-z0-9]{1,64}$/;
+
+/**
+ * A `before` cursor, `<createdAt>~<eventId>`, or null for anything else: a
+ * time exactly as events store it (`toISOString`, so a real date in UTC) and
+ * an event id.
+ */
+export function parseActivityCursor(raw: string): EventCursor | null {
+  if (raw.length > 120) return null;
+  const parts = raw.split("~");
+  if (parts.length !== 2) return null;
+  const [createdAt = "", id = ""] = parts;
+  if (!CURSOR_TIME.test(createdAt)) return null;
+  const time = new Date(createdAt);
+  if (Number.isNaN(time.getTime()) || time.toISOString() !== createdAt) return null;
+  if (!CURSOR_ID.test(id)) return null;
+  return { createdAt, id };
+}
+
+/** The cursor that pages past this event. */
+export function activityCursor(event: Pick<EventRecord, "createdAt" | "id">): string {
+  return `${event.createdAt}~${event.id}`;
+}
+
+/** A query parameter, with an empty value (the form's "All") as absent. */
+function queryParam(c: AppContext, name: string): string | undefined {
+  const value = c.req.query(name);
+  return value === undefined || value === "" ? undefined : value;
+}
+
+export async function orgActivityPage(c: AppContext): Promise<Response> {
+  const userId = c.get("userId");
+  if (userId === undefined || c.get("authVia") !== "session") return notFoundResponse(c);
+  const slug = c.req.param("slug") ?? "";
+  const logger = createLogger({ userId, slug, path: c.req.path, method: c.req.method });
+
+  const org = await getOrgBySlug(c.env.DB, logger, slug);
+  if (!org.success) {
+    return org.error instanceof NotFoundError ? notFoundResponse(c) : serverErrorResponse(c);
+  }
+  const member = await isOrgMember(c.env.DB, logger, org.data.id, userId);
+  if (!member.success) return serverErrorResponse(c);
+  if (!member.data) return notFoundResponse(c);
+  const [userResult, admin] = await Promise.all([
+    getUser(c.env.DB, userId, logger),
+    isOrgAdmin(c.env.DB, logger, org.data.id, userId),
+  ]);
+  if (!userResult.success) return notFoundResponse(c);
+  const user = {
+    id: userResult.data.id,
+    email: userResult.data.email,
+    username: userResult.data.username,
+    ...(userResult.data.displayName ? { displayName: userResult.data.displayName } : {}),
+  };
+
+  // The org's own projects only: a namespace can briefly hold an entry that moved.
+  const listed = await listProjectsByNamespace(c.env.STATE, `@${org.data.slug}`, logger);
+  if (!listed.success) return serverErrorResponse(c);
+  const owned = listed.data.filter(
+    (project) => project.ownerType === "org" && project.ownerId === org.data.id,
+  );
+
+  // The project feed's checks, one project at a time.
+  const binding = credentialBindingFrom(c);
+  const agentOwnerId = c.get("agentOwnerId");
+  const checked = await Promise.all(
+    owned.map(async (project) => {
+      const canRead = await canReadProject(c.env.DB, project, binding, userId, agentOwnerId);
+      if (!canRead) return null;
+      const canWrite = await canWriteProject(c.env.DB, project, binding, userId, agentOwnerId);
+      return { project, canWrite };
+    }),
+  );
+  const readable = checked
+    .filter((entry): entry is { project: ProjectEntry; canWrite: boolean } => entry !== null)
+    .sort(
+      (a, b) =>
+        a.project.name.localeCompare(b.project.name) ||
+        a.project.slug.localeCompare(b.project.slug),
+    );
+  const canWriteById = new Map(readable.map((entry) => [entry.project.id, entry.canWrite]));
+  const anyWritable = readable.some((entry) => entry.canWrite);
+
+  // Filters and cursor, each checked against what the page knows.
+  const projectSlug = queryParam(c, "project");
+  const type = queryParam(c, "type");
+  const beforeRaw = queryParam(c, "before");
+  const invalid = (message: string) =>
+    c.html(<ErrorPage status={400} message={message} user={user} />, 400);
+  if (projectSlug !== undefined && !readable.some((e) => e.project.slug === projectSlug)) {
+    return invalid("There is no such project in this organization to filter by.");
+  }
+  if (type !== undefined && !ACTIVITY_EVENT_TYPES.some((entry) => entry.type === type)) {
+    return invalid("There is no such kind of event to filter by.");
+  }
+  const before = beforeRaw !== undefined ? parseActivityCursor(beforeRaw) : undefined;
+  if (before === null) return invalid("That page of activity can't be found.");
+
+  const scope = readable.filter(
+    (entry) => projectSlug === undefined || entry.project.slug === projectSlug,
+  );
+  const groups = [
+    { projectIds: scope.filter((e) => e.canWrite).map((e) => e.project.id) },
+    {
+      projectIds: scope.filter((e) => !e.canWrite).map((e) => e.project.id),
+      excludeTypes: [...WRITER_ONLY_EVENT_TYPES],
+    },
+  ].filter((group) => group.projectIds.length > 0);
+
+  const listedEvents = await listEventsForProjects(c.env.DB, logger, {
+    groups,
+    ...(type !== undefined ? { type } : {}),
+    ...(before !== undefined ? { before } : {}),
+    limit: ORG_ACTIVITY_PAGE_SIZE,
+  });
+  if (!listedEvents.success) return serverErrorResponse(c);
+
+  // Each event as its own project's viewer may see it: eventsForViewer with
+  // that project's write access, so a reader of one project never gets its
+  // writer-only events or failure text because they can write another.
+  const events = listedEvents.data.events.flatMap((event) =>
+    event.projectId !== undefined && canWriteById.has(event.projectId)
+      ? eventsForViewer([event], canWriteById.get(event.projectId) === true)
+      : [],
+  );
+
+  const idsOf = (actorType: "user" | "agent") =>
+    events.flatMap((e) =>
+      e.actorType === actorType && e.actorId !== undefined ? [e.actorId] : [],
+    );
+  const changeIdsByProject = new Map<string, string[]>();
+  for (const event of events) {
+    const changeId = event.payload.changeId;
+    if (event.projectId === undefined || typeof changeId !== "string" || changeId === "") continue;
+    const ids = changeIdsByProject.get(event.projectId) ?? [];
+    ids.push(changeId);
+    changeIdsByProject.set(event.projectId, ids);
+  }
+  const [actors, titleEntries] = await Promise.all([
+    resolveActorNames(c.env.DB, logger, { userIds: idsOf("user"), agentIds: idsOf("agent") }),
+    Promise.all(
+      readable
+        .filter((entry) => changeIdsByProject.has(entry.project.id))
+        .map(
+          async (entry) =>
+            [
+              entry.project.id,
+              await changeTitlesById(
+                c.env.DB,
+                logger,
+                entry.project,
+                changeIdsByProject.get(entry.project.id) ?? [],
+              ),
+            ] as const,
+        ),
+    ),
+  ]);
+
+  const projects: OrgActivityProject[] = readable.map(({ project }) => ({
+    id: project.id,
+    name: project.name,
+    slug: project.slug,
+    path: `/${project.namespace}/${project.slug}`,
+  }));
+  const last = listedEvents.data.events[listedEvents.data.events.length - 1];
+  return c.html(
+    <OrgActivityPage
+      user={user}
+      org={{ slug: org.data.slug, name: org.data.name }}
+      isAdmin={admin.success && admin.data}
+      projects={projects}
+      types={
+        anyWritable
+          ? ACTIVITY_EVENT_TYPES
+          : ACTIVITY_EVENT_TYPES.filter((entry) => !WRITER_ONLY_EVENT_TYPES.has(entry.type))
+      }
+      filters={{
+        ...(projectSlug !== undefined ? { project: projectSlug } : {}),
+        ...(type !== undefined ? { type } : {}),
+      }}
+      events={events}
+      actors={actors.success ? actors.data : NO_ACTOR_NAMES}
+      changeTitles={Object.fromEntries(titleEntries)}
+      {...(listedEvents.data.hasMore && last !== undefined ? { older: activityCursor(last) } : {})}
+      paged={before !== undefined}
+    />,
+  );
+}

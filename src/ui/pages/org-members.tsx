@@ -85,9 +85,14 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({
     <Layout title={`Members · ${org.name}`} user={user}>
       <div class="page-header">
         <h1>Members of {org.name}</h1>
-        <a class="btn" href={`/orgs/${org.slug}/invites`}>
-          Invites
-        </a>
+        <div class="page-header-actions">
+          <a class="btn" href={`/orgs/${org.slug}/activity`}>
+            Activity
+          </a>
+          <a class="btn" href={`/orgs/${org.slug}/invites`}>
+            Invites
+          </a>
+        </div>
       </div>
 
       {notice !== undefined && (
