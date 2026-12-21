@@ -71,8 +71,9 @@ Every session starts fresh, so state lives where any session can read it:
   `Workshop: SI-<n>` line ties it to its issue; the merge pass acts only on
   pull requests that carry one.
 - **The day's scoreboard** is a Stratum issue titled `Workshop scoreboard
-  <date>`: tasks started (the daily cap counts these), merges, and each run's
-  token use. The workflow opens one a day and closes the day before's.
+  <date>`: tasks started (the daily cap counts these), tasks stopped because
+  someone outside the workshop had the issue (each gives back its start),
+  merges, and each run's token use. The workflow opens one a day and closes the day before's.
 
 A session that dies mid-task is replaced by a fresh one that resumes from that
 state.
