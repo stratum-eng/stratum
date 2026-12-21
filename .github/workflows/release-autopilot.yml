@@ -277,11 +277,28 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          # Checks register a little after the push; wait for them to appear.
-          for attempt in $(seq 1 20); do
-            if [ -n "$(gh pr checks "$URL" --required --json name --jq '.[].name' 2>/dev/null || true)" ]; then break; fi
+          # Checks register a little after the push, and not all at once:
+          # stratum/evaluation is there within a second, PR Checks' jobs some
+          # seconds later. Watching what has registered so far could pass before
+          # the tests have even started, so wait until every context main's
+          # rules require has reported on this PR.
+          REQUIRED="$(gh api "repos/$GH_REPO/rules/branches/main" \
+            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | unique | .[]')"
+          if [ -z "$REQUIRED" ]; then
+            echo "::error::Could not read main's required checks, so v$VERSION was not merged"
+            exit 1
+          fi
+          MISSING="$REQUIRED"
+          for attempt in $(seq 1 40); do
+            SEEN="$(gh pr checks "$URL" --json name --jq '.[].name' 2>/dev/null || true)"
+            MISSING="$(grep -vxF -f <(printf '%s\n' "$SEEN") <<< "$REQUIRED" || true)"
+            if [ -z "$MISSING" ]; then break; fi
             sleep 15
           done
+          if [ -n "$MISSING" ]; then
+            echo "::error::These required checks never reported on $URL, so v$VERSION was not merged: $(echo "$MISSING" | paste -sd, -)"
+            exit 1
+          fi
           gh pr checks "$URL" --required --watch --fail-fast --interval 30 > /dev/null || {
             echo "::error::A required check failed on $URL, so v$VERSION was not merged"
             exit 1
