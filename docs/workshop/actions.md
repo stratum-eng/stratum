@@ -103,9 +103,21 @@ at a time: a run that is waiting is replaced by the next, never stacked.
 3. **Foreman**: Claude Code with `foreman.md`. Triage, contracts, and a plan.
 4. **Plan** (no model): keeps the assignments that fit the slots and the day's
    cap, checks each against its issue, and logs each new task on the
-   scoreboard before it starts.
+   scoreboard before it starts. A new task is dropped when someone outside the
+   workshop has its issue (the `builder-claimed` label, or an open change or
+   pull request naming it), or when the issue was filed under an hour ago
+   (`COOLING_OFF_MINUTES`), so whoever filed it can take it first.
 5. **Work**: one job per assignment, Claude Code in its role
-   (`roles/<role>.md`).
+   (`roles/<role>.md`). A builder, designer or tester job checks the issue
+   again (SI-338): its Stratum relay won't start, so the agent doesn't either,
+   when the issue has been labelled `builder-claimed` or has an open change
+   from outside the workshop since the plan, and it checks once more before
+   each change it creates or updates and before it opens the pull request. A
+   failed check counts as taken. A task stopped this way opens nothing, and
+   gets one `workshop-skipped: SI-<n> (taken outside the workshop: ...)` line
+   on the scoreboard, which gives back its start so the day's cap isn't used
+   up. The relay sees Stratum only: a pull request opened on GitHub directly
+   is seen by the plan's check alone.
 6. **After the agents** (no model): makes the GitHub writes the agents asked
    for, after checking each, and writes each agent run's token use to the
    scoreboard.

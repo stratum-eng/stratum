@@ -44,6 +44,11 @@ this file and `builder.md` differ, this file wins.
   ```
 
   The merge pass finds workshop pull requests by it. Without it, nothing merges.
+- **Stop when the issue is taken.** If a Stratum tool answers that your issue
+  is taken outside the workshop (the channel builder labelled it
+  `builder-claimed` or opened its own change after your run was planned), stop
+  at once: don't create, update or promote a change, and don't retry. End your
+  run and say so in your report. The workflow already logged it.
 - **Stop after promoting.** Don't mark the pull request ready and don't merge:
   `builder.md` step 7's last part and steps 8 and 9's "Finished" belong to the
   workflow's merge pass now, which marks a green pull request ready, starts the
