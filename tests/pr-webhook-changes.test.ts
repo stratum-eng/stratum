@@ -16,6 +16,9 @@ vi.mock("../src/storage/push-mirrors", async (importActual) => ({
   pushMirrorMode: vi.fn(async () => "layer" as const),
 }));
 
+// The merge or rejection a closed pull request announces (SI-283).
+vi.mock("../src/queue/events", () => ({ emitEvent: vi.fn(async () => {}) }));
+
 vi.mock("../src/storage/github-bridge", () => ({
   getProjectByGitHubRepo: vi.fn(),
 }));
@@ -49,6 +52,7 @@ vi.mock("../src/storage/state", () => ({
 }));
 
 import { handlePullRequest, handlePullRequestReview } from "../src/github/webhooks";
+import { emitEvent } from "../src/queue/events";
 import { applyExternalChangesRequested } from "../src/storage/change-reviews";
 import {
   createChange,
@@ -384,6 +388,68 @@ describe("handlePullRequest", () => {
 
     expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
     expect(markChangeMerged).not.toHaveBeenCalled();
+  });
+
+  it("announces a merge on GitHub once, as change.merged with GitHub's merge commit (SI-283)", async () => {
+    vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
+    const env = makeEnv();
+    const payload = makePRPayload("closed", "ws-1234", true);
+    const merged = {
+      ...payload,
+      pull_request: {
+        ...payload.pull_request,
+        merged_at: "2026-12-05T18:56:27Z",
+        merge_commit_sha: "f".repeat(40),
+        merged_by: { login: "octocat" },
+      },
+    };
+
+    await handlePullRequest(env, merged, logger);
+    expect(emitEvent).toHaveBeenCalledTimes(1);
+    expect(emitEvent).toHaveBeenCalledWith(
+      env.DB,
+      null,
+      {
+        type: "change.merged",
+        project: CHANGE.project,
+        changeId: CHANGE.id,
+        commit: "f".repeat(40),
+        via: "github",
+        githubMergedBy: "octocat",
+      },
+      { type: "system" },
+      logger,
+      undefined,
+    );
+
+    // A replay finds the change already merged and announces nothing more.
+    vi.mocked(markChangeMerged).mockResolvedValueOnce({
+      success: true,
+      data: { transitioned: false },
+    } as Awaited<ReturnType<typeof markChangeMerged>>);
+    await handlePullRequest(env, merged, logger);
+    expect(emitEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces a pull request closed unmerged once, as change.rejected (SI-283)", async () => {
+    vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
+    const env = makeEnv();
+
+    await handlePullRequest(env, makePRPayload("closed", "ws-1234", false), logger);
+    expect(emitEvent).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(emitEvent).mock.calls[0]?.[2]).toEqual({
+      type: "change.rejected",
+      project: CHANGE.project,
+      changeId: CHANGE.id,
+      via: "github",
+    });
+
+    vi.mocked(markChangeClosedUnmerged).mockResolvedValueOnce({
+      success: true,
+      data: { transitioned: false },
+    } as Awaited<ReturnType<typeof markChangeClosedUnmerged>>);
+    await handlePullRequest(env, makePRPayload("closed", "ws-1234", false), logger);
+    expect(emitEvent).toHaveBeenCalledTimes(1);
   });
 
   it("looks the change up by the project's id and display name (issue #20)", async () => {

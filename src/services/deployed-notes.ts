@@ -120,7 +120,9 @@ export async function changesMergedAt(
     const batch = all.slice(i, i + SHAS_PER_QUERY);
     const result = await db
       .prepare(
-        `SELECT payload, created_at FROM events WHERE project_id = ? AND type = 'change.merged' AND lower(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.commit') END) IN (${batch.map(() => "?").join(", ")})`,
+        // A merge on GitHub (`via: "github"`, SI-283) is left out: its pull
+        // request gets ci.yml's own comment.
+        `SELECT payload, created_at FROM events WHERE project_id = ? AND type = 'change.merged' AND lower(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.commit') END) IN (${batch.map(() => "?").join(", ")}) AND (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.via') END) IS NOT 'github'`,
       )
       .bind(projectId, ...batch)
       .all<{ payload: string; created_at: string }>();

@@ -302,6 +302,10 @@ export async function handlePullRequest(
       merged?: boolean;
       /** When it merged, by GitHub's clock. */
       merged_at?: unknown;
+      /** The commit the merge made on the base branch. */
+      merge_commit_sha?: unknown;
+      /** Who merged it. */
+      merged_by?: { login?: unknown } | null;
       draft?: boolean;
       html_url: string;
       head: { ref: string; sha: string; repo?: { full_name?: unknown } | null };
@@ -473,10 +477,20 @@ export async function handlePullRequest(
     if (!eventIsForChangesPullRequest(existing, prNumber, logger, action)) return;
 
     const mergedAt = pr.merged_at;
-    const written = await applyPullRequestClosed(env.DB, logger, existing, {
-      merged: pr.merged === true,
-      ...(typeof mergedAt === "string" ? { mergedAt } : {}),
-    });
+    const mergeCommit = pr.merge_commit_sha;
+    const mergedBy = pr.merged_by?.login;
+    const written = await applyPullRequestClosed(
+      env.DB,
+      logger,
+      existing,
+      {
+        merged: pr.merged === true,
+        ...(typeof mergedAt === "string" ? { mergedAt } : {}),
+        ...(typeof mergeCommit === "string" ? { mergeCommit } : {}),
+        ...(typeof mergedBy === "string" ? { mergedBy } : {}),
+      },
+      env.EVENTS_QUEUE ?? null,
+    );
     logger.info("Updated Change status from PR close", {
       changeId: existing.id,
       newStatus: written,

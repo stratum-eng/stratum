@@ -6,8 +6,17 @@ import { createLogger } from "../utils/logger";
 export type StratumEvent =
   | { type: "change.created"; project: string; changeId: string; workspace: string }
   | { type: "change.evaluated"; project: string; changeId: string; score: number; passed: boolean }
-  | { type: "change.merged"; project: string; changeId: string; commit: string }
-  | { type: "change.rejected"; project: string; changeId: string }
+  | {
+      type: "change.merged";
+      project: string;
+      changeId: string;
+      commit: string;
+      /** Set when the change's pull request merged on GitHub (SI-283). */
+      via?: "github";
+      /** The GitHub login that merged it, when `via` is `github`. */
+      githubMergedBy?: string;
+    }
+  | { type: "change.rejected"; project: string; changeId: string; via?: "github" }
   | { type: "change.reverted"; project: string; changeId: string; revertCommit: string }
   | { type: "change.commented"; project: string; changeId: string }
   | {

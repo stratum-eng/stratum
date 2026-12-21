@@ -484,6 +484,28 @@ describe("changesMergedAt", () => {
   });
 });
 
+describe("changesMergedAt and merges made on GitHub (SI-283)", () => {
+  it("leaves out a change whose pull request merged on GitHub", async () => {
+    const { env } = makeEnv();
+    const created = await createChange(env.DB, logger, {
+      project: project.name,
+      projectId: project.id,
+      workspace: "ws-github",
+    });
+    if (!created.success) throw created.error;
+    const onGitHub = created.data.id;
+    await updateChangeStatus(env.DB, logger, onGitHub, "merged");
+    await insertEvent(env.DB, logger, {
+      type: "change.merged",
+      project: project.name,
+      projectId: project.id,
+      actorType: "system",
+      payload: { changeId: onGitHub, commit: sha(2), via: "github" },
+    });
+    expect(await changesMergedAt(env.DB, project.id, new Set([sha(2)]))).toEqual([]);
+  });
+});
+
 describe("addCommentUnlessPrefixed", () => {
   it("adds once per author and prefix, even when called twice at the same time", async () => {
     const { env } = makeEnv();
