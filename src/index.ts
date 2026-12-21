@@ -58,6 +58,7 @@ import { loginRouter } from "./routes/login";
 import { mcpRouter } from "./routes/mcp";
 import { mcpOAuthRouter } from "./routes/mcp-oauth";
 import { meAwaitingRouter } from "./routes/me-awaiting";
+import { meExportRouter } from "./routes/me-export";
 import { meOrgInvitesRouter } from "./routes/me-org-invites";
 import { mergeFreezeRouter } from "./routes/merge-freeze";
 import { metricsRouter } from "./routes/metrics";
@@ -373,6 +374,8 @@ app.route("/api/orgs", orgInvitesRouter);
 app.route("/api/me/org-invites", meOrgInvitesRouter);
 // What waits on the signed-in person to promote, across their projects (SI-299).
 app.route("/api/me/awaiting", meAwaitingRouter);
+// A copy of the signed-in person's data as one file (SI-343). Session only.
+app.route("/api/me/export", meExportRouter);
 // Org SSO admin API (/api/orgs/:slug/sso) — same authMiddleware chain as /api/orgs.
 app.route("/api/orgs", orgSsoRouter);
 // Org security policy (/api/orgs/:slug/security) — require a second factor (#256).

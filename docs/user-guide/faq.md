@@ -541,6 +541,29 @@ agent counting as a separate person.
 Domain events are dated from when the activity happened, not from when the
 queue got round to exporting them.
 
+## Can I get a copy of my data?
+
+Yes. Open **Settings → Privacy** and choose **Download your data**. You get
+one JSON file with what Stratum holds about your account:
+
+- your account: username, display name, email, the date you joined and the
+  Terms version you accepted, plus the other email addresses you sign in with;
+- your sign-in sessions and passkeys, and how many recovery codes you have
+  left;
+- your API tokens, agent tokens and connected applications, by name, scope and
+  the dates they were created and last used;
+- your organizations and teams, with your role;
+- the projects you own, and the changes and issues you opened (ids, titles,
+  status and dates);
+- your Useful and Wrong marks on AI review findings;
+- the audit log entries for things you did (action, subject and time).
+
+The file never contains a token, password hash, passkey key, session cookie or
+webhook secret. Each section holds at most the newest 5,000 entries; a section
+that had more says `"truncated": true`. You can download the file once an hour,
+and only from a signed-in browser: an API token or agent token is refused.
+The same file is at `GET /api/me/export`.
+
 ## Where are my invite codes?
 
 Open **Settings** (the *settings* link in the header) and look under

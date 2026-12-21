@@ -847,6 +847,16 @@ export const SettingsPage: FC<SettingsPageProps> = ({
             Save preference
           </button>
         </form>
+        <h3 id="your-data">Your data</h3>
+        <p class="settings-help">
+          Download one JSON file with what Stratum holds about your account: your profile, sign-in
+          sessions and passkeys, the names and dates of your tokens, your organizations, projects,
+          changes, issues, review marks and audit entries. It never includes a token, password or
+          key. You can download it once an hour.
+        </p>
+        <a class="btn" href="/api/me/export">
+          Download your data
+        </a>
       </div>
 
       <div class="card" id="tokens">

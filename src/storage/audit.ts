@@ -92,6 +92,9 @@ export type AuditAction =
   | "telemetry.preference_changed"
   | "user.display_name_changed"
   | "user.terms_accepted"
+  // The person downloaded a copy of their account's data from Settings
+  // (SI-343). Records only that it happened; one an hour.
+  | "user.data_exported"
   | "user.renamed"
   // MCP OAuth grants (#349). Recorded on the consent decision and on revocation
   // so "which editor did I connect, and when did I disconnect it" is answerable

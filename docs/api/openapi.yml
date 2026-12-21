@@ -5711,6 +5711,58 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/export:
+    get:
+      operationId: exportMyData
+      tags: [users]
+      summary: Download a copy of your account's data
+      description: >-
+        One JSON file with what Stratum holds about the caller's account, as an
+        attachment (`Cache-Control: no-store`): the account, sign-in identities,
+        sessions and passkeys (metadata only), recovery code counts, API tokens,
+        agent tokens and connected applications (names, scopes and dates, never
+        a token value or hash), the connected GitHub login, orgs and teams with
+        roles, owned projects, changes and issues the caller opened, Useful and
+        Wrong marks on AI review findings, and audit entries where the caller is
+        the actor (without their detail). Each section is `{ items, truncated }`,
+        newest first, with at most 5,000 items. A browser session only: an API
+        token, agent token or OAuth grant gets 403 `SESSION_REQUIRED`, and a
+        request the browser marks as cross-site gets 403 `CSRF`. One export per
+        account per hour; another gets 429 `EXPORT_RATE_LIMITED`.
+      responses:
+        "200":
+          description: The file
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: "`attachment; filename=\"stratum-data-<username>-<date>.json\"`"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format, version, exportedAt, sectionLimit, account]
+                properties:
+                  format: { type: string, enum: [stratum-account-export] }
+                  version: { type: integer }
+                  exportedAt: { type: string, format: date-time }
+                  sectionLimit: { type: integer, description: The most items one section holds }
+                  account: { type: object }
+                additionalProperties:
+                  description: >-
+                    A section: `{ items: [...], truncated: boolean }`, or an object
+                    (`recoveryCodes`, `githubConnection`)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          description: Already downloaded within the last hour
+          headers:
+            Retry-After:
+              schema: { type: integer }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/orgs/{slug}/invites/{id}/resend:
     parameters:
       - $ref: "#/components/parameters/OrgSlug"

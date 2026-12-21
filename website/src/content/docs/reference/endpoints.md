@@ -2259,6 +2259,27 @@ has one. Otherwise they return `403 REAUTHENTICATION_REQUIRED`.
   the recovery codes
 - `POST /api/users/me/passkeys/recovery-codes` — replace the recovery codes
 
+### Download Your Data
+`GET /api/me/export`
+
+One JSON file with what Stratum holds about the caller's account, served with
+`Content-Disposition: attachment` and `Cache-Control: no-store`: the account,
+sign-in identities, sessions and passkeys (metadata only), recovery code
+counts, API tokens, agent tokens and connected applications (names, scopes and
+dates, never a token value or hash), the connected GitHub login, orgs and
+teams with roles, owned projects, changes and issues the caller opened, Useful
+and Wrong marks on AI review findings, and audit entries where the caller is
+the actor (action, subject and time; the detail is left out).
+
+Each section is `{ "items": [...], "truncated": false }`, newest first, with at
+most 5,000 items; `truncated` is `true` when there were more.
+
+A browser **session only**: an API token, agent token or OAuth grant gets `403`
+with `"code": "SESSION_REQUIRED"`, and a request the browser marks as coming
+from another site gets `403` with `"code": "CSRF"`. One export per account per
+hour; another within the hour gets `429` with `"code": "EXPORT_RATE_LIMITED"`
+and a `Retry-After` header. Settings → Privacy links here.
+
 ### Delete Account
 `DELETE /api/users/me`
 
