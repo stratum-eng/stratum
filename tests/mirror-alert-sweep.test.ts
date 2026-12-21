@@ -304,6 +304,24 @@ describe("sweepMirrorAlerts (SI-339)", () => {
     expect(await openTitles(env)).toEqual(["Production is behind main"]);
   });
 
+  it("still reaches an alert behind more than a page of newer open issues", async () => {
+    const { env } = makeEnv();
+    await raise(env, PUSH_TITLE);
+    for (let i = 0; i < 205; i++) {
+      const filed = await createIssue(env.DB, logger, {
+        project: ops.name,
+        projectId: ops.id,
+        title: `Unrelated ${i}`,
+        body: "",
+        authorType: "user",
+        authorId: "usr_1",
+      });
+      if (!filed.success) throw filed.error;
+    }
+    expect(await sweep(env).result).toMatchObject({ closed: 1 });
+    expect((await openTitles(env)).includes(PUSH_TITLE)).toBe(false);
+  });
+
   it("logs a close that fails and keeps the marker, so the next tick retries", async () => {
     const { env, kv, failUpdates } = makeEnv();
     await raise(env, PUSH_TITLE);

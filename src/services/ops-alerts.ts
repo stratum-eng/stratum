@@ -273,10 +273,15 @@ export async function resolveOpsAlert(
   return closeOpsAlert(env, logger, project, existing);
 }
 
+/** Pages {@link listOpenOpsAlerts} reads at most: 1,000 open issues. */
+const OPEN_ALERT_MAX_PAGES = 5;
+
 /**
- * Every open alert this module filed in `OPS_ALERT_PROJECT`, in one read, for a
- * sweep that decides for itself which ones to close (SI-339). A person's issue
- * is never listed, even one that shares an alert's title.
+ * Every open alert this module filed in `OPS_ALERT_PROJECT`, for a sweep that
+ * decides for itself which ones to close (SI-339). A person's issue is never
+ * listed, even one that shares an alert's title. One read while the project has
+ * fewer than {@link OPEN_ISSUE_SCAN_LIMIT} open issues; past that it pages, so
+ * an alert behind a backlog of other issues is still found.
  */
 export async function listOpenOpsAlerts(
   env: OpsAlertEnv,
@@ -288,16 +293,18 @@ export async function listOpenOpsAlerts(
   const resolved = await resolveAlertProject(env, logger);
   if ("why" in resolved) return { status: "logged-only", why: resolved.why };
   const { project } = resolved;
-  const open = await listIssues(env.DB, logger, project.name, "open", {
-    ...(project.id ? { projectId: project.id } : {}),
-    limit: OPEN_ISSUE_SCAN_LIMIT,
-  });
-  if (!open.success) return { status: "failed", why: open.error.message };
-  return {
-    status: "listed",
-    project,
-    alerts: open.data.filter((issue) => issue.authorId === SYSTEM_AUTHOR_ID),
-  };
+  const alerts: Issue[] = [];
+  for (let page = 0; page < OPEN_ALERT_MAX_PAGES; page++) {
+    const open = await listIssues(env.DB, logger, project.name, "open", {
+      ...(project.id ? { projectId: project.id } : {}),
+      limit: OPEN_ISSUE_SCAN_LIMIT,
+      offset: page * OPEN_ISSUE_SCAN_LIMIT,
+    });
+    if (!open.success) return { status: "failed", why: open.error.message };
+    alerts.push(...open.data.filter((issue) => issue.authorId === SYSTEM_AUTHOR_ID));
+    if (open.data.length < OPEN_ISSUE_SCAN_LIMIT) break;
+  }
+  return { status: "listed", project, alerts };
 }
 
 /**

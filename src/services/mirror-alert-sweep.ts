@@ -14,7 +14,8 @@
  *    successful push does not know to close it.
  *
  * This sweep runs on the five-minute cron. It lists the open alerts in
- * `OPS_ALERT_PROJECT` once, and for each mirror alert reads its project's
+ * `OPS_ALERT_PROJECT` (one read below 200 open issues, paged above that, so an
+ * alert behind a backlog is still reached), and for each mirror alert reads its project's
  * mirror row. It closes the alert when the mirror is gone or disabled, or when
  * the mirror is `ok` or `idle` with GitHub on Stratum's head. A mirror that is
  * failed, diverged, retrying, pushing or behind keeps its alert. A tick with no
@@ -44,9 +45,6 @@ export interface MirrorAlertSweepDeps {
 }
 
 export type MirrorAlertKind = "push" | "lag";
-
-/** Most alerts one tick decides on, so a backlog cannot hold the cron open. */
-const SWEEP_LIMIT = 25;
 
 /** Same character rules as `parseAlertProject`: a namespace and a slug. */
 const PROJECT_PATH = "(@?[A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)";
@@ -110,8 +108,7 @@ export async function sweepMirrorAlerts(
 
     const mirrorAlerts = listed.alerts
       .map((issue) => ({ issue, parsed: parseMirrorAlertTitle(issue.title) }))
-      .filter((entry) => entry.parsed !== null)
-      .slice(0, SWEEP_LIMIT);
+      .filter((entry) => entry.parsed !== null);
     // One head read per project, however many of its alerts are open.
     const heads = new Map<string, Promise<string | null>>();
     const readHead =
