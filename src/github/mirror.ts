@@ -460,9 +460,9 @@ async function raiseMirrorAlert(
  *
  * The push lease is already released here, so another run may have failed or
  * diverged, and raised the alert again, since this run's push. Two checks keep
- * this run from closing that newer alert: the marker must be older than this
- * run's push (`pushedAt`), and the mirror's row, read now, must not be `failed`
- * or `diverged`. Either check that cannot tell leaves the alert open, which the
+ * this run from closing that newer alert: the marker must be older than the
+ * start of this run's successful pass (`pushedAt`), and the mirror's row, read
+ * now, must not be `failed` or `diverged`. Either check that cannot tell leaves the alert open, which the
  * next successful push closes: an open alert about a mirror that recovered is
  * the safe way to be wrong.
  */
@@ -475,7 +475,7 @@ async function resolveMirrorAlert(
   try {
     const key = mirrorAlertKey(mirror.projectId);
     const raisedAt = Date.parse((await env.STATE.get(key)) ?? "");
-    if (!Number.isFinite(raisedAt) || raisedAt > pushedAt) return;
+    if (!Number.isFinite(raisedAt) || raisedAt >= pushedAt) return;
     const now = await getPushMirror(env.DB, logger, mirror.projectId);
     if (!now.success || now.data === null) return;
     if (now.data.state === "failed" || now.data.state === "diverged") return;
@@ -632,10 +632,13 @@ async function runPushMirrorUnsafe(
   const project = found.data;
 
   let lastSha = "";
-  /** When this run's last push succeeded: an alert raised after it is not this run's to close. */
+  /** When this run's last successful pass began: an alert raised since is not this run's to close. */
   let pushedAt = 0;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const seq = mirror.requestedSeq;
+    // Taken before the pass, not after it: any alert raised while this pass
+    // ran is then newer than it, and is left for a later push to close.
+    const passStartedAt = Date.now();
     // A pass that throws is a failed attempt like one that returns an error:
     // counted, backed off, and at the cap recorded as `failed` with its
     // `mirror.failed` event. A thrown fault is the kind most likely to repeat,
@@ -717,7 +720,7 @@ async function runPushMirrorUnsafe(
     }
 
     lastSha = result.sha;
-    pushedAt = Date.now();
+    pushedAt = passStartedAt;
     // More tags than one pass creates: count it as a request of its own, so
     // the success below keeps the lease and the loop goes round again.
     if (result.moreTags) await requestPush(env.DB, logger, projectId);
