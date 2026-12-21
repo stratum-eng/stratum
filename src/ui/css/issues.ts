@@ -9,7 +9,7 @@ export const ISSUES_CSS = `/* Issues */
   margin-top: 1rem;
 }
 .btn-disabled { opacity: 0.4; cursor: default; }
-.issues-filter { display: flex; gap: 1rem; margin-bottom: 1rem; font-size: 0.9rem; flex-wrap: wrap; }
+.issues-filter { display: flex; gap: var(--space-4); margin-bottom: var(--space-4); font-size: var(--text-base); flex-wrap: wrap; }
 .issues-filter a { color: var(--text-muted); text-decoration: none; }
 .issues-filter a:hover { color: var(--text-body); }
 .issues-filter-active { color: var(--text-primary) !important; font-weight: 600; }
@@ -20,21 +20,21 @@ export const ISSUES_CSS = `/* Issues */
   gap: 0.75rem;
   padding: 0.6rem 0;
   border-bottom: 1px solid var(--divider);
-  font-size: 0.9rem;
+  font-size: var(--text-base);
   flex-wrap: wrap;
 }
-.issues-title { color: #e8e8e8; text-decoration: none; flex: 1; min-width: 200px; }
+.issues-title { color: var(--text-primary); text-decoration: none; flex: 1; min-width: 200px; }
 .issues-title:hover { color: var(--accent-text); }
 .issues-linked-change { font-size: var(--text-xs); color: var(--accent-text); overflow-wrap: anywhere; min-width: 0; }
 .issue-linked-card { margin-top: var(--space-4); }
 .issue-linked-change { margin: 0; overflow-wrap: anywhere; }
-.issues-meta { color: var(--text-muted); font-size: 0.8rem; }
+.issues-meta { color: var(--text-muted); font-size: var(--text-sm); }
 .issue-status-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .issue-body { margin-top: 1rem; }
 .issue-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 560px; }
-.issue-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
-.issue-label { background: #2a2a1a; color: #e0d080; text-decoration: none; text-transform: none; }
-.issue-label:hover { color: #f0e4a0; }
+.issue-form label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-body); }
+.issue-label { background: var(--bg-raised); color: var(--text-body); text-decoration: none; text-transform: none; }
+.issue-label:hover { color: var(--text-primary); }
 .issues-search { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; }
 .issues-search-label { color: var(--text-muted); font-size: var(--text-sm); }
 @media (max-width: 640px) {
@@ -43,7 +43,7 @@ export const ISSUES_CSS = `/* Issues */
   .issues-search > input { flex: 1 1 0; width: 0; min-width: 0; }
 }
 .issue-comments { margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.75rem; }
-.issue-comments h2 { font-size: 1rem; margin: 0; }
+.issue-comments h2 { font-size: var(--text-md); margin: 0; }
 .issue-comment .issues-meta { margin-bottom: 0.5rem; }
 
 `;

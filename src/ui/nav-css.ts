@@ -26,17 +26,16 @@ export const NAV_CSS = `
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: var(--text-base);
   line-height: 1.6;
 }
 
 .nav a { text-decoration: none; }
 
 .nav-brand {
-  font-size: 1.1rem;
+  font-size: var(--text-md);
   font-weight: 700;
   color: var(--text-primary);
-  letter-spacing: 0.05em;
   margin-right: auto;
 }
 .nav-brand:hover { text-decoration: none; color: var(--accent-text); }
@@ -59,9 +58,9 @@ export const NAV_CSS = `
   align-items: center;
   gap: 0.35rem;
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   padding: 0.25rem 0.5rem;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -99,16 +98,15 @@ export const NAV_CSS = `
   min-width: 12rem;
   padding: 0.35rem;
   background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-overlay); /* its 1px ring is the panel's edge */
 }
 .nav-user-handle {
   margin: 0 0 0.25rem;
   padding: 0.35rem 0.5rem 0.5rem;
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 .nav-user-panel .nav-auth-link {
@@ -125,9 +123,9 @@ export const NAV_CSS = `
 
 .nav-auth-link {
   color: var(--accent-text);
-  font-size: 0.9rem;
+  font-size: var(--text-base);
   padding: 0.25rem 0.5rem;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   white-space: nowrap;
   transition: background 0.15s;
 }
@@ -146,7 +144,7 @@ export const NAV_CSS = `
 .nav-logout-form { display: inline; }
 button.nav-auth-link {
   background: none; border: none; cursor: pointer;
-  font-family: inherit; font-size: 0.9rem; line-height: inherit;
+  font-family: inherit; font-size: var(--text-base); line-height: inherit;
 }
 
 /*
@@ -223,7 +221,7 @@ button.nav-auth-link {
     top: calc(50% - 1px);
     width: 1.125rem;
     height: 2px;
-    border-radius: 1px;
+    border-radius: var(--radius-sm);
     background: currentColor;
     transition: transform var(--duration-fast);
   }

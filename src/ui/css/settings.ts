@@ -5,24 +5,24 @@
 export const SETTINGS_FORMS_CSS = `/* Settings.
    The global reset zeroes every margin, so the help copy, lists and forms
    here put back the spacing that keeps one card's paragraphs apart. */
-.settings-help { font-size: 0.85rem; color: var(--text-muted); margin: 0 0 0.75rem; }
+.settings-help { font-size: var(--text-sm); color: var(--text-muted); margin: 0 0 var(--space-3); }
 .settings-help:last-child { margin-bottom: 0; }
 .settings-help-error { color: var(--error-text); }
 ul.settings-help { padding-left: 1.25rem; }
 .settings-help li { margin: 0.25rem 0; }
-.settings-help code { font-size: 0.8rem; background: var(--bg-raised); padding: 0.05em 0.3em; border-radius: 3px; color: var(--text-body); }
-.settings-details { margin: 0 0 0.75rem; font-size: 0.85rem; }
+.settings-help code { font-size: var(--text-sm); background: var(--bg-raised); padding: var(--space-0-5) var(--space-1); border-radius: var(--radius-sm); color: var(--text-body); }
+.settings-details { margin: 0 0 var(--space-3); font-size: var(--text-sm); }
 .settings-details summary { cursor: pointer; color: var(--accent-text); padding: 0.25rem 0; }
 .settings-details[open] summary { margin-bottom: 0.5rem; }
 .settings-notice { color: var(--text-body); }
 .card-error { border-color: var(--danger-border); }
 .card-error .settings-notice { color: var(--error-text-soft); }
 .card-success { border-color: var(--success-border); }
-.settings-token-reveal { border: 1px solid #2d4f2d; background: #101a10; }
+.settings-token-reveal { border: 1px solid var(--success-border); background: var(--bg-card); }
 .settings-token {
   display: block; padding: 0.6rem 0.75rem; background: var(--bg-panel);
-  border: 1px solid var(--border-strong); border-radius: 4px; word-break: break-all;
-  font-size: 0.85rem; color: #9ecbff;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); word-break: break-all;
+  font-size: var(--text-sm); color: var(--accent-text);
 }
 
 /* Where to point a coding agent (SI-286): the MCP address and the command, above the connections list. */
@@ -40,7 +40,7 @@ ul.settings-help { padding-left: 1.25rem; }
 .settings-form:last-child, .settings-agent-form:last-child { margin-bottom: 0; }
 .settings-form + .settings-form { padding-top: 1rem; border-top: 1px solid var(--divider); }
 .settings-form label, .settings-agent-form label {
-  display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--text-body);
+  display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-body);
 }
 .settings-form .settings-help { margin: -0.35rem 0 0; }
 .settings-form label.checkbox-label { flex-direction: row; align-items: center; gap: 0.5rem; }
@@ -75,7 +75,7 @@ ul.settings-help { padding-left: 1.25rem; }
 export const INVITE_CODES_CSS = `/* Settings: invite codes. The share link stays on one line — the table
    scrolls sideways on a phone — because a link broken one character per line
    was 300px tall and unreadable. */
-.invite-share-link { white-space: nowrap; font-size: 0.8rem; color: var(--accent-text); }
+.invite-share-link { white-space: nowrap; font-size: var(--text-sm); color: var(--accent-text); }
 
 `;
 

@@ -18,9 +18,9 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .badge-approved { background: var(--success-surface); color: var(--success-text); }
 .badge-merged   { background: var(--merged-surface); color: var(--merged-text); }
 .badge-rejected { background: var(--danger-surface); color: var(--error-text); }
-.badge-public   { background: var(--success-surface); color: var(--success-text); margin-left: 0.5rem; font-size: 0.75rem; }
+.badge-public   { background: var(--success-surface); color: var(--success-text); margin-left: var(--space-2); font-size: var(--text-xs); }
 /* Whose namespace a project is in, beside its name (SI-252): neutral, like a label. */
-.badge-owner    { margin-left: 0.5rem; font-size: 0.75rem; }
+.badge-owner    { margin-left: var(--space-2); font-size: var(--text-xs); }
 
 /* Status badges (sync + import cards) */
 .badge-info     { background: var(--info-surface); color: var(--info-text); }
@@ -68,7 +68,7 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 @media (max-width: 640px) { .btn { min-height: var(--control-h-touch); } }
 
 .empty-state { padding: 2rem 0; color: var(--text-muted); text-align: center; }
-.empty-state-hint { margin-top: 0.4rem; font-size: 0.85rem; color: var(--text-muted); }
+.empty-state-hint { margin-top: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
 /* The one next action an empty state offers sits clear of the sentence above it. */
 .empty-state > .btn { margin-top: var(--space-4); }
 
@@ -106,12 +106,12 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .inline-form { display: inline; }
 
 .file-list { list-style: none; }
-.file-item { padding: 0.3rem 0; border-bottom: 1px solid #161616; font-size: 0.85rem; color: var(--text-body); }
+.file-item { padding: var(--space-1) 0; border-bottom: 1px solid var(--border); font-size: var(--text-sm); color: var(--text-body); }
 .file-item:last-child { border-bottom: none; }
 
 /* The value column may hold an email at 320px: it must shrink and wrap, never overflow the card. */
 .detail-list { display: grid; grid-template-columns: minmax(6rem, 140px) minmax(0, 1fr); gap: 0.4rem 1rem; }
-.detail-list dt { color: var(--text-muted); font-size: 0.85rem; }
+.detail-list dt { color: var(--text-muted); font-size: var(--text-sm); }
 .detail-list dd { color: var(--text-body); overflow-wrap: anywhere; }
 
 .action-row { display: flex; gap: 0.75rem; margin-top: 1rem; }

@@ -1,7 +1,6 @@
+/// <reference types="vite/client" />
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHANGES_LIST_CSS, CHANGE_PAGE_CSS } from "../src/ui/css/changes";
-import { DIFF_CSS } from "../src/ui/css/diff";
 import { TOKENS_CSS } from "../src/ui/css/tokens";
 import { CSS } from "../src/ui/styles";
 
@@ -82,41 +81,82 @@ describe("design tokens", () => {
     expect(biome.files?.ignore).toContain("docs/design/**");
   });
 
-  // SI-335: the change screens take every color, font size and radius from a token.
-  describe("change screens use tokens only (SI-335)", () => {
-    const defined = new Set([...TOKENS_CSS.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
-    const sheets = {
-      "diff.ts": DIFF_CSS,
-      "changes.ts CHANGE_PAGE_CSS": CHANGE_PAGE_CSS,
-      "changes.ts CHANGES_LIST_CSS": CHANGES_LIST_CSS,
+  // SI-335, SI-336: every stylesheet takes its colors, font sizes and radii from
+  // a token. The glob picks up a new file in src/ui/css/ on its own.
+  describe("stylesheets use tokens only (SI-335, SI-336)", () => {
+    const modules = {
+      ...import.meta.glob<Record<string, unknown>>("../src/ui/css/*.ts", { eager: true }),
+      ...import.meta.glob<Record<string, unknown>>("../src/ui/nav-css.ts", { eager: true }),
     };
+    const sheets: [string, string][] = [];
+    for (const [path, mod] of Object.entries(modules)) {
+      if (path.endsWith("/tokens.ts")) continue;
+      const file = path.replace("../src/ui/", "");
+      for (const [name, value] of Object.entries(mod)) {
+        if (typeof value === "string") sheets.push([`${file} ${name}`, value]);
+      }
+    }
+    const defined = new Set([...TOKENS_CSS.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     const isVar = (value: string) => /^var\(--[\w-]+\)$/.test(value);
 
-    for (const [name, raw] of Object.entries(sheets)) {
-      // Comments are not rendered; only declarations count.
-      const css = raw.replace(/\/\*[\s\S]*?\*\//g, "");
+    it("covers every stylesheet", () => {
+      expect(sheets.length).toBeGreaterThan(30);
+      expect(sheets.some(([name]) => name.startsWith("nav-css.ts"))).toBe(true);
+    });
+
+    for (const [name, raw] of sheets) {
+      // A line may break a rule on purpose if it says why (scripts/ui-review.ts).
+      const lines = raw.split("\n");
+      const excepted = new Set(
+        lines.flatMap((line, i) => (line.includes("design-exception:") ? [i] : [])),
+      );
+      // Comments are not rendered. Blank them, keeping line breaks so a match maps to its line.
+      const css = raw.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " "));
+      const lineOf = (index: number) => css.slice(0, index).split("\n").length - 1;
+      // property: value pairs. The lookahead keeps selectors (a:hover #id {) out.
+      const decls = [...css.matchAll(/([\w-]+)\s*:\s*([^;{}]+?)\s*(?=[;}])/g)].map((m) => ({
+        prop: (m[1] ?? "").toLowerCase(),
+        value: m[2] ?? "",
+        line: lineOf(m.index ?? 0),
+      }));
+      const shown = (d: { prop: string; value: string; line: number }) =>
+        `line ${d.line + 1}: ${d.prop}: ${d.value}`;
+      const offending = (test: (d: (typeof decls)[number]) => boolean) =>
+        decls.filter((d) => !excepted.has(d.line) && test(d)).map(shown);
 
       it(`${name}: no hex or rgb/hsl colors`, () => {
-        expect(css.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).toEqual([]);
-        expect(css.match(/\b(?:rgba?|hsla?)\(/g) ?? []).toEqual([]);
+        // A hex as a value, not an anchor in url(#id).
+        expect(
+          offending((d) => /(?:^|[\s,(])(?<!url\()#[0-9a-f]{3,8}(?![\w-])/i.test(d.value)),
+        ).toEqual([]);
+        expect(offending((d) => /\b(?:rgba?|hsla?)\(/i.test(d.value))).toEqual([]);
       });
 
       it(`${name}: every font-size is a token`, () => {
-        const values = [...css.matchAll(/font-size:\s*([^;}]+)/g)].map((m) => (m[1] ?? "").trim());
-        expect(values.filter((v) => !isVar(v))).toEqual([]);
+        expect(
+          offending((d) => d.prop === "font-size" && !isVar(d.value) && d.value !== "inherit"),
+        ).toEqual([]);
       });
 
-      it(`${name}: every border-radius is a token (or 0)`, () => {
-        const parts = [...css.matchAll(/border-radius:\s*([^;}]+)/g)].flatMap((m) =>
-          (m[1] ?? "").trim().split(/\s+/),
-        );
-        expect(parts.filter((p) => p !== "0" && !isVar(p))).toEqual([]);
+      it(`${name}: every border radius is a token (or 0)`, () => {
+        expect(
+          offending(
+            (d) =>
+              /^border(-[a-z]+)*-radius$/.test(d.prop) &&
+              d.value.split(/\s+/).some((p) => p !== "0" && p !== "/" && !isVar(p)),
+          ),
+        ).toEqual([]);
       });
 
-      it(`${name}: every var() it uses is defined in tokens.ts`, () => {
-        const used = [...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
-        expect(used.length).toBeGreaterThan(0);
-        expect([...new Set(used)].filter((v) => !defined.has(v))).toEqual([]);
+      it(`${name}: no letter-spacing`, () => {
+        // Never excepted: DESIGN.md bans letter-spaced labels outright.
+        expect(decls.filter((d) => d.prop === "letter-spacing").map(shown)).toEqual([]);
+      });
+
+      it(`${name}: every var() it uses is defined in tokens.ts or in the sheet`, () => {
+        const local = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+        const used = [...new Set([...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]))];
+        expect(used.filter((v) => !defined.has(v) && !local.has(v))).toEqual([]);
       });
     }
   });

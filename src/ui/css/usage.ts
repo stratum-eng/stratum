@@ -9,7 +9,7 @@ export const USAGE_BANNER_CSS = `/* Usage: the 80% banner in the shared chrome, 
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 0.5rem 1rem; margin-bottom: 1.5rem; padding: 0.75rem 1rem;
   background: var(--warning-surface); border: 1px solid var(--warning-text);
-  border-radius: 6px; color: var(--warning-text); font-size: 0.85rem;
+  border-radius: var(--radius-md); color: var(--warning-text); font-size: var(--text-sm);
 }
 .usage-banner a { color: var(--warning-text); text-decoration: underline; white-space: nowrap; }
 
@@ -25,7 +25,7 @@ export const USAGE_METERS_CSS = `
   gap: 0.25rem 1rem; margin-bottom: 0.5rem;
 }
 .usage-meter-name { font-weight: 600; color: var(--text-primary); }
-.usage-meter-figure { font-size: 0.85rem; color: var(--text-body); }
+.usage-meter-figure { font-size: var(--text-sm); color: var(--text-body); }
 /* Words, not an empty bar: an unlimited meter has no fraction to draw. */
 .usage-unlimited { color: var(--success-text); }
 .usage-blocked { color: var(--error-text); }

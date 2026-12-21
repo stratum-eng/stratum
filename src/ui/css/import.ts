@@ -26,7 +26,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: 1.1rem;
+  font-size: var(--text-md);
 }
 
 .spinner {
@@ -35,7 +35,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   height: 16px;
   border: 2px solid var(--border-strong);
   border-top-color: var(--accent-text);
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   animation: spin 1s linear infinite;
 }
 
@@ -49,7 +49,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   height: 12px;
   border: 2px solid currentColor;
   border-right-color: transparent;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   animation: spin 1s linear infinite;
   vertical-align: -1px;
 }
@@ -89,8 +89,8 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   margin-bottom: 1rem;
   padding: 0.75rem;
   background: var(--bg-card);
-  border-radius: 6px;
-  font-size: 0.85rem;
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
 }
 
 .import-source p {
@@ -105,19 +105,19 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 .progress-bar {
   height: 8px;
   background: var(--bg-raised);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   margin-bottom: 0.5rem;
 }
 
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #7ca9f7, #a8c8f8);
+  background: var(--accent-solid);
   transition: width 0.3s ease;
 }
 
 .progress-text {
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -129,26 +129,26 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 .errors-section {
   margin-top: 1rem;
   padding: 0.75rem;
-  background: #1a0a0a;
-  border: 1px solid var(--danger-surface);
-  border-radius: 6px;
+  background: var(--danger-surface);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
 }
 
 .errors-section h3 {
   color: var(--error-text);
-  font-size: 0.9rem;
+  font-size: var(--text-base);
   margin-bottom: 0.5rem;
 }
 
 .error-list {
   list-style: none;
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
 }
 
 .error-item {
   padding: 0.25rem 0;
   color: var(--error-text-soft);
-  border-bottom: 1px solid #2d1a1a;
+  border-bottom: 1px solid var(--danger-border);
 }
 
 .error-item:last-child {
@@ -156,7 +156,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 }
 
 .more-errors {
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   margin-top: 0.5rem;
 }
@@ -166,7 +166,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 }
 
 .logs-section details {
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
 }
 
 .logs-section summary {
@@ -179,7 +179,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   list-style: none;
   padding: 0.5rem;
   background: var(--bg-card);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   max-height: 200px;
   overflow-y: auto;
 }
@@ -188,7 +188,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   display: flex;
   gap: 0.5rem;
   padding: 0.2rem 0;
-  font-size: 0.8rem;
+  font-size: var(--text-sm);
   border-bottom: 1px solid var(--bg-raised);
 }
 
@@ -217,9 +217,9 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 .error-alert {
   margin: 1rem 0;
   padding: 1rem;
-  background: #1a0a0a;
-  border: 1px solid #5d2a2a;
-  border-radius: 6px;
+  background: var(--danger-surface);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
 }
 
 .error-header {
@@ -230,15 +230,15 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 }
 
 .error-header h3 {
-  font-size: 0.95rem;
+  font-size: var(--text-md);
   color: var(--error-text);
   margin: 0;
 }
 
-.error-icon { font-size: 1rem; }
+.error-icon { font-size: var(--text-md); }
 
 .error-description {
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   color: var(--error-text-soft);
   margin: 0 0 0.75rem;
 }
@@ -246,7 +246,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 .troubleshooting-section { margin-top: 0.75rem; }
 
 .troubleshooting-section h4 {
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   color: var(--warning-text);
   margin: 0 0 0.4rem;
 }
@@ -257,7 +257,7 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 }
 
 .troubleshooting-tips li {
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   color: var(--text-body);
   padding: 0.15rem 0;
 }
@@ -270,6 +270,6 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 
 .delete-form { display: inline; }
 
-.technical-errors summary { color: var(--text-muted); cursor: pointer; padding: 0.5rem 0; font-size: 0.85rem; }
+.technical-errors summary { color: var(--text-muted); cursor: pointer; padding: var(--space-2) 0; font-size: var(--text-sm); }
 
 `;

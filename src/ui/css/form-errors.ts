@@ -7,14 +7,14 @@ export const FIELD_ERRORS_CSS = `/* Inline form errors (src/ui/components/field-
    over each form's own input and focus rules at equal specificity. */
 .field-error {
   display: flex; align-items: baseline; gap: 0.4rem;
-  margin: 0.35rem 0 0; color: var(--error-text-soft); font-size: 0.8rem; line-height: 1.45;
+  margin: var(--space-1) 0 0; color: var(--error-text-soft); font-size: var(--text-sm); line-height: 1.45;
 }
 .field-error::before {
   /* The empty alt text keeps the glyph out of what a screen reader announces;
      a browser without the syntax drops the second line and keeps the first. */
   content: "!"; content: "!" / ""; flex-shrink: 0; display: inline-grid; place-items: center;
-  width: 1.1em; height: 1.1em; border-radius: 50%;
-  background: var(--danger-surface); color: var(--error-text); font-weight: 700; font-size: 0.75rem;
+  width: 1.1em; height: 1.1em; border-radius: var(--radius-full);
+  background: var(--danger-surface); color: var(--error-text); font-weight: 700; font-size: var(--text-xs);
 }
 .field-error[hidden] { display: none; }
 .settings-form .field-error { margin-top: -0.4rem; }

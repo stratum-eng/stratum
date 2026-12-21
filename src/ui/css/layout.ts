@@ -33,12 +33,12 @@ export const LAYOUT_CSS = `${NAV_CSS}
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 1.25rem;
   margin-bottom: 1.25rem;
 }
 
-.card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem; color: var(--text-body); }
+.card h2 { font-size: var(--text-md); font-weight: 600; margin-bottom: var(--space-3); color: var(--text-body); }
 
 .card-grid {
   display: grid;
@@ -54,12 +54,12 @@ export const LAYOUT_CSS = `${NAV_CSS}
 }
 .card-link:hover { border-color: var(--border-hover); text-decoration: none; }
 .card-title { font-weight: 600; color: var(--text-primary); margin-bottom: 0.25rem; }
-.card-meta { font-size: 0.8rem; color: var(--text-muted); }
+.card-meta { font-size: var(--text-sm); color: var(--text-muted); }
 
 .table-scroll { overflow-x: auto; }
 
 .table { width: 100%; border-collapse: collapse; }
-.table th { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); color: var(--text-muted); font-weight: 500; font-size: 0.85rem; }
+.table th { text-align: left; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); color: var(--text-muted); font-weight: 500; font-size: var(--text-sm); }
 .table td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--bg-card); vertical-align: middle; }
 .table tr:last-child td { border-bottom: none; }
 .table a { color: var(--accent-text); }
