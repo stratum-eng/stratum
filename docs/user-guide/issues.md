@@ -48,6 +48,13 @@ curl -X POST https://app.usestratum.dev/api/projects/@acme/billing/issues \
 attributed to `system`, and emits an `issue.closed` event. Per-issue failures
 are logged and skipped rather than failing the merge.
 
+That includes a change promoted to a GitHub pull request that then merges on
+GitHub: Stratum records the merge from GitHub's webhook, or from its next check
+of the pull request if the webhook was lost, as a `change.merged` event with
+GitHub's merge commit and `"via": "github"`. The project's activity shows it
+like a merge in Stratum. A pull request closed without merging records
+`change.rejected` and leaves linked issues open.
+
 ## Triage: labels, assignee, status
 
 All of it is one `PATCH`:

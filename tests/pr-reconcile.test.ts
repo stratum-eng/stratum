@@ -30,14 +30,18 @@ import {
   reconcilePromotedChange,
   reconcilePromotedChanges,
 } from "../src/github/pr-reconcile";
+import { autoCloseLinkedIssues } from "../src/queue/issue-autoclose";
 import {
   createChange,
   getChange,
   getChangeByGitHubBranch,
   listPromotedChanges,
 } from "../src/storage/changes";
+import { listProjectEvents } from "../src/storage/events";
+import { createIssue, getIssueByNumber } from "../src/storage/issues";
 import { pushMirrorMode } from "../src/storage/push-mirrors";
 import type { Change, Env, ProjectEntry } from "../src/types";
+import { describeEvent } from "../src/ui/pages/activity";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
@@ -246,7 +250,26 @@ describe("applyPullRequestClosed", () => {
       .filter((sql) => sql.startsWith("UPDATE changes"));
     expect(writes).toHaveLength(1);
     expect(writes[0]).toContain("status = 'merged'");
-    expect(writes[0]).toContain("github_pr_state = ?");
+    expect(writes[0]).toContain("github_pr_state = 'closed'");
+  });
+
+  it("writes the status and its event together, so a failed write leaves neither (SI-283)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const batch = vi.spyOn(db, "batch").mockRejectedValueOnce(new Error("D1 unavailable"));
+
+    expect(await applyPullRequestClosed(db, logger, change, { merged: true })).toBeNull();
+    expect(raw.prepare("SELECT status FROM changes WHERE id = ?").get(change.id)).toEqual({
+      status: "promoted",
+    });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
+
+    // The next delivery finds the change still open and records both.
+    batch.mockRestore();
+    expect(await applyPullRequestClosed(db, logger, change, { merged: true })).toBe("merged");
+    expect(
+      raw.prepare("SELECT type, status FROM events WHERE type = 'change.merged'").all(),
+    ).toEqual([{ type: "change.merged", status: "pending" }]);
   });
 });
 
@@ -445,5 +468,187 @@ describe("reconcileOnView", () => {
     );
 
     expect(waitUntil).not.toHaveBeenCalled();
+  });
+});
+
+describe("a GitHub merge or close is announced like one in Stratum (SI-283)", () => {
+  it("keys the event to the project for a change stored without a project id", async () => {
+    const { db, raw } = makeSqliteD1();
+    const legacy = await promoted(db, raw, { branch: "old", prNumber: 3, projectId: null });
+    expect(legacy.projectId).toBeUndefined();
+    getPullRequest.mockResolvedValue({ success: true, data: { state: "closed", merged: true } });
+
+    const moved = await reconcilePromotedChanges(envWith(db), logger, PROJECT, NOW);
+
+    expect(moved).toBe(1);
+    expect(raw.prepare("SELECT project_id FROM events WHERE type = 'change.merged'").all()).toEqual(
+      [{ project_id: PROJECT.id }],
+    );
+  });
+
+  const MERGE_SHA = "9".repeat(40);
+
+  async function events(db: D1Database, type: string) {
+    const listed = await listProjectEvents(db, logger, PROJECT.id);
+    if (!listed.success) throw listed.error;
+    return listed.data.filter((event) => event.type === type);
+  }
+
+  async function linkedIssue(db: D1Database, change: Change) {
+    const created = await createIssue(db, logger, {
+      project: change.project,
+      projectId: PROJECT.id,
+      title: "Upload retries forever",
+      authorType: "user",
+      authorId: "usr_1",
+      linkedChangeId: change.id,
+    });
+    if (!created.success) throw created.error;
+    return created.data;
+  }
+
+  async function issueStatus(db: D1Database, project: string, number: number) {
+    const read = await getIssueByNumber(db, logger, project, number);
+    if (!read.success) throw read.error;
+    return read.data.status;
+  }
+
+  it("emits one change.merged with the merge commit; the feed shows it and a linked issue closes", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const issue = await linkedIssue(db, change);
+
+    expect(
+      await applyPullRequestClosed(db, logger, change, {
+        merged: true,
+        mergedAt: "2026-12-05T18:56:27Z",
+        mergeCommit: MERGE_SHA,
+        mergedBy: "octocat",
+      }),
+    ).toBe("merged");
+
+    const merged = await events(db, "change.merged");
+    expect(merged).toHaveLength(1);
+    const [event] = merged;
+    if (!event) throw new Error("no event");
+    // The Stratum merge's shape, so every consumer reads it unchanged.
+    expect(event).toMatchObject({
+      project: change.project,
+      projectId: PROJECT.id,
+      actorType: "system",
+      payload: {
+        changeId: change.id,
+        commit: MERGE_SHA,
+        via: "github",
+        githubMergedBy: "octocat",
+      },
+    });
+    expect(describeEvent(event)).toContain("Merged");
+    expect(describeEvent(event)).toContain(MERGE_SHA.slice(0, 7));
+
+    await autoCloseLinkedIssues({ DB: db } as unknown as Env, event, logger);
+    expect(await issueStatus(db, change.project, issue.number)).toBe("closed");
+  });
+
+  it("emits nothing more on a replayed webhook", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const closed = { merged: true, mergeCommit: MERGE_SHA };
+
+    await applyPullRequestClosed(db, logger, change, closed);
+    expect(await applyPullRequestClosed(db, logger, change, closed)).toBeNull();
+
+    expect(await events(db, "change.merged")).toHaveLength(1);
+  });
+
+  it("emits one change.rejected for a pull request closed unmerged, and leaves the issue open", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const issue = await linkedIssue(db, change);
+
+    expect(await applyPullRequestClosed(db, logger, change, { merged: false })).toBe("rejected");
+    expect(await applyPullRequestClosed(db, logger, change, { merged: false })).toBeNull();
+
+    const rejected = await events(db, "change.rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.payload).toMatchObject({ changeId: change.id, via: "github" });
+    expect(await events(db, "change.merged")).toEqual([]);
+    for (const event of rejected) {
+      await autoCloseLinkedIssues({ DB: db } as unknown as Env, event, logger);
+    }
+    expect(await issueStatus(db, change.project, issue.number)).toBe("open");
+  });
+
+  it("emits nothing when the change was already merged in Stratum", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    raw.prepare("UPDATE changes SET status = 'merged' WHERE id = ?").run(change.id);
+
+    expect(await applyPullRequestClosed(db, logger, change, { merged: true })).toBeNull();
+    expect(await events(db, "change.merged")).toEqual([]);
+  });
+
+  it("sends the event to the events queue when one is bound", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const send = vi.fn(async () => {});
+
+    await applyPullRequestClosed(db, logger, change, { merged: true, mergeCommit: MERGE_SHA }, {
+      send,
+    } as unknown as Parameters<typeof applyPullRequestClosed>[4]);
+
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reconcile that finds the merge emits it once, with GitHub's merge commit", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 475 });
+    getPullRequest.mockResolvedValue({
+      success: true,
+      data: {
+        state: "closed",
+        merged: true,
+        merged_at: "2026-12-05T18:56:27Z",
+        merge_commit_sha: MERGE_SHA,
+        merged_by: { login: "octocat" },
+      },
+    });
+    const repo = { owner: "stratum-eng", repo: "stratum" };
+
+    expect(await reconcilePromotedChange(db, logger, { getPullRequest }, repo, change)).toBe(
+      "merged",
+    );
+    const read = await getChange(db, logger, change.id);
+    if (!read.success) throw read.error;
+    // Read again after the merge: the change is no longer promoted, so nothing more.
+    expect(await reconcilePromotedChange(db, logger, { getPullRequest }, repo, read.data)).toBe(
+      null,
+    );
+
+    const merged = await events(db, "change.merged");
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.payload).toMatchObject({ commit: MERGE_SHA, githubMergedBy: "octocat" });
+  });
+
+  it("a reconcile after the webhook already recorded the merge emits nothing", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 475 });
+    // The webhook landed between the reconcile's list and its write.
+    await applyPullRequestClosed(db, logger, change, { merged: true, mergeCommit: MERGE_SHA });
+    getPullRequest.mockResolvedValue({
+      success: true,
+      data: { state: "closed", merged: true, merge_commit_sha: MERGE_SHA },
+    });
+
+    expect(
+      await reconcilePromotedChange(
+        db,
+        logger,
+        { getPullRequest },
+        { owner: "stratum-eng", repo: "stratum" },
+        change,
+      ),
+    ).toBeNull();
+    expect(await events(db, "change.merged")).toHaveLength(1);
   });
 });

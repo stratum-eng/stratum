@@ -842,6 +842,8 @@ describe("pull_request", () => {
       expect.anything(),
       expect.objectContaining({ id: "chg-1" }),
       { merged: true, mergedAt: "2026-12-17T00:00:00Z" },
+      // The events queue the merge or rejection is announced on (SI-283).
+      null,
     );
   });
 
@@ -852,6 +854,8 @@ describe("pull_request", () => {
       expect.anything(),
       expect.anything(),
       { merged: false },
+      // The events queue the merge or rejection is announced on (SI-283).
+      null,
     );
   });
 

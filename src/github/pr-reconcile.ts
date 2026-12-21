@@ -17,16 +17,17 @@
  * throws: a failure is logged and the change is left as it was.
  */
 import type { KVNamespace } from "@cloudflare/workers-types";
+import { nudgeEvent } from "../queue/events";
 import {
   type ChangeProjectScope,
+  type PullRequestClosedEvent,
+  closeChangeForPullRequest,
   listPromotedChanges,
-  markChangeClosedUnmerged,
-  markChangeMerged,
   recordGithubPrLink,
 } from "../storage/changes";
 import { projectPrincipal } from "../storage/github-installations";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
-import { type Change, type Env, type ProjectEntry, projectDisplayName } from "../types";
+import { type Change, type Env, type ProjectEntry, type Queue, projectDisplayName } from "../types";
 import type { Logger } from "../utils/logger";
 import { resolveGitHubToken } from "./app-auth";
 import { GitHubClient } from "./client";
@@ -48,11 +49,27 @@ export function changeProjectScope(project: ProjectEntry): ChangeProjectScope {
   return { id: project.id, displayName: projectDisplayName(project) };
 }
 
+/**
+ * The change with its project's id filled in where the row has none (a change
+ * opened before project ids were stored), so the event its pull request's
+ * closing records is keyed to the project, as a merge in Stratum is.
+ */
+export function withProjectId<T extends Pick<Change, "projectId">>(
+  change: T,
+  project: Pick<ProjectEntry, "id">,
+): T {
+  return change.projectId !== undefined ? change : { ...change, projectId: project.id };
+}
+
 /** What a pull request's closing says about its change. */
 export interface PullRequestClosed {
   merged: boolean;
   /** GitHub's `merged_at`, when it merged. */
   mergedAt?: string;
+  /** GitHub's `merge_commit_sha`, when it merged. */
+  mergeCommit?: string;
+  /** The login of whoever merged it on GitHub, when GitHub says. */
+  mergedBy?: string;
 }
 
 /**
@@ -60,50 +77,85 @@ export interface PullRequestClosed {
  * it merged, `rejected` otherwise. Both writes are conditional, so a replayed
  * or late event never moves a change out of `merged`.
  *
+ * The write that moves the change also announces it, as a merge or rejection
+ * in Stratum does (SI-283): `change.merged` with the merge commit, or
+ * `change.rejected`, in the same payload shape, so the activity feed shows it
+ * and linked issues close. The status and the event's outbox row are written
+ * in one batch, so a failure can't leave a merged change with no event for a
+ * retry to add. A write that changes nothing (a replayed webhook, or a
+ * reconcile after the webhook) announces nothing, so each fires once.
+ *
  * @returns the status written, or null when the change was already final.
  */
 export async function applyPullRequestClosed(
   db: D1Database,
   logger: Logger,
-  change: Pick<Change, "id">,
+  change: Pick<Change, "id" | "project" | "projectId">,
   closed: PullRequestClosed,
+  events: Queue | null = null,
 ): Promise<"merged" | "rejected" | null> {
-  if (closed.merged) {
-    // The status and the pull request's state in one statement, so a failure
-    // between two writes can't leave a merged change with an open PR (SI-49).
-    const merged = await markChangeMerged(db, logger, change.id, {
+  const event: PullRequestClosedEvent = closed.merged
+    ? {
+        type: "change.merged",
+        project: change.project,
+        payload: {
+          changeId: change.id,
+          commit: closed.mergeCommit ?? "",
+          via: "github",
+          ...(closed.mergedBy !== undefined ? { githubMergedBy: closed.mergedBy } : {}),
+        },
+      }
+    : {
+        type: "change.rejected",
+        project: change.project,
+        payload: { changeId: change.id, via: "github" },
+      };
+  if (change.projectId !== undefined) event.projectId = change.projectId;
+
+  const result = await closeChangeForPullRequest(
+    db,
+    logger,
+    change.id,
+    {
+      merged: closed.merged,
       ...(closed.mergedAt !== undefined ? { mergedAt: closed.mergedAt } : {}),
-      githubPrState: "closed",
+    },
+    event,
+  );
+  if (!result.success) {
+    logger.warn("Could not record a closed pull request on its change", {
+      changeId: change.id,
+      merged: closed.merged,
+      error: result.error.message,
     });
-    if (!merged.success) {
-      logger.warn("Could not record a merged pull request on its change", {
-        changeId: change.id,
-        error: merged.error.message,
-      });
-      return null;
-    }
-    if (merged.data.transitioned) return "merged";
+    return null;
+  }
+  if (result.data.transitioned) {
+    await nudgeEvent(events, result.data.eventId, event.type, logger);
+    return closed.merged ? "merged" : "rejected";
+  }
+  if (closed.merged) {
     // Already merged (or reverted) in Stratum: still record that its pull
     // request closed.
     await recordGithubPrLink(db, logger, change.id, { githubPrState: "closed" });
-    return null;
   }
-  const closedResult = await markChangeClosedUnmerged(db, logger, change.id);
-  if (!closedResult.success) return null;
-  return closedResult.data.transitioned ? "rejected" : null;
+  return null;
 }
 
 /** The fields reconciliation reads from GitHub's pull request, checked. */
 function readPullRequest(
   data: unknown,
-): { state: "open" | "closed"; merged: boolean; mergedAt?: string; draft?: boolean } | null {
+): (PullRequestClosed & { state: "open" | "closed"; draft?: boolean }) | null {
   if (typeof data !== "object" || data === null) return null;
   const pr = data as Record<string, unknown>;
   if (pr.state !== "open" && pr.state !== "closed") return null;
+  const mergedBy = (pr.merged_by as { login?: unknown } | null | undefined)?.login;
   return {
     state: pr.state,
     merged: pr.merged === true,
     ...(typeof pr.merged_at === "string" ? { mergedAt: pr.merged_at } : {}),
+    ...(typeof pr.merge_commit_sha === "string" ? { mergeCommit: pr.merge_commit_sha } : {}),
+    ...(typeof mergedBy === "string" ? { mergedBy } : {}),
     ...(typeof pr.draft === "boolean" ? { draft: pr.draft } : {}),
   };
 }
@@ -120,6 +172,7 @@ export async function reconcilePromotedChange(
   client: Pick<GitHubClient, "getPullRequest">,
   repo: { owner: string; repo: string },
   change: Change,
+  events: Queue | null = null,
 ): Promise<"merged" | "rejected" | null> {
   if (change.status !== "promoted" || change.githubPrNumber === undefined) return null;
   try {
@@ -140,10 +193,18 @@ export async function reconcilePromotedChange(
       return null;
     }
     if (pr.state === "closed") {
-      const written = await applyPullRequestClosed(db, logger, change, {
-        merged: pr.merged,
-        ...(pr.mergedAt !== undefined ? { mergedAt: pr.mergedAt } : {}),
-      });
+      const written = await applyPullRequestClosed(
+        db,
+        logger,
+        change,
+        {
+          merged: pr.merged,
+          ...(pr.mergedAt !== undefined ? { mergedAt: pr.mergedAt } : {}),
+          ...(pr.mergeCommit !== undefined ? { mergeCommit: pr.mergeCommit } : {}),
+          ...(pr.mergedBy !== undefined ? { mergedBy: pr.mergedBy } : {}),
+        },
+        events,
+      );
       if (written !== null) {
         logger.info("Reconciled a promoted change with its closed pull request", {
           changeId: change.id,
@@ -288,7 +349,8 @@ export async function reconcilePromotedChanges(
         logger,
         github.client,
         github.repo,
-        change,
+        withProjectId(change, project),
+        env.EVENTS_QUEUE ?? null,
       );
       if (written !== null) moved++;
     }
@@ -349,7 +411,14 @@ export function reconcileOnView(
       if (!(await claimViewReconcile(env.STATE, logger, change.id))) return;
       const github = await layerModeClient(env, logger, project);
       if (github === null) return;
-      await reconcilePromotedChange(env.DB, logger, github.client, github.repo, change);
+      await reconcilePromotedChange(
+        env.DB,
+        logger,
+        github.client,
+        github.repo,
+        withProjectId(change, project),
+        env.EVENTS_QUEUE ?? null,
+      );
     })().catch((error: unknown) => {
       logger.warn("View-triggered pull request reconcile failed", {
         changeId: change.id,

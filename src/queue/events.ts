@@ -6,8 +6,17 @@ import { createLogger } from "../utils/logger";
 export type StratumEvent =
   | { type: "change.created"; project: string; changeId: string; workspace: string }
   | { type: "change.evaluated"; project: string; changeId: string; score: number; passed: boolean }
-  | { type: "change.merged"; project: string; changeId: string; commit: string }
-  | { type: "change.rejected"; project: string; changeId: string }
+  | {
+      type: "change.merged";
+      project: string;
+      changeId: string;
+      commit: string;
+      /** Set when the change's pull request merged on GitHub (SI-283). */
+      via?: "github";
+      /** The GitHub login that merged it, when `via` is `github`. */
+      githubMergedBy?: string;
+    }
+  | { type: "change.rejected"; project: string; changeId: string; via?: "github" }
   | { type: "change.reverted"; project: string; changeId: string; revertCommit: string }
   | { type: "change.commented"; project: string; changeId: string }
   | {
@@ -137,21 +146,32 @@ export async function emitEvent(
     return;
   }
 
+  await nudgeEvent(queue, insertResult.data.id, type, logger);
+}
+
+/**
+ * Tell the queue consumer about an outbox row already written. Best-effort:
+ * with no queue bound, or when the send fails, the sweep cron re-enqueues the
+ * pending row. Never throws.
+ */
+export async function nudgeEvent(
+  queue: Queue | undefined | null,
+  eventId: string,
+  eventType: string,
+  logger: Logger = fallbackLogger,
+): Promise<void> {
   if (!queue) {
-    logger.debug("No events queue bound; event waits for sweep", {
-      eventId: insertResult.data.id,
-      eventType: type,
-    });
+    logger.debug("No events queue bound; event waits for sweep", { eventId, eventType });
     return;
   }
 
   try {
-    const message: EventQueueMessage = { eventId: insertResult.data.id };
+    const message: EventQueueMessage = { eventId };
     await queue.send(message);
   } catch (error) {
     logger.warn("Event queue send failed; sweep will re-enqueue", {
-      eventId: insertResult.data.id,
-      eventType: type,
+      eventId,
+      eventType,
       error: error instanceof Error ? error.message : String(error),
     });
   }
