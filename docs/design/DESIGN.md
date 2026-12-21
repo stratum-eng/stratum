@@ -195,6 +195,13 @@ reference a raw hex value.
 | Merged | `merged` on `merged-surface` | merged only |
 | Neutral | `text-muted` on `bg-raised` | closed, draft, skipped, system |
 
+- **Code** in the diff uses the `diff-*` tokens for added and removed lines and
+  the gutter. There are no syntax tokens yet, so the highlighter borrows the
+  nearest existing ones: keywords `danger-text`, numbers `warning-text`,
+  strings `accent-solid-hover`, comments `text-muted`. These carry no status
+  meaning inside code. They are a stopgap, kept because a raw hex value is not
+  allowed; dedicated `syntax-*` tokens replace them in SI-340.
+
 ## Typography
 
 Two families. **JetBrains Mono** is the UI voice (labels, controls, data,
