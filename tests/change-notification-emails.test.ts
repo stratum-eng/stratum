@@ -328,6 +328,40 @@ describe("the hourly limit", () => {
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
     expect(sent).toHaveLength(1);
   });
+
+  it("gives the keys back when a step before the send fails", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    // The second KV write (the hourly key) fails after the first has landed.
+    const put = kv.put.bind(kv);
+    let failed = false;
+    kv.put = async (
+      key: string,
+      ...rest: Parameters<typeof put> extends [string, ...infer R] ? R : never
+    ) => {
+      if (!failed && key.startsWith("change-notify-hour:")) {
+        failed = true;
+        throw new Error("KV unavailable");
+      }
+      return put(key, ...rest);
+    };
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("links to Settings instead of a signed link on an instance served over http", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    await handleChangeNotificationEvent(
+      { ...env, APP_URL: "http://stratum.internal" },
+      githubMerge("chg_1"),
+      logger,
+      T0,
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).not.toContain("/notifications/unsubscribe");
+    expect(sent[0]?.text).toContain("http://stratum.internal/settings#notifications");
+  });
 });
 
 describe("who is emailed", () => {

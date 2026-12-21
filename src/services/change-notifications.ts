@@ -371,28 +371,34 @@ async function notifyOwner(
     return;
   }
 
-  // Claimed before the send, so a redelivery finds it; given back on failure.
+  // Claimed before the send, so a redelivery finds it. Every step from the
+  // claim to the send is inside the try, so a failure anywhere in it (a KV
+  // write, the link, the template, the send) gives both keys back.
   const hourEnds = now.getTime() + CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000;
-  await env.STATE.put(sentKey, now.toISOString(), { expirationTtl: SENT_TTL_SECONDS });
-  await env.STATE.put(hourlyKey, String(hourEnds), {
-    expirationTtl: CHANGE_NOTIFICATION_INTERVAL_SECONDS,
-  });
-
-  const unsubscribeUrl = await buildUnsubscribeUrl(env.DEPLOY_SECRET_KEY, origin, {
-    userId: ownerId,
-    kind: args.kind,
-    now,
-  });
-  const content = getChangeNotificationEmail({
-    kind: args.kind,
-    changeTitle: change.title ?? change.workspace,
-    projectRef: projectDisplayName(project.data),
-    changeUrl: `${origin}/changes/${encodeURIComponent(change.id)}`,
-    settingsUrl: `${origin}/settings#notifications`,
-    ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
-    ...details,
-  });
   try {
+    await env.STATE.put(sentKey, now.toISOString(), { expirationTtl: SENT_TTL_SECONDS });
+    await env.STATE.put(hourlyKey, String(hourEnds), {
+      expirationTtl: CHANGE_NOTIFICATION_INTERVAL_SECONDS,
+    });
+
+    // The link is a capability to change a setting, so it only goes out over
+    // https; an instance on plain http links to Settings instead.
+    const unsubscribeUrl = origin.startsWith("https:")
+      ? await buildUnsubscribeUrl(env.DEPLOY_SECRET_KEY, origin, {
+          userId: ownerId,
+          kind: args.kind,
+          now,
+        })
+      : null;
+    const content = getChangeNotificationEmail({
+      kind: args.kind,
+      changeTitle: change.title ?? change.workspace,
+      projectRef: projectDisplayName(project.data),
+      changeUrl: `${origin}/changes/${encodeURIComponent(change.id)}`,
+      settingsUrl: `${origin}/settings#notifications`,
+      ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
+      ...details,
+    });
     await sender.mail.send({
       to: user.data.email,
       from: { email: sender.from, name: "Stratum" },
