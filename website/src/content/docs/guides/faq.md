@@ -554,8 +554,9 @@ one JSON file with what Stratum holds about your account:
   Terms version you accepted, plus the other email addresses you sign in with;
 - your sign-in sessions and passkeys, and how many recovery codes you have
   left;
-- your API tokens, agent tokens and connected applications, by name, scope and
-  the dates they were created and last used;
+- your API tokens and connected applications, by name, scope and the dates
+  they were created and last used, and your agent tokens by name and the date
+  they were created;
 - your organizations and teams, with your role;
 - the projects you own, and the changes and issues you opened (ids, titles,
   status and dates);

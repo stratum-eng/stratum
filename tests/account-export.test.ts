@@ -317,6 +317,16 @@ async function seed(): Promise<void> {
   }
 
   run(
+    `INSERT INTO project_secrets (id, project_id, name, ciphertext, created_by, updated_by,
+       created_at, updated_at) VALUES (?, 'prj_alice', 'DEPLOY_KEY', ?, ?, ?, ?, ?)`,
+    "psec_1",
+    SECRETS.projectSecretValue,
+    ALICE,
+    ALICE,
+    "2026-08-02T00:00:00.000Z",
+    "2026-08-02T00:00:00.000Z",
+  );
+  run(
     `INSERT INTO webhooks (id, project, project_id, url, secret, events, active, created_by, created_at)
      VALUES (?, 'p', 'prj_alice', 'https://example.com/hook', ?, '[]', 1, ?, ?)`,
     "wh_1",

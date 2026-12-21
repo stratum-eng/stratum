@@ -5724,8 +5724,9 @@ paths:
         a token value or hash), the connected GitHub login, orgs and teams with
         roles, owned projects, changes and issues the caller opened, Useful and
         Wrong marks on AI review findings, and audit entries where the caller is
-        the actor (without their detail). Each section is `{ items, truncated }`,
-        newest first, with at most 5,000 items. A browser session only: an API
+        the actor (without their detail). Each list section is
+        `{ items, truncated }`, newest first, with at most 5,000 items;
+        `recoveryCodes` and `githubConnection` are single objects. A browser session only: an API
         token, agent token or OAuth grant gets 403 `SESSION_REQUIRED`, and a
         request the browser marks as cross-site gets 403 `CSRF`. One export per
         account per hour; another gets 429 `EXPORT_RATE_LIMITED`.

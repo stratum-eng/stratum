@@ -146,8 +146,12 @@ teams with roles, owned projects, changes and issues the caller opened, Useful
 and Wrong marks on AI review findings, and audit entries where the caller is
 the actor (action, subject and time; the detail is left out).
 
-Each section is `{ "items": [...], "truncated": false }`, newest first, with at
-most 5,000 items; `truncated` is `true` when there were more.
+Each list section is `{ "items": [...], "truncated": false }`, newest first,
+with at most 5,000 items; `truncated` is `true` when there were more. Two
+sections are single objects instead: `recoveryCodes` is `{ "total", "unused" }`,
+and `githubConnection` is `{ "githubLogin", "connectedAt" }` or `null`. Agent
+tokens carry name, model, description and creation date (they have no scope or
+last-used time of their own).
 
 A browser **session only**: an API token, agent token or OAuth grant gets `403`
 with `"code": "SESSION_REQUIRED"`, and a request the browser marks as coming
