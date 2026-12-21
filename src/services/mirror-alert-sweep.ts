@@ -86,6 +86,14 @@ export type MirrorAlertVerdict =
 interface Decision {
   verdict: MirrorAlertVerdict;
   projectId?: string;
+  /** The mirror row a closing decision rested on (null: it was removed). */
+  mirror?: MirrorSnapshot | null;
+}
+
+interface MirrorSnapshot {
+  enabled: boolean;
+  state: string;
+  lastPushedSha: string | null;
 }
 
 export interface MirrorAlertSweepOutcome {
@@ -124,17 +132,25 @@ export async function sweepMirrorAlerts(
     // that landed since while Stratum moved on again; a row and the head read
     // after it can't, and a project costs one head read however many of its
     // alerts are open.
+    // A decision reused for a project's next alert closes it only while the
+    // mirror row still reads as it did: a push that failed in between keeps
+    // the rest open. That is one row read per reuse, and no new head read.
     const decisions = new Map<string, Promise<Decision>>();
     for (const { issue, parsed } of mirrorAlerts) {
       if (!parsed) continue;
       const path = `${parsed.namespace}/${parsed.slug}`;
       let decided = decisions.get(path);
+      const reused = decided !== undefined;
       if (!decided) {
         decided = decide(env, logger, parsed, (project) => readHead(project).catch(() => null));
         decisions.set(path, decided);
       }
       const verdict = await decided;
       if (!verdict.verdict.close) {
+        outcome.kept++;
+        continue;
+      }
+      if (reused && !(await mirrorUnchanged(env, logger, verdict))) {
         outcome.kept++;
         continue;
       }
@@ -200,10 +216,15 @@ async function decide(
   const mirror = await getPushMirror(env.DB, logger, project.id);
   if (!mirror.success) return { verdict: { close: false, why: "the mirror could not be read" } };
   if (mirror.data === null) {
-    return { verdict: { close: true, why: "mirror-removed" }, projectId: project.id };
+    return { verdict: { close: true, why: "mirror-removed" }, projectId: project.id, mirror: null };
   }
+  const snapshot = snapshotOf(mirror.data);
   if (!mirror.data.enabled) {
-    return { verdict: { close: true, why: "mirror-disabled" }, projectId: project.id };
+    return {
+      verdict: { close: true, why: "mirror-disabled" },
+      projectId: project.id,
+      mirror: snapshot,
+    };
   }
   if (mirror.data.state !== "ok" && mirror.data.state !== "idle") {
     return { verdict: { close: false, why: `the mirror is ${mirror.data.state}` } };
@@ -213,5 +234,44 @@ async function decide(
   const head = await readHead(project);
   if (!head) return { verdict: { close: false, why: "Stratum's head could not be read" } };
   if (head !== pushed) return { verdict: { close: false, why: "GitHub is behind Stratum" } };
-  return { verdict: { close: true, why: "mirror-healthy" }, projectId: project.id };
+  return {
+    verdict: { close: true, why: "mirror-healthy" },
+    projectId: project.id,
+    mirror: snapshot,
+  };
+}
+
+function snapshotOf(mirror: {
+  enabled: boolean;
+  state: string;
+  lastPushedSha?: string | null;
+}): MirrorSnapshot {
+  return {
+    enabled: mirror.enabled,
+    state: mirror.state,
+    lastPushedSha: mirror.lastPushedSha ?? null,
+  };
+}
+
+/**
+ * Whether the project's mirror row still reads as it did when its closing
+ * decision was taken. Anything else, an unreadable row included, keeps the
+ * alert open for the next tick.
+ */
+async function mirrorUnchanged(
+  env: MirrorAlertSweepEnv,
+  logger: Logger,
+  decision: Decision,
+): Promise<boolean> {
+  if (!decision.projectId || decision.mirror === undefined) return false;
+  const now = await getPushMirror(env.DB, logger, decision.projectId);
+  if (!now.success) return false;
+  if (decision.mirror === null || now.data === null) return now.data === decision.mirror;
+  const then = decision.mirror;
+  const current = snapshotOf(now.data);
+  return (
+    current.enabled === then.enabled &&
+    current.state === then.state &&
+    current.lastPushedSha === then.lastPushedSha
+  );
 }

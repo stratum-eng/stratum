@@ -289,6 +289,74 @@ describe("sweepMirrorAlerts (SI-339)", () => {
     expect(await openTitles(env)).toEqual([]);
   });
 
+  /** Runs `between` once, after the sweep's first close (when it clears that alert's marker). */
+  function afterFirstClose(kv: ReturnType<typeof makeEnv>["kv"], between: () => Promise<void>) {
+    const remove = kv.delete.bind(kv);
+    let done = false;
+    kv.delete = async (key: string) => {
+      await remove(key);
+      if (!done) {
+        done = true;
+        await between();
+      }
+    };
+  }
+
+  it("keeps a project's next alert open when its mirror fails after the first close", async () => {
+    const { env, kv } = makeEnv();
+    await addMirror(env, { state: "ok", lastPushedSha: HEAD });
+    await raise(env, PUSH_TITLE);
+    await raise(env, LAG_TITLE);
+    afterFirstClose(kv, async () => {
+      await env.DB.prepare("UPDATE push_mirrors SET state = 'failed' WHERE project_id = ?")
+        .bind(app.id)
+        .run();
+    });
+    const { result, readHead } = sweep(env, HEAD);
+    expect(await result).toMatchObject({ closed: 1, kept: 1 });
+    expect(readHead).toHaveBeenCalledTimes(1);
+    expect(await openTitles(env)).toHaveLength(1);
+  });
+
+  it("keeps a project's next alert open when its mirror pushes again, or comes back, after the first close", async () => {
+    const pushed = makeEnv();
+    await addMirror(pushed.env, { state: "ok", lastPushedSha: HEAD });
+    await raise(pushed.env, PUSH_TITLE);
+    await raise(pushed.env, LAG_TITLE);
+    afterFirstClose(pushed.kv, async () => {
+      await pushed.env.DB.prepare(
+        "UPDATE push_mirrors SET last_pushed_sha = ? WHERE project_id = ?",
+      )
+        .bind(OLD, app.id)
+        .run();
+    });
+    expect(await sweep(pushed.env, HEAD).result).toMatchObject({ closed: 1, kept: 1 });
+
+    const added = makeEnv();
+    await raise(added.env, PUSH_TITLE);
+    await raise(added.env, LAG_TITLE);
+    afterFirstClose(added.kv, async () => {
+      await addMirror(added.env, { state: "failed", lastPushedSha: OLD });
+    });
+    expect(await sweep(added.env, HEAD).result).toMatchObject({ closed: 1, kept: 1 });
+  });
+
+  it("closes a removed mirror's alerts when it stays removed, and keeps the rest open when its row can't be read again", async () => {
+    const removed = makeEnv();
+    await raise(removed.env, PUSH_TITLE);
+    await raise(removed.env, LAG_TITLE);
+    expect(await sweep(removed.env, HEAD).result).toMatchObject({ closed: 2, kept: 0 });
+
+    const unreadable = makeEnv();
+    await addMirror(unreadable.env, { state: "ok", lastPushedSha: HEAD });
+    await raise(unreadable.env, PUSH_TITLE);
+    await raise(unreadable.env, LAG_TITLE);
+    afterFirstClose(unreadable.kv, async () => {
+      await unreadable.env.DB.prepare("DROP TABLE push_mirrors").run();
+    });
+    expect(await sweep(unreadable.env, HEAD).result).toMatchObject({ closed: 1, kept: 1 });
+  });
+
   it("keeps an alert open when the mirror never pushed or the head cannot be read", async () => {
     const { env } = makeEnv();
     await addMirror(env, { state: "idle", lastPushedSha: null });
