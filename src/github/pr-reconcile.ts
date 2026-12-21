@@ -17,12 +17,12 @@
  * throws: a failure is logged and the change is left as it was.
  */
 import type { KVNamespace } from "@cloudflare/workers-types";
-import { emitEvent } from "../queue/events";
+import { nudgeEvent } from "../queue/events";
 import {
   type ChangeProjectScope,
+  type PullRequestClosedEvent,
+  closeChangeForPullRequest,
   listPromotedChanges,
-  markChangeClosedUnmerged,
-  markChangeMerged,
   recordGithubPrLink,
 } from "../storage/changes";
 import { projectPrincipal } from "../storage/github-installations";
@@ -68,8 +68,10 @@ export interface PullRequestClosed {
  * The write that moves the change also announces it, as a merge or rejection
  * in Stratum does (SI-283): `change.merged` with the merge commit, or
  * `change.rejected`, in the same payload shape, so the activity feed shows it
- * and linked issues close. A write that changes nothing (a replayed webhook,
- * or a reconcile after the webhook) announces nothing, so each fires once.
+ * and linked issues close. The status and the event's outbox row are written
+ * in one batch, so a failure can't leave a merged change with no event for a
+ * retry to add. A write that changes nothing (a replayed webhook, or a
+ * reconcile after the webhook) announces nothing, so each fires once.
  *
  * @returns the status written, or null when the change was already final.
  */
@@ -80,65 +82,52 @@ export async function applyPullRequestClosed(
   closed: PullRequestClosed,
   events: Queue | null = null,
 ): Promise<"merged" | "rejected" | null> {
-  const written = await writePullRequestClosed(db, logger, change, closed);
-  if (written === "merged") {
-    await emitEvent(
-      db,
-      events,
-      {
+  const event: PullRequestClosedEvent = closed.merged
+    ? {
         type: "change.merged",
         project: change.project,
-        changeId: change.id,
-        commit: closed.mergeCommit ?? "",
-        via: "github",
-        ...(closed.mergedBy !== undefined ? { githubMergedBy: closed.mergedBy } : {}),
-      },
-      { type: "system" },
-      logger,
-      change.projectId,
-    );
-  } else if (written === "rejected") {
-    await emitEvent(
-      db,
-      events,
-      { type: "change.rejected", project: change.project, changeId: change.id, via: "github" },
-      { type: "system" },
-      logger,
-      change.projectId,
-    );
-  }
-  return written;
-}
+        payload: {
+          changeId: change.id,
+          commit: closed.mergeCommit ?? "",
+          via: "github",
+          ...(closed.mergedBy !== undefined ? { githubMergedBy: closed.mergedBy } : {}),
+        },
+      }
+    : {
+        type: "change.rejected",
+        project: change.project,
+        payload: { changeId: change.id, via: "github" },
+      };
+  if (change.projectId !== undefined) event.projectId = change.projectId;
 
-async function writePullRequestClosed(
-  db: D1Database,
-  logger: Logger,
-  change: Pick<Change, "id">,
-  closed: PullRequestClosed,
-): Promise<"merged" | "rejected" | null> {
-  if (closed.merged) {
-    // The status and the pull request's state in one statement, so a failure
-    // between two writes can't leave a merged change with an open PR (SI-49).
-    const merged = await markChangeMerged(db, logger, change.id, {
+  const result = await closeChangeForPullRequest(
+    db,
+    logger,
+    change.id,
+    {
+      merged: closed.merged,
       ...(closed.mergedAt !== undefined ? { mergedAt: closed.mergedAt } : {}),
-      githubPrState: "closed",
+    },
+    event,
+  );
+  if (!result.success) {
+    logger.warn("Could not record a closed pull request on its change", {
+      changeId: change.id,
+      merged: closed.merged,
+      error: result.error.message,
     });
-    if (!merged.success) {
-      logger.warn("Could not record a merged pull request on its change", {
-        changeId: change.id,
-        error: merged.error.message,
-      });
-      return null;
-    }
-    if (merged.data.transitioned) return "merged";
+    return null;
+  }
+  if (result.data.transitioned) {
+    await nudgeEvent(events, result.data.eventId, event.type, logger);
+    return closed.merged ? "merged" : "rejected";
+  }
+  if (closed.merged) {
     // Already merged (or reverted) in Stratum: still record that its pull
     // request closed.
     await recordGithubPrLink(db, logger, change.id, { githubPrState: "closed" });
-    return null;
   }
-  const closedResult = await markChangeClosedUnmerged(db, logger, change.id);
-  if (!closedResult.success) return null;
-  return closedResult.data.transitioned ? "rejected" : null;
+  return null;
 }
 
 /** The fields reconciliation reads from GitHub's pull request, checked. */

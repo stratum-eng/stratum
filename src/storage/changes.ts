@@ -530,38 +530,6 @@ export async function listOpenChangesForWorkspace(
 }
 
 /**
- * Close a change whose pull request was closed without merging. Refused (no
- * row changed) for a change already merged, rejected or reverted, so a late or
- * replayed event never undoes a merge.
- */
-export async function markChangeClosedUnmerged(
-  db: D1Database,
-  logger: Logger,
-  id: string,
-): Promise<Result<{ transitioned: boolean }, AppError>> {
-  try {
-    const result = await db
-      .prepare(
-        "UPDATE changes SET status = 'rejected', github_pr_state = 'closed' WHERE id = ? AND status NOT IN ('merged', 'rejected', 'reverted')",
-      )
-      .bind(id)
-      .run();
-    const transitioned = (result.meta?.changes ?? 0) > 0;
-    logger.debug("Change closed-unmerged transition", { changeId: id, transitioned });
-    return ok({ transitioned });
-  } catch (error) {
-    const appError = new AppError(
-      error instanceof Error ? error.message : "Failed to close change",
-      "DATABASE_ERROR",
-      500,
-      { operation: "markChangeClosedUnmerged", changeId: id },
-    );
-    logger.error("Failed to close change", appError);
-    return err(appError);
-  }
-}
-
-/**
  * Set or clear a change's title and description. A field left out is not
  * touched; `null` clears it. Returns the change as it now stands.
  */
@@ -1303,6 +1271,85 @@ export async function markChangeMerged(
             { operation: "markChangeMerged", changeId: id },
           );
     logger.error("Failed to mark change merged", appError, { changeId: id });
+    return err(appError);
+  }
+}
+
+/** The outbox row a pull request's closing records with its change (SI-283). */
+export interface PullRequestClosedEvent {
+  type: "change.merged" | "change.rejected";
+  /** The project's display name, the events table's `project`. */
+  project: string;
+  projectId?: string;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Close a change because its pull request closed on GitHub, and record the
+ * matching event, in one D1 batch (SI-283): `merged` (with `githubPrState`
+ * closed) when it merged, `rejected` otherwise.
+ *
+ * The event's insert runs first in the batch and carries the same condition
+ * as the status update, so inside the transaction both see the same row: the
+ * outbox row is written exactly when the status moves, and a failure leaves
+ * neither. A replayed or late close changes nothing and records nothing. The
+ * caller nudges the queue with the returned id; until then the sweep picks
+ * the row up.
+ */
+export async function closeChangeForPullRequest(
+  db: D1Database,
+  logger: Logger,
+  id: string,
+  closed: { merged: boolean; mergedAt?: string },
+  event: PullRequestClosedEvent,
+): Promise<Result<{ transitioned: boolean; eventId: string }, AppError>> {
+  const open = closed.merged
+    ? "status NOT IN ('merged', 'reverted')"
+    : "status NOT IN ('merged', 'rejected', 'reverted')";
+  const eventId = newId("evt");
+  try {
+    const insert = db
+      .prepare(
+        `INSERT INTO events (id, type, project, project_id, actor_type, actor_id, payload, status, attempts, created_at)
+         SELECT ?, ?, ?, ?, 'system', NULL, ?, 'pending', 0, ?
+         WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${open})`,
+      )
+      .bind(
+        eventId,
+        event.type,
+        event.project,
+        event.projectId ?? null,
+        JSON.stringify(event.payload),
+        new Date().toISOString(),
+        id,
+      );
+    const update = closed.merged
+      ? db
+          .prepare(
+            `UPDATE changes SET status = 'merged', merged_at = ?, github_pr_state = 'closed' WHERE id = ? AND ${open}`,
+          )
+          .bind(closed.mergedAt ?? new Date().toISOString(), id)
+      : db
+          .prepare(
+            `UPDATE changes SET status = 'rejected', github_pr_state = 'closed' WHERE id = ? AND ${open}`,
+          )
+          .bind(id);
+    const [, updated] = await db.batch([insert, update]);
+    const transitioned = (updated?.meta?.changes ?? 0) > 0;
+    logger.debug("Change closed by its pull request", {
+      changeId: id,
+      merged: closed.merged,
+      transitioned,
+    });
+    return ok({ transitioned, eventId });
+  } catch (error) {
+    const appError = new AppError(
+      error instanceof Error ? error.message : "Failed to close change for its pull request",
+      "DATABASE_ERROR",
+      500,
+      { operation: "closeChangeForPullRequest", changeId: id },
+    );
+    logger.error("Failed to close change for its pull request", appError);
     return err(appError);
   }
 }

@@ -250,7 +250,26 @@ describe("applyPullRequestClosed", () => {
       .filter((sql) => sql.startsWith("UPDATE changes"));
     expect(writes).toHaveLength(1);
     expect(writes[0]).toContain("status = 'merged'");
-    expect(writes[0]).toContain("github_pr_state = ?");
+    expect(writes[0]).toContain("github_pr_state = 'closed'");
+  });
+
+  it("writes the status and its event together, so a failed write leaves neither (SI-283)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const batch = vi.spyOn(db, "batch").mockRejectedValueOnce(new Error("D1 unavailable"));
+
+    expect(await applyPullRequestClosed(db, logger, change, { merged: true })).toBeNull();
+    expect(raw.prepare("SELECT status FROM changes WHERE id = ?").get(change.id)).toEqual({
+      status: "promoted",
+    });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
+
+    // The next delivery finds the change still open and records both.
+    batch.mockRestore();
+    expect(await applyPullRequestClosed(db, logger, change, { merged: true })).toBe("merged");
+    expect(
+      raw.prepare("SELECT type, status FROM events WHERE type = 'change.merged'").all(),
+    ).toEqual([{ type: "change.merged", status: "pending" }]);
   });
 });
 

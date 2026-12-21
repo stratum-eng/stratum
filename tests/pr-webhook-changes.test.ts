@@ -17,7 +17,7 @@ vi.mock("../src/storage/push-mirrors", async (importActual) => ({
 }));
 
 // The merge or rejection a closed pull request announces (SI-283).
-vi.mock("../src/queue/events", () => ({ emitEvent: vi.fn(async () => {}) }));
+vi.mock("../src/queue/events", () => ({ nudgeEvent: vi.fn(async () => {}) }));
 
 vi.mock("../src/storage/github-bridge", () => ({
   getProjectByGitHubRepo: vi.fn(),
@@ -28,10 +28,9 @@ vi.mock("../src/storage/changes", () => ({
   createChange: vi.fn(),
   updateChangeStatus: vi.fn().mockResolvedValue({ success: true, data: undefined }),
   recordGithubPrLink: vi.fn().mockResolvedValue({ success: true, data: undefined }),
-  markChangeMerged: vi.fn().mockResolvedValue({ success: true, data: { transitioned: true } }),
-  markChangeClosedUnmerged: vi
+  closeChangeForPullRequest: vi
     .fn()
-    .mockResolvedValue({ success: true, data: { transitioned: true } }),
+    .mockResolvedValue({ success: true, data: { transitioned: true, eventId: "evt_closed" } }),
   mergeTransitionOpts: (
     change: { evalScore?: number; evalPassed?: boolean; evalReason?: string },
     mergedAt: string,
@@ -52,13 +51,12 @@ vi.mock("../src/storage/state", () => ({
 }));
 
 import { handlePullRequest, handlePullRequestReview } from "../src/github/webhooks";
-import { emitEvent } from "../src/queue/events";
+import { nudgeEvent } from "../src/queue/events";
 import { applyExternalChangesRequested } from "../src/storage/change-reviews";
 import {
+  closeChangeForPullRequest,
   createChange,
   getChangeByGitHubBranch,
-  markChangeClosedUnmerged,
-  markChangeMerged,
   recordGithubPrLink,
   updateChangeStatus,
 } from "../src/storage/changes";
@@ -278,7 +276,7 @@ describe("handlePullRequest", () => {
       success: false,
       error: new Error("not found"),
     } as unknown as Awaited<ReturnType<typeof getProjectByGitHubRepo>>);
-    vi.mocked(markChangeMerged).mockClear();
+    vi.mocked(closeChangeForPullRequest).mockClear();
     await handlePullRequest(env, makePRPayload("closed", "ws-1234", true), logger);
     expect(getProjectByGitHubRepo).toHaveBeenLastCalledWith(
       env,
@@ -287,7 +285,7 @@ describe("handlePullRequest", () => {
       undefined,
       logger,
     );
-    expect(markChangeMerged).not.toHaveBeenCalled();
+    expect(closeChangeForPullRequest).not.toHaveBeenCalled();
   });
 
   // SA-2: the merge gate excludes the change author's own approval, which only
@@ -369,10 +367,13 @@ describe("handlePullRequest", () => {
       logger,
     );
 
-    expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
-      mergedAt: "2026-12-05T18:56:27Z",
-      githubPrState: "closed",
-    });
+    expect(closeChangeForPullRequest).toHaveBeenCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      { merged: true, mergedAt: "2026-12-05T18:56:27Z" },
+      expect.objectContaining({ type: "change.merged" }),
+    );
     // The closed state went in the same write as the merge (SI-49).
     expect(recordGithubPrLink).not.toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
       githubPrState: "closed",
@@ -386,8 +387,14 @@ describe("handlePullRequest", () => {
     const env = makeEnv();
     await handlePullRequest(env, makePRPayload("closed", "ws-1234", false), logger);
 
-    expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
-    expect(markChangeMerged).not.toHaveBeenCalled();
+    expect(closeChangeForPullRequest).toHaveBeenCalledTimes(1);
+    expect(closeChangeForPullRequest).toHaveBeenCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      { merged: false },
+      expect.objectContaining({ type: "change.rejected" }),
+    );
   });
 
   it("announces a merge on GitHub once, as change.merged with GitHub's merge commit (SI-283)", async () => {
@@ -405,30 +412,32 @@ describe("handlePullRequest", () => {
     };
 
     await handlePullRequest(env, merged, logger);
-    expect(emitEvent).toHaveBeenCalledTimes(1);
-    expect(emitEvent).toHaveBeenCalledWith(
+    expect(closeChangeForPullRequest).toHaveBeenCalledWith(
       env.DB,
-      null,
+      logger,
+      CHANGE.id,
+      { merged: true, mergedAt: "2026-12-05T18:56:27Z" },
       {
         type: "change.merged",
         project: CHANGE.project,
-        changeId: CHANGE.id,
-        commit: "f".repeat(40),
-        via: "github",
-        githubMergedBy: "octocat",
+        payload: {
+          changeId: CHANGE.id,
+          commit: "f".repeat(40),
+          via: "github",
+          githubMergedBy: "octocat",
+        },
       },
-      { type: "system" },
-      logger,
-      undefined,
     );
+    expect(nudgeEvent).toHaveBeenCalledTimes(1);
+    expect(nudgeEvent).toHaveBeenCalledWith(null, "evt_closed", "change.merged", logger);
 
     // A replay finds the change already merged and announces nothing more.
-    vi.mocked(markChangeMerged).mockResolvedValueOnce({
+    vi.mocked(closeChangeForPullRequest).mockResolvedValueOnce({
       success: true,
-      data: { transitioned: false },
-    } as Awaited<ReturnType<typeof markChangeMerged>>);
+      data: { transitioned: false, eventId: "evt_unused" },
+    });
     await handlePullRequest(env, merged, logger);
-    expect(emitEvent).toHaveBeenCalledTimes(1);
+    expect(nudgeEvent).toHaveBeenCalledTimes(1);
   });
 
   it("announces a pull request closed unmerged once, as change.rejected (SI-283)", async () => {
@@ -436,20 +445,20 @@ describe("handlePullRequest", () => {
     const env = makeEnv();
 
     await handlePullRequest(env, makePRPayload("closed", "ws-1234", false), logger);
-    expect(emitEvent).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(emitEvent).mock.calls[0]?.[2]).toEqual({
+    expect(vi.mocked(closeChangeForPullRequest).mock.calls[0]?.[4]).toEqual({
       type: "change.rejected",
       project: CHANGE.project,
-      changeId: CHANGE.id,
-      via: "github",
+      payload: { changeId: CHANGE.id, via: "github" },
     });
+    expect(nudgeEvent).toHaveBeenCalledTimes(1);
+    expect(nudgeEvent).toHaveBeenCalledWith(null, "evt_closed", "change.rejected", logger);
 
-    vi.mocked(markChangeClosedUnmerged).mockResolvedValueOnce({
+    vi.mocked(closeChangeForPullRequest).mockResolvedValueOnce({
       success: true,
-      data: { transitioned: false },
-    } as Awaited<ReturnType<typeof markChangeClosedUnmerged>>);
+      data: { transitioned: false, eventId: "evt_unused" },
+    });
     await handlePullRequest(env, makePRPayload("closed", "ws-1234", false), logger);
-    expect(emitEvent).toHaveBeenCalledTimes(1);
+    expect(nudgeEvent).toHaveBeenCalledTimes(1);
   });
 
   it("looks the change up by the project's id and display name (issue #20)", async () => {
@@ -604,8 +613,7 @@ describe("pull request events for another PR on the change's branch", () => {
   });
 
   function expectUntouched() {
-    expect(markChangeMerged).not.toHaveBeenCalled();
-    expect(markChangeClosedUnmerged).not.toHaveBeenCalled();
+    expect(closeChangeForPullRequest).not.toHaveBeenCalled();
     expect(recordGithubPrLink).not.toHaveBeenCalled();
     expect(updateChangeStatus).not.toHaveBeenCalled();
     expect(applyExternalChangesRequested).not.toHaveBeenCalled();
@@ -645,13 +653,22 @@ describe("pull request events for another PR on the change's branch", () => {
   it("still applies each event when the PR number matches", async () => {
     const env = makeEnv();
     await handlePullRequest(env, prPayload("closed", 42, true), logger);
-    expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
-      mergedAt: "2026-12-05T18:56:27Z",
-      githubPrState: "closed",
-    });
+    expect(closeChangeForPullRequest).toHaveBeenLastCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      { merged: true, mergedAt: "2026-12-05T18:56:27Z" },
+      expect.objectContaining({ type: "change.merged" }),
+    );
 
     await handlePullRequest(env, prPayload("closed", 42, false), logger);
-    expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
+    expect(closeChangeForPullRequest).toHaveBeenLastCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      { merged: false },
+      expect.objectContaining({ type: "change.rejected" }),
+    );
 
     await handlePullRequest(env, prPayload("converted_to_draft", 42), logger);
     expect(recordGithubPrLink).toHaveBeenLastCalledWith(env.DB, logger, CHANGE.id, {
@@ -667,13 +684,22 @@ describe("pull request events for another PR on the change's branch", () => {
     const env = makeEnv();
 
     await handlePullRequest(env, prPayload("closed", OTHER_PR, true), logger);
-    expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
-      mergedAt: "2026-12-05T18:56:27Z",
-      githubPrState: "closed",
-    });
+    expect(closeChangeForPullRequest).toHaveBeenLastCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      { merged: true, mergedAt: "2026-12-05T18:56:27Z" },
+      expect.objectContaining({ type: "change.merged" }),
+    );
 
     await handlePullRequest(env, prPayload("closed", OTHER_PR, false), logger);
-    expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
+    expect(closeChangeForPullRequest).toHaveBeenLastCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      { merged: false },
+      expect.objectContaining({ type: "change.rejected" }),
+    );
 
     await handlePullRequest(env, prPayload("converted_to_draft", OTHER_PR), logger);
     expect(recordGithubPrLink).toHaveBeenLastCalledWith(env.DB, logger, CHANGE.id, {
