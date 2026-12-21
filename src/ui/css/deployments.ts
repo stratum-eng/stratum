@@ -76,7 +76,7 @@ export const DEPLOYMENTS_CSS = `/* Deployments (SI-26). Status tones come from t
   font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-body); margin: var(--space-3) 0 0;
 }
 .secret-form { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: flex-end; }
-.secret-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
+.secret-form label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-body); }
 .btn-link { background: none; border-color: transparent; color: var(--accent-text); }
 
 `;

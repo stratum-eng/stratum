@@ -7,8 +7,8 @@ export const NEW_PROJECT_CSS = `/* New project form: CSS-only mode toggle (scrip
 .mode-toggle label {
   display: inline-flex; align-items: center; gap: 0.45rem;
   padding: 0.45rem 0.9rem; border: 1px solid var(--border-strong);
-  border-radius: 4px; cursor: pointer; color: var(--text-muted);
-  font-size: 0.9rem; user-select: none;
+  border-radius: var(--radius-sm); cursor: pointer; color: var(--text-muted);
+  font-size: var(--text-base); user-select: none;
 }
 .mode-toggle label:hover { color: var(--text-body); border-color: var(--border-hover); }
 .mode-toggle label:has(input:checked) {
@@ -20,7 +20,7 @@ export const NEW_PROJECT_CSS = `/* New project form: CSS-only mode toggle (scrip
 }
 
 .new-project-form .form-field { margin-bottom: 1.1rem; }
-.new-project-form .form-field > label:not(.checkbox-label) { display: block; color: var(--text-body); font-size: 0.85rem; margin-bottom: 0.35rem; }
+.new-project-form .form-field > label:not(.checkbox-label) { display: block; color: var(--text-body); font-size: var(--text-sm); margin-bottom: var(--space-1); }
 .new-project-form input[type="text"],
 .new-project-form input[type="url"],
 .new-project-form select { width: 100%; }
@@ -40,6 +40,6 @@ export const NEW_PROJECT_CSS = `/* New project form: CSS-only mode toggle (scrip
 }
 .project-crumb {
   display: flex; align-items: baseline; gap: 0.4rem;
-  font-size: 1.25rem; overflow-wrap: anywhere;
+  font-size: var(--text-lg); overflow-wrap: anywhere;
 }
 `;

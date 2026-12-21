@@ -345,6 +345,11 @@ different files. Put a rule in its area's module; add a new module (and a part i
 tie between equal selectors, which is why some modules hold more than one part.
 Moving a part changes which rule wins, so treat it like editing the rules.
 
+Every module here and `src/ui/nav-css.ts` takes its colors, font sizes and
+radii from a token, and sets no letter-spacing. `tests/design-tokens.test.ts`
+reads each one and fails on a raw value, so a new module is held to it too. A
+line that must differ says why in a `design-exception:` comment.
+
 **Buttons.** Three variants: primary (accent fill, dark text), secondary
 (`bg-raised`, `border-control`), danger (danger surface). Plus a link-style
 `btn-link` for tertiary actions (`btn-small` shrinks any of them). Height `--control-h` (36px), 44px at

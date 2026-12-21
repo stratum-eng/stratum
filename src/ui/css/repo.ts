@@ -3,7 +3,7 @@
 
 /** The repo file tree. */
 export const FILE_TREE_CSS = `/* File Tree */
-.file-tree { font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; }
+.file-tree { font-family: 'JetBrains Mono', monospace; font-size: var(--text-sm); }
 .file-tree-dir { border: none; }
 .file-tree-dir > summary {
   cursor: pointer;
@@ -12,17 +12,17 @@ export const FILE_TREE_CSS = `/* File Tree */
   color: var(--text-body);
   user-select: none;
 }
-.file-tree-dir > summary::before { content: "▶  "; font-size: 0.7rem; }
-.file-tree-dir[open] > summary::before { content: "▼  "; font-size: 0.7rem; }
+.file-tree-dir > summary::before { content: "▶  "; font-size: var(--text-xs); }
+.file-tree-dir[open] > summary::before { content: "▼  "; font-size: var(--text-xs); }
 .file-tree-dir > summary::-webkit-details-marker { display: none; }
 .file-tree-dir > summary::marker { content: ""; }
 .file-tree-children { padding-left: 1.25rem; }
 .file-tree-file { padding: 0.2rem 0; }
 .file-tree-file a { color: var(--text-body); text-decoration: none; display: block; }
 .file-tree-file a:hover { color: var(--text-primary); text-decoration: underline; }
-.file-tree-notice { font-size: 0.8rem; color: var(--text-muted); margin-top: 0.75rem; font-style: italic; }
+.file-tree-notice { font-size: var(--text-sm); color: var(--text-muted); margin-top: var(--space-3); font-style: italic; }
 .file-tree-controls { margin-bottom: 0.5rem; }
-.file-tree-toggle-btn { background: none; border: none; color: var(--accent-text); font-size: 0.8rem; cursor: pointer; padding: 0; font-family: inherit; }
+.file-tree-toggle-btn { background: none; border: none; color: var(--accent-text); font-size: var(--text-sm); cursor: pointer; padding: 0; font-family: inherit; }
 .file-tree-toggle-btn:hover { color: var(--accent-text-hover); text-decoration: underline; }
 
 `;
@@ -35,7 +35,7 @@ export const REPO_PAGE_CSS = `/* File Viewer */
   gap: 0.25rem;
   align-items: center;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   margin-bottom: 0;
   color: var(--text-muted);
 }
@@ -50,12 +50,12 @@ export const REPO_PAGE_CSS = `/* File Viewer */
   overflow-x: auto;
   white-space: pre;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.8rem;
-  color: #d4d4d4;
+  font-size: var(--text-sm);
+  color: var(--text-body);
   line-height: 1.6;
   background: var(--bg-panel);
 }
-.file-viewer-message { padding: 1.5rem; color: var(--text-muted); font-style: italic; font-size: 0.85rem; margin: 0; }
+.file-viewer-message { padding: var(--space-6); color: var(--text-muted); font-style: italic; font-size: var(--text-sm); margin: 0; }
 .file-viewer-message a { color: var(--accent-text); font-style: normal; }
 /* An image file shows as itself, centred on the panel, never wider than it, with its download under it. */
 .file-viewer-image { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-6); background: var(--bg-panel); }
@@ -111,7 +111,7 @@ export const REPO_PAGE_CSS = `/* File Viewer */
 /* A badge row ([![CI](…)](…)) is a row of pictures, not underlined text. */
 .markdown-body a:has(> img) { text-decoration: none; }
 .markdown-body code {
-  font-family: var(--font-mono); font-size: 0.875em; /* relative to the line it sits in */
+  font-family: var(--font-mono); font-size: 0.875em; /* design-exception: relative to the line it sits in */
   background: var(--bg-raised); padding: var(--space-0-5) var(--space-1); border-radius: var(--radius-sm); color: var(--text-primary);
 }
 .markdown-body pre {
@@ -184,13 +184,13 @@ export const REPO_PAGE_CSS = `/* File Viewer */
 .cli-hint {
   display: inline-block; text-align: left; margin: 0.75rem auto 0.25rem;
   padding: 0.7rem 1rem; background: var(--bg-panel);
-  border: 1px solid var(--border); border-radius: 6px;
-  font-size: 0.8rem; line-height: 1.7; color: var(--text-body);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-size: var(--text-sm); line-height: 1.7; color: var(--text-body);
   user-select: all; overflow-x: auto; max-width: 100%; white-space: pre;
 }
 
 .webhook-events { border: none; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
-.webhook-events legend { font-size: 0.85rem; color: var(--text-body); padding: 0; margin-bottom: 0.35rem; }
+.webhook-events legend { font-size: var(--text-sm); color: var(--text-body); padding: 0; margin-bottom: var(--space-1); }
 .webhook-events-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 0.25rem 1rem; padding-left: 1.4rem;
@@ -232,10 +232,10 @@ export const REPO_SYNC_LINE_CSS = `/* Repo sync line: where the project syncs fr
 
 /* Commit table */
 .commit-table { table-layout: fixed; width: 100%; }
-.commit-sha { width: 72px; font-size: 0.8rem; color: var(--text-muted); }
+.commit-sha { width: 72px; font-size: var(--text-sm); color: var(--text-muted); }
 .commit-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0; }
-.commit-author { width: 160px; font-size: 0.82rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.commit-date { width: 7rem; font-size: 0.82rem; color: var(--text-muted); text-align: right; }
+.commit-author { width: 160px; font-size: var(--text-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-date { width: 7rem; font-size: var(--text-sm); color: var(--text-muted); text-align: right; }
 /* At <=640px the commit table stacks (.table-stack): message first, then SHA, author and date. */
 
 `;
@@ -245,7 +245,7 @@ export const REPO_BEHIND_CSS = `/* Repo page: the cached view is of an earlier c
    Informational, not a warning — nothing is wrong, the page is catching up. */
 .repo-behind-notice {
   display: block; margin-bottom: 1rem; padding: 0.6rem 1rem;
-  border: 1px solid var(--border-strong); border-radius: 6px;
-  color: var(--text-muted); font-size: 0.85rem;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  color: var(--text-muted); font-size: var(--text-sm);
 }
 `;

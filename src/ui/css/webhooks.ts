@@ -4,14 +4,14 @@
 /** Webhooks, and the small button size. */
 export const WEBHOOKS_CSS = `/* Webhooks */
 .webhook-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 480px; }
-.webhook-form > label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
-.webhook-help { font-size: 0.8rem; color: var(--text-muted); }
+.webhook-form > label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-body); }
+.webhook-help { font-size: var(--text-sm); color: var(--text-muted); }
 .webhook-card { margin-top: 1rem; }
 .webhook-card-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
-.webhook-url { font-size: 0.85rem; color: var(--accent-text); margin-right: 0.5rem; word-break: break-all; }
+.webhook-url { font-size: var(--text-base); color: var(--accent-text); margin-right: var(--space-2); word-break: break-all; }
 .webhook-actions { display: flex; gap: 0.5rem; }
-.webhook-meta { font-size: 0.8rem; color: var(--text-muted); margin: 0.5rem 0 0; word-break: break-all; }
-.webhook-deliveries { margin-top: 0.75rem; font-size: 0.85rem; }
+.webhook-meta { font-size: var(--text-sm); color: var(--text-muted); margin: var(--space-2) 0 0; word-break: break-all; }
+.webhook-deliveries { margin-top: var(--space-3); font-size: var(--text-sm); }
 .webhook-deliveries summary { cursor: pointer; color: var(--text-muted); }
 .webhook-deliveries ul { list-style: none; padding: 0.5rem 0 0; margin: 0; }
 .webhook-delivery { display: flex; gap: 0.75rem; align-items: baseline; padding: 0.25rem 0; flex-wrap: wrap; }
