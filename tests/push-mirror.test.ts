@@ -50,6 +50,7 @@ vi.mock("../src/evaluation/policy-loader", async (importActual) => ({
 
 import {
   MIRROR_MAX_ATTEMPTS,
+  mirrorAlertKey,
   mirrorBackoffSeconds,
   requestPushMirror,
   sweepPushMirrors,
@@ -1694,6 +1695,100 @@ describe("forge mode excludes layer mode", () => {
     // And a disabled mirror pushes nothing.
     await merge();
     expect(queued).toEqual([]);
+  });
+});
+
+describe("ops alerts when the mirror stops (SI-332)", () => {
+  const TITLE = "Push mirror for @acme/app has stopped pushing to GitHub";
+  const alerts = () =>
+    rows<{ number: number; status: string; body: string }>(
+      "SELECT number, status, body FROM issues WHERE title = ? ORDER BY number",
+      TITLE,
+    );
+
+  beforeEach(() => {
+    // Filed in the project itself: any project the instance names will do.
+    (env as { OPS_ALERT_PROJECT?: string }).OPS_ALERT_PROJECT = "@acme/app";
+  });
+
+  it("raises one alert with the reason on a permanent failure, and no second one on a repeat", async () => {
+    await configureMirror();
+    github.uninstalled = true;
+    await env.STATE.delete(`github_installation:${MIRROR_REPO}`);
+
+    await merge();
+    await drain();
+    expect((await mirrorRow()).state).toBe("failed");
+    let open = alerts();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.status).toBe("open");
+    expect(open[0]?.body).toContain(MIRROR_REPO);
+    expect(open[0]?.body).toContain("not installed");
+    expect(open[0]?.body).toContain("GitHub App");
+
+    // The next merge tries again and fails the same way: still one issue.
+    await merge();
+    await drain();
+    open = alerts();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.status).toBe("open");
+  });
+
+  it("raises one alert when retries run out, and closes it after the next successful push", async () => {
+    await configureMirror();
+    github.failPushes = 1_000;
+    await merge();
+    const message = queued.shift();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let attempt = 1; attempt <= MIRROR_MAX_ATTEMPTS; attempt++) {
+      await deliver(message);
+      // No alert while it is still retrying.
+      if (attempt < MIRROR_MAX_ATTEMPTS) expect(alerts()).toEqual([]);
+      vi.advanceTimersByTime(16 * 60 * 1000);
+    }
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]?.body).toContain("500");
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).not.toBeNull();
+
+    github.failPushes = 0;
+    const next = await merge();
+    await drain();
+    expect(await github.repo.ref("refs/heads/main")).toBe(next.sha);
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).toBeNull();
+  });
+
+  it("raises one alert on divergence naming the runbook, and closes it once a resume pushes", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    expect((await mirrorRow()).state).toBe("diverged");
+    const open = alerts();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.body).toContain("not an ancestor");
+    expect(open[0]?.body).toContain("break-glass");
+
+    // Resumed while GitHub still has the foreign commit: diverged again, same issue.
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect(alerts()).toHaveLength(1);
+
+    const ancestor = (await git.log({ fs: source.fs, dir: "/", ref: "main" })).at(-1)?.oid ?? "";
+    await github.repo.setRef("refs/heads/main", ancestor);
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect((await mirrorRow()).state).toBe("ok");
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+  });
+
+  it("opens nothing for a healthy push", async () => {
+    await configureMirror();
+    await merge();
+    await drain();
+    expect((await mirrorRow()).state).toBe("ok");
+    expect(alerts()).toEqual([]);
+    expect(rows("SELECT id FROM issues")).toEqual([]);
   });
 });
 

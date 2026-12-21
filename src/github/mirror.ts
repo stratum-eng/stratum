@@ -41,6 +41,7 @@
  */
 
 import { emitEvent } from "../queue/events";
+import { raiseOpsAlert, resolveOpsAlert } from "../services/ops-alerts";
 import { recordAudit } from "../storage/audit";
 import {
   type NodeFS,
@@ -385,6 +386,94 @@ async function pushOne(
   };
 }
 
+/**
+ * The ops alert a mirror raises when it stops pushing (SI-332). One title per
+ * project, so a failure that follows a divergence, or a second failure after a
+ * resume, lands on the same open issue rather than opening another.
+ */
+export function mirrorAlertTitle(mirror: Pick<PushMirror, "namespace" | "slug">): string {
+  return `Push mirror for ${mirror.namespace}/${mirror.slug} has stopped pushing to GitHub`;
+}
+
+/** KV key set while a mirror alert may be open, so a push closes it without a
+ * lookup of the ops project on every success. */
+export function mirrorAlertKey(projectId: string): string {
+  return `push-mirror:alert-open:${projectId}`;
+}
+
+/**
+ * Raise the mirror's ops alert. In forge mode every deploy starts from a push
+ * to GitHub, so a mirror that stops is a deploy that stops. Never throws: the
+ * event and audit entry are already written, and an alert that cannot be filed
+ * is logged by {@link raiseOpsAlert} itself.
+ */
+async function raiseMirrorAlert(
+  env: MirrorEnv,
+  logger: Logger,
+  mirror: PushMirror,
+  kind: "failed" | "diverged",
+  reason: string,
+): Promise<void> {
+  const repo = `${mirror.repoOwner}/${mirror.repoName}`;
+  const project = `${mirror.namespace}/${mirror.slug}`;
+  const what =
+    kind === "diverged"
+      ? `The push mirror for ${project} found that ${repo} has changes the project does not, so it stopped pushing.`
+      : `The push mirror for ${project} gave up pushing to ${repo}.`;
+  const next =
+    kind === "diverged"
+      ? "The mirror never force-pushes. Put the GitHub branch back to a commit the project has, or bring its extra commits into the project, then resume the mirror from the project's settings. The break-glass runbook (docs/runbooks/break-glass-self-hosting.md) covers a resync."
+      : "Check that the GitHub App is still installed on the repository with Contents and Workflows write access, then resume the mirror from the project's settings, or merge again to retry.";
+  try {
+    await env.STATE.put(mirrorAlertKey(mirror.projectId), new Date().toISOString());
+  } catch (error) {
+    // The alert matters more than the marker: without it a later push only
+    // leaves the issue open for a person to close.
+    logger.warn("Could not mark the push mirror alert as open", {
+      projectId: mirror.projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  try {
+    await raiseOpsAlert(env, logger, {
+      title: mirrorAlertTitle(mirror),
+      body: [
+        what,
+        `Reason: ${reason}`,
+        "Until it pushes again, merges in Stratum do not reach GitHub, so nothing deploys.",
+        next,
+        "This issue closes itself after the next successful push.",
+      ].join("\n\n"),
+    });
+  } catch (error) {
+    logger.error(
+      "Could not raise the push mirror alert",
+      error instanceof Error ? error : undefined,
+      { projectId: mirror.projectId },
+    );
+  }
+}
+
+/** Close the mirror's ops alert after a successful push, if one may be open. Never throws. */
+async function resolveMirrorAlert(
+  env: MirrorEnv,
+  logger: Logger,
+  mirror: PushMirror,
+): Promise<void> {
+  try {
+    const key = mirrorAlertKey(mirror.projectId);
+    if (!(await env.STATE.get(key))) return;
+    const resolved = await resolveOpsAlert(env, logger, mirrorAlertTitle(mirror));
+    // Kept when the close failed, so the next push tries again.
+    if (resolved.status !== "failed") await env.STATE.delete(key);
+  } catch (error) {
+    logger.warn("Could not resolve the push mirror alert", {
+      projectId: mirror.projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /** Tell people a mirror diverged: one event for subscribers and one audit entry. */
 async function surfaceDivergence(
   env: MirrorEnv,
@@ -535,6 +624,7 @@ async function runPushMirrorUnsafe(
       // was recorded, so nothing is announced either.
       if (marked.success && !marked.data.written) return superseded(logger, projectId);
       await surfaceDivergence(env, logger, mirror, project, result.reason);
+      await raiseMirrorAlert(env, logger, mirror, "diverged", result.reason);
       return { kind: "diverged", reason: result.reason };
     }
 
@@ -566,6 +656,7 @@ async function runPushMirrorUnsafe(
           logger,
           project.id,
         );
+        await raiseMirrorAlert(env, logger, mirror, "failed", result.message);
         return { kind: "failed", error: result.message };
       }
       const delaySeconds = mirrorBackoffSeconds(attempt);
@@ -613,6 +704,7 @@ async function runPushMirrorUnsafe(
       // so (#420). After the lease is released, and never able to fail the
       // push it follows.
       if (recorded.success) await settleMergedPullRequests(env, logger, projectId);
+      await resolveMirrorAlert(env, logger, mirror);
       return { kind: "pushed", sha: result.sha };
     }
 
@@ -627,6 +719,7 @@ async function runPushMirrorUnsafe(
   // Requests kept arriving for MAX_PASSES pushes. Hand the rest to a fresh
   // invocation rather than hold this one open.
   await releasePushLease(env.DB, logger, projectId, lease);
+  if (lastSha !== "") await resolveMirrorAlert(env, logger, mirror);
   await sendNudge(env, logger, projectId);
   return { kind: "pushed", sha: lastSha };
 }

@@ -7,9 +7,13 @@ import {
   DEPLOY_LAG_ALERT_KEY,
   DEPLOY_LAG_ALERT_TITLE,
   checkDeployLag,
+  checkMirrorLag,
   deployLagMinutes,
+  mirrorLagAlertTitle,
+  mirrorLagKey,
 } from "../src/services/deploy-lag";
 import { listIssues } from "../src/storage/issues";
+import { upsertPushMirror } from "../src/storage/push-mirrors";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -354,5 +358,167 @@ describe("checkDeployLag (SI-81)", () => {
     expect(logger.warn).toHaveBeenCalledWith("Deploy lag check could not run", {
       error: "network down",
     });
+  });
+});
+
+describe("checkMirrorLag: GitHub behind Stratum in forge mode (SI-332)", () => {
+  const PUSHED = "d".repeat(40);
+  const STRATUM_HEAD = "e".repeat(40);
+  const TITLE = mirrorLagAlertTitle(project);
+
+  async function withMirror(
+    overrides: Partial<Env> = {},
+    row: { state?: string; lastPushedSha?: string; lastPushedAt?: string; enabled?: boolean } = {},
+  ) {
+    const made = makeEnv(overrides);
+    const saved = await upsertPushMirror(made.env.DB, logger, {
+      projectId: project.id,
+      namespace: project.namespace,
+      slug: project.slug,
+      repoOwner: "stratum-eng",
+      repoName: "stratum",
+      enabled: row.enabled ?? true,
+      configuredBy: "usr_1",
+    });
+    if (!saved.success) throw saved.error;
+    await made.env.DB.prepare(
+      "UPDATE push_mirrors SET state = ?, last_pushed_sha = ?, last_pushed_at = ? WHERE project_id = ?",
+    )
+      .bind(
+        row.state ?? "ok",
+        row.lastPushedSha ?? PUSHED,
+        row.lastPushedAt ?? new Date(NOW.getTime() - 60 * MINUTE).toISOString(),
+        project.id,
+      )
+      .run();
+    return made;
+  }
+
+  const lagAlerts = async (env: Env) => {
+    const listed = await listIssues(env.DB, logger, project.name, "open", {
+      projectId: project.id,
+    });
+    return listed.success ? listed.data.filter((i) => i.title === TITLE) : [];
+  };
+
+  const at = (minutes: number) => () => new Date(NOW.getTime() + minutes * MINUTE);
+  const check = (env: Env, head: string | null, minutes = 0) =>
+    checkMirrorLag(env, logger, project, { now: at(minutes), readHead: async () => head });
+
+  it("leaves a project without a mirror alone, reading nothing", async () => {
+    const { env, kv } = makeEnv();
+    const readHead = vi.fn(async () => STRATUM_HEAD);
+    expect(await checkMirrorLag(env, logger, project, { now: () => NOW, readHead })).toEqual({
+      status: "no-mirror",
+    });
+    expect(readHead).not.toHaveBeenCalled();
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
+  });
+
+  it("leaves a disabled mirror alone", async () => {
+    const { env } = await withMirror({}, { enabled: false });
+    expect((await check(env, STRATUM_HEAD)).status).toBe("no-mirror");
+  });
+
+  it("raises nothing when GitHub is on Stratum's head", async () => {
+    const { env, kv } = await withMirror({}, { lastPushedSha: STRATUM_HEAD });
+    expect(await check(env, STRATUM_HEAD, 60)).toEqual({ status: "in-step", head: STRATUM_HEAD });
+    expect(await lagAlerts(env)).toHaveLength(0);
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
+  });
+
+  it("stays quiet within the threshold, then raises one alert past it", async () => {
+    const { env } = await withMirror();
+    expect((await check(env, STRATUM_HEAD, 0)).status).toBe("behind");
+    expect((await check(env, STRATUM_HEAD, 15)).status).toBe("behind");
+    const raised = await check(env, STRATUM_HEAD, 16);
+    expect(raised).toMatchObject({ status: "alerted", head: STRATUM_HEAD, pushed: PUSHED });
+    const open = await lagAlerts(env);
+    expect(open).toHaveLength(1);
+    expect(open[0]?.body).toContain(STRATUM_HEAD.slice(0, 7));
+    expect(open[0]?.body).toContain(PUSHED.slice(0, 7));
+    expect(open[0]?.body).toContain("stratum-eng/stratum");
+
+    // Within the hour it is left as it is; after it, raised again on the same issue.
+    expect((await check(env, STRATUM_HEAD, 30)).status).toBe("still-alerted");
+    expect((await check(env, STRATUM_HEAD, 80)).status).toBe("alerted");
+    expect(await lagAlerts(env)).toHaveLength(1);
+  });
+
+  it("honours DEPLOY_LAG_MINUTES", async () => {
+    const { env } = await withMirror({ DEPLOY_LAG_MINUTES: "5" } as Partial<Env>);
+    await check(env, STRATUM_HEAD, 0);
+    expect((await check(env, STRATUM_HEAD, 6)).status).toBe("alerted");
+  });
+
+  it("starts the count again when the mirror pushes, so a busy mirror never alerts", async () => {
+    const { env } = await withMirror();
+    await check(env, STRATUM_HEAD, 0);
+    // The mirror pushes at +10, and Stratum has moved on again by then.
+    await env.DB.prepare("UPDATE push_mirrors SET last_pushed_sha = ?, last_pushed_at = ?")
+      .bind(STRATUM_HEAD, at(10)().toISOString())
+      .run();
+    const newer = "f".repeat(40);
+    expect((await check(env, newer, 20)).status).toBe("behind");
+    expect((await check(env, newer, 30)).status).toBe("behind");
+    expect((await check(env, newer, 36)).status).toBe("alerted");
+  });
+
+  it("closes its alert once GitHub is on Stratum's head", async () => {
+    const { env, kv } = await withMirror();
+    await check(env, STRATUM_HEAD, 0);
+    await check(env, STRATUM_HEAD, 20);
+    expect(await lagAlerts(env)).toHaveLength(1);
+
+    await env.DB.prepare("UPDATE push_mirrors SET last_pushed_sha = ?, last_pushed_at = ?")
+      .bind(STRATUM_HEAD, at(25)().toISOString())
+      .run();
+    expect((await check(env, STRATUM_HEAD, 30)).status).toBe("in-step");
+    expect(await lagAlerts(env)).toHaveLength(0);
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
+  });
+
+  it("leaves a failed or diverged mirror to the mirror's own alert", async () => {
+    for (const state of ["failed", "diverged"]) {
+      const { env } = await withMirror({}, { state });
+      expect(await check(env, STRATUM_HEAD, 60)).toEqual({ status: "stopped", state });
+      expect(await lagAlerts(env)).toHaveLength(0);
+    }
+  });
+
+  it("skips, raising nothing, when Stratum's head cannot be read", async () => {
+    const { env } = await withMirror();
+    expect((await check(env, null, 60)).status).toBe("skipped");
+    expect(await lagAlerts(env)).toHaveLength(0);
+  });
+
+  it("never throws when the marker cannot be written", async () => {
+    const { env, kv } = await withMirror();
+    kv.put = vi.fn(async () => {
+      throw new Error("kv down");
+    }) as typeof kv.put;
+    expect(await check(env, STRATUM_HEAD, 60)).toEqual({
+      status: "skipped",
+      why: "the check failed",
+    });
+    expect(await lagAlerts(env)).toHaveLength(0);
+  });
+
+  it("runs from the deploy-lag tick alongside the production check", async () => {
+    const { env } = await withMirror();
+    const readHead = vi.fn(async () => STRATUM_HEAD);
+    const tick = (minutes: number) =>
+      checkDeployLag(env, logger, {
+        commit: DEPLOYED,
+        fetch: fakeGitHub({}).doFetch,
+        now: at(minutes),
+        readHead,
+      });
+    // Production matches GitHub, yet GitHub trails Stratum.
+    expect((await tick(0)).status).toBe("current");
+    expect((await tick(20)).status).toBe("current");
+    expect(readHead).toHaveBeenCalledTimes(2);
+    expect(await lagAlerts(env)).toHaveLength(1);
+    expect(await openAlerts(env)).toHaveLength(0);
   });
 });
