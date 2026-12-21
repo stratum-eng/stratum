@@ -495,13 +495,14 @@ describe("changesMergedAt and merges made on GitHub (SI-283)", () => {
     if (!created.success) throw created.error;
     const onGitHub = created.data.id;
     await updateChangeStatus(env.DB, logger, onGitHub, "merged");
-    await insertEvent(env.DB, logger, {
+    const inserted = await insertEvent(env.DB, logger, {
       type: "change.merged",
       project: project.name,
       projectId: project.id,
       actorType: "system",
       payload: { changeId: onGitHub, commit: sha(2), via: "github" },
     });
+    expect(inserted.success).toBe(true);
     expect(await changesMergedAt(env.DB, project.id, new Set([sha(2)]))).toEqual([]);
   });
 });

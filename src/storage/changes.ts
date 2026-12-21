@@ -1278,7 +1278,7 @@ export async function markChangeMerged(
 /** The outbox row a pull request's closing records with its change (SI-283). */
 export interface PullRequestClosedEvent {
   type: "change.merged" | "change.rejected";
-  /** The project's display name, the events table's `project`. */
+  /** The change's own `project` field, as a merge in Stratum records it. */
   project: string;
   projectId?: string;
   payload: Record<string, unknown>;

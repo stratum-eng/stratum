@@ -49,6 +49,18 @@ export function changeProjectScope(project: ProjectEntry): ChangeProjectScope {
   return { id: project.id, displayName: projectDisplayName(project) };
 }
 
+/**
+ * The change with its project's id filled in where the row has none (a change
+ * opened before project ids were stored), so the event its pull request's
+ * closing records is keyed to the project, as a merge in Stratum is.
+ */
+export function withProjectId<T extends Pick<Change, "projectId">>(
+  change: T,
+  project: Pick<ProjectEntry, "id">,
+): T {
+  return change.projectId !== undefined ? change : { ...change, projectId: project.id };
+}
+
 /** What a pull request's closing says about its change. */
 export interface PullRequestClosed {
   merged: boolean;
@@ -337,7 +349,7 @@ export async function reconcilePromotedChanges(
         logger,
         github.client,
         github.repo,
-        change,
+        withProjectId(change, project),
         env.EVENTS_QUEUE ?? null,
       );
       if (written !== null) moved++;
@@ -404,7 +416,7 @@ export function reconcileOnView(
         logger,
         github.client,
         github.repo,
-        change,
+        withProjectId(change, project),
         env.EVENTS_QUEUE ?? null,
       );
     })().catch((error: unknown) => {

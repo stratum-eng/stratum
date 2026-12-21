@@ -33,7 +33,7 @@ import { DEFAULT_CLONE_DEPTH } from "../utils/validation";
 import { handleGitHubChecksEvent } from "./actions-checks";
 import { invalidateInstallationCache } from "./app-auth";
 import { handleMirrorPullRequest } from "./mirror-pulls";
-import { applyPullRequestClosed, changeProjectScope } from "./pr-reconcile";
+import { applyPullRequestClosed, changeProjectScope, withProjectId } from "./pr-reconcile";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -482,7 +482,7 @@ export async function handlePullRequest(
     const written = await applyPullRequestClosed(
       env.DB,
       logger,
-      existing,
+      withProjectId(existing, project),
       {
         merged: pr.merged === true,
         ...(typeof mergedAt === "string" ? { mergedAt } : {}),

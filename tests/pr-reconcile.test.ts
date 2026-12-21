@@ -472,6 +472,20 @@ describe("reconcileOnView", () => {
 });
 
 describe("a GitHub merge or close is announced like one in Stratum (SI-283)", () => {
+  it("keys the event to the project for a change stored without a project id", async () => {
+    const { db, raw } = makeSqliteD1();
+    const legacy = await promoted(db, raw, { branch: "old", prNumber: 3, projectId: null });
+    expect(legacy.projectId).toBeUndefined();
+    getPullRequest.mockResolvedValue({ success: true, data: { state: "closed", merged: true } });
+
+    const moved = await reconcilePromotedChanges(envWith(db), logger, PROJECT, NOW);
+
+    expect(moved).toBe(1);
+    expect(raw.prepare("SELECT project_id FROM events WHERE type = 'change.merged'").all()).toEqual(
+      [{ project_id: PROJECT.id }],
+    );
+  });
+
   const MERGE_SHA = "9".repeat(40);
 
   async function events(db: D1Database, type: string) {

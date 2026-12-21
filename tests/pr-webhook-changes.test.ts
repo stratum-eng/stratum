@@ -420,6 +420,8 @@ describe("handlePullRequest", () => {
       {
         type: "change.merged",
         project: CHANGE.project,
+        // The fixture change has no project id: the project's own fills in.
+        projectId: PROJECT.id,
         payload: {
           changeId: CHANGE.id,
           commit: "f".repeat(40),
@@ -448,6 +450,7 @@ describe("handlePullRequest", () => {
     expect(vi.mocked(closeChangeForPullRequest).mock.calls[0]?.[4]).toEqual({
       type: "change.rejected",
       project: CHANGE.project,
+      projectId: PROJECT.id,
       payload: { changeId: CHANGE.id, via: "github" },
     });
     expect(nudgeEvent).toHaveBeenCalledTimes(1);
