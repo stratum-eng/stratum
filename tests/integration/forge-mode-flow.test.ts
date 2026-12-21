@@ -635,12 +635,18 @@ describe("forge mode, end to end (SI-333)", () => {
     expect(github.closedPulls).toEqual([7]);
     expect(github.deletedRefs).toEqual([branch]);
 
-    // A second merge request finds it merged and changes nothing.
-    await merge(id);
+    // A second merge request is refused, since the change is already merged,
+    // and changes nothing: no second event, no second push request.
+    const again = await api<{ error?: string }>("POST", `/api/changes/${id}/merge`);
+    expect(again.status).toBe(400);
+    expect(again.body.error).toMatch(/before merging/);
     expect(rows("SELECT id FROM events WHERE type = 'change.merged'")).toHaveLength(1);
+    expect(mirrorQueue).toHaveLength(1);
 
     // Nothing left for the network: every request went to the fake.
-    expect(github.requests.every((r) => r.includes("//api.github.com/"))).toBe(true);
+    const hosts = github.requests.map((r) => new URL(r.slice(r.indexOf(" ") + 1)).hostname);
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(new Set(hosts)).toEqual(new Set(["api.github.com"]));
   });
 
   it("blocks the merge while a required check fails, naming it", async () => {
@@ -684,7 +690,9 @@ describe("forge mode, end to end (SI-333)", () => {
 
     expect(vi.mocked(pushChangeBranch)).not.toHaveBeenCalled();
     expect(github.pulls.size).toBe(0);
-    expect(Object.values(await checks(id)).every((status) => status === "errored")).toBe(true);
+    expect(await checks(id)).toEqual(
+      Object.fromEntries(CHECKS_ENTRY.checks.map((name) => [name, "errored"])),
+    );
     expect((await merge(id)).status).toBe(403);
   });
 });
