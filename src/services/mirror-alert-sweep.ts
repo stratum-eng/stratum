@@ -109,21 +109,17 @@ export async function sweepMirrorAlerts(
     const mirrorAlerts = listed.alerts
       .map((issue) => ({ issue, parsed: parseMirrorAlertTitle(issue.title) }))
       .filter((entry) => entry.parsed !== null);
-    // One head read per project, however many of its alerts are open.
-    const heads = new Map<string, Promise<string | null>>();
     const readHead =
       deps.readHead ?? ((project: ProjectEntry) => readStratumHead(env, logger, project));
 
     for (const { issue, parsed } of mirrorAlerts) {
       if (!parsed) continue;
-      const verdict = await decide(env, logger, parsed, (project) => {
-        let head = heads.get(project.id);
-        if (!head) {
-          head = readHead(project).catch(() => null);
-          heads.set(project.id, head);
-        }
-        return head;
-      });
+      // The head is read fresh for each alert, after its mirror row: a head
+      // kept from an earlier alert could match a push that landed since while
+      // Stratum has moved on again.
+      const verdict = await decide(env, logger, parsed, (project) =>
+        readHead(project).catch(() => null),
+      );
       if (!verdict.verdict.close) {
         outcome.kept++;
         continue;
