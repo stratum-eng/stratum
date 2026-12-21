@@ -12,6 +12,7 @@ import { reportChecksToGitHub } from "../github/check-status";
 import { GitHubClient } from "../github/client";
 import { requestPushMirror } from "../github/mirror";
 import { importPullRequest, toExternalPullRequestView } from "../github/mirror-pulls";
+import { reconcileOnView } from "../github/pr-reconcile";
 import { coAuthorTrailers } from "../github/pull-request-content";
 import { reportStandingVerdict } from "../github/report-standing";
 import {
@@ -930,6 +931,12 @@ app.get("/changes/:id", async (c) => {
 
   if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
     return notFound("Project", `${project.namespace}/${project.slug}`);
+
+  // A promoted change whose pull request closed without the webhook reaching
+  // us (SI-284): checked in the background with the change page's throttle,
+  // so an agent polling this read sees the merge on its next read rather than
+  // at the next sync. Only after the read check, and only this one change.
+  reconcileOnView(c.env, logger, project, change, getWaitUntil(c));
 
   const evalRunsResult = await listEvalRuns(c.env.DB, logger, id);
   if (!evalRunsResult.success) {
