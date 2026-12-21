@@ -35,7 +35,7 @@ import { getPushMirror } from "../storage/push-mirrors";
 import { getProjectByPath } from "../storage/state";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { Logger } from "../utils/logger";
-import { parseAlertProject, raiseOpsAlert, resolveOpsAlert } from "./ops-alerts";
+import { type OpsAlertEnv, parseAlertProject, raiseOpsAlert, resolveOpsAlert } from "./ops-alerts";
 
 export const DEPLOY_LAG_ALERT_TITLE = "Production is behind main";
 
@@ -169,14 +169,6 @@ export async function checkDeployLag(
 ): Promise<DeployLagOutcome> {
   const projectPath = env.DEPLOY_LAG_PROJECT?.trim();
   if (!projectPath) return { status: "skipped", why: "DEPLOY_LAG_PROJECT is not set" };
-  const commit = (deps.commit === undefined ? BUILD_COMMIT : deps.commit)?.toLowerCase() ?? null;
-  if (!commit || !COMMIT_SHA.test(commit)) {
-    return { status: "skipped", why: "this build does not know its commit" };
-  }
-  const branch = env.DEPLOY_LAG_BRANCH?.trim() || "main";
-  if (!BRANCH_NAME.test(branch) || branch.includes("..")) {
-    return { status: "skipped", why: "DEPLOY_LAG_BRANCH is not a branch name" };
-  }
   const doFetch = deps.fetch ?? fetch;
   const now = deps.now ?? (() => new Date());
 
@@ -184,9 +176,20 @@ export async function checkDeployLag(
     const project = await resolveProject(env, projectPath, logger);
     if (!project) return { status: "skipped", why: `${projectPath} was not found` };
     // Its own outcome and its own alert: a mirror that is behind says nothing
-    // about whether production matches GitHub, and the other way round.
+    // about whether production matches GitHub, and the other way round. It
+    // needs neither the build's commit nor the branch name, so it runs before
+    // the checks on those, which only the production comparison needs.
     const mirrorLag = await checkMirrorLag(env, logger, project, deps);
     if (mirrorLag.status !== "no-mirror") logger.info("Mirror lag check", { ...mirrorLag });
+
+    const commit = (deps.commit === undefined ? BUILD_COMMIT : deps.commit)?.toLowerCase() ?? null;
+    if (!commit || !COMMIT_SHA.test(commit)) {
+      return { status: "skipped", why: "this build does not know its commit" };
+    }
+    const branch = env.DEPLOY_LAG_BRANCH?.trim() || "main";
+    if (!BRANCH_NAME.test(branch) || branch.includes("..")) {
+      return { status: "skipped", why: "DEPLOY_LAG_BRANCH is not a branch name" };
+    }
     const repo = resolveGitHubRepo(project);
     if (!repo) return { status: "skipped", why: `${projectPath} is not linked to GitHub` };
     const token = await resolveGitHubToken(
@@ -345,6 +348,26 @@ async function readStratumHead(
   return refs.data.branches[projectDefaultBranch(project)] ?? null;
 }
 
+/**
+ * Close this check's lag alert, if it raised one, and forget the wait: the
+ * mirror was disabled, removed, or stopped with its own alert. Throws only what
+ * KV throws; callers outside the check catch it.
+ */
+export async function retireMirrorLagAlert(
+  env: OpsAlertEnv,
+  logger: Logger,
+  project: Pick<ProjectEntry, "id" | "namespace" | "slug">,
+): Promise<void> {
+  const key = mirrorLagKey(project.id);
+  const marker = parseMarker(await env.STATE.get(key));
+  if (!marker) return;
+  const resolved = marker.raisedAt
+    ? await resolveOpsAlert(env, logger, mirrorLagAlertTitle(project))
+    : { status: "nothing-open" as const };
+  // Kept when the close failed, so a later call tries again.
+  if (resolved.status !== "failed") await env.STATE.delete(key);
+}
+
 function parseMarker(raw: string | null): MirrorLagMarker | null {
   if (!raw) return null;
   try {
@@ -377,19 +400,18 @@ export async function checkMirrorLag(
     const found = await getPushMirror(env.DB, logger, project.id);
     if (!found.success) return { status: "skipped", why: "the mirror could not be read" };
     const mirror = found.data;
-    if (!mirror?.enabled) return { status: "no-mirror" };
+    if (mirror === null) return { status: "no-mirror" };
     const key = mirrorLagKey(project.id);
     const title = mirrorLagAlertTitle(project);
+    if (!mirror.enabled) {
+      // Disabled: it will not push again, so a lag alert raised before is closed.
+      await retireMirrorLagAlert(env, logger, project);
+      return { status: "no-mirror" };
+    }
     if (mirror.state === "failed" || mirror.state === "diverged") {
       // The mirror's own alert is the one for this. A lag alert raised before
       // the mirror stopped is closed, so the two do not stay open side by side.
-      const marker = parseMarker(await env.STATE.get(key));
-      if (marker) {
-        const resolved = marker.raisedAt
-          ? await resolveOpsAlert(env, logger, title)
-          : { status: "nothing-open" as const };
-        if (resolved.status !== "failed") await env.STATE.delete(key);
-      }
+      await retireMirrorLagAlert(env, logger, project);
       return { status: "stopped", state: mirror.state };
     }
 

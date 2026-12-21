@@ -507,6 +507,34 @@ describe("checkMirrorLag: GitHub behind Stratum in forge mode (SI-332)", () => {
     expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
   });
 
+  it("closes its alert when the mirror is then disabled", async () => {
+    const { env, kv } = await withMirror();
+    await check(env, STRATUM_HEAD, 0);
+    await check(env, STRATUM_HEAD, 20);
+    expect(await lagAlerts(env)).toHaveLength(1);
+
+    await env.DB.prepare("UPDATE push_mirrors SET enabled = 0").run();
+    expect((await check(env, STRATUM_HEAD, 25)).status).toBe("no-mirror");
+    expect(await lagAlerts(env)).toHaveLength(0);
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
+  });
+
+  it("still runs on a build that does not know its commit", async () => {
+    const { env } = await withMirror();
+    const readHead = vi.fn(async () => STRATUM_HEAD);
+    const tick = (minutes: number) =>
+      checkDeployLag(env, logger, {
+        commit: null,
+        fetch: fakeGitHub({}).doFetch,
+        now: at(minutes),
+        readHead,
+      });
+    expect((await tick(0)).status).toBe("skipped");
+    expect((await tick(20)).status).toBe("skipped");
+    expect(readHead).toHaveBeenCalledTimes(2);
+    expect(await lagAlerts(env)).toHaveLength(1);
+  });
+
   it("skips, raising nothing, when Stratum's head cannot be read", async () => {
     const { env } = await withMirror();
     expect((await check(env, null, 60)).status).toBe("skipped");

@@ -454,20 +454,58 @@ async function raiseMirrorAlert(
   }
 }
 
-/** Close the mirror's ops alert after a successful push, if one may be open. Never throws. */
+/**
+ * Close the mirror's ops alert after a successful push, if one may be open.
+ * Never throws.
+ *
+ * The push lease is already released here, so another run may have failed or
+ * diverged, and raised the alert again, since this run's push. Two checks keep
+ * this run from closing that newer alert: the marker must be older than this
+ * run's push (`pushedAt`), and the mirror's row, read now, must not be `failed`
+ * or `diverged`. Either check that cannot tell leaves the alert open, which the
+ * next successful push closes: an open alert about a mirror that recovered is
+ * the safe way to be wrong.
+ */
 async function resolveMirrorAlert(
   env: MirrorEnv,
   logger: Logger,
   mirror: PushMirror,
+  pushedAt: number,
 ): Promise<void> {
   try {
     const key = mirrorAlertKey(mirror.projectId);
-    if (!(await env.STATE.get(key))) return;
+    const raisedAt = Date.parse((await env.STATE.get(key)) ?? "");
+    if (!Number.isFinite(raisedAt) || raisedAt > pushedAt) return;
+    const now = await getPushMirror(env.DB, logger, mirror.projectId);
+    if (!now.success || now.data === null) return;
+    if (now.data.state === "failed" || now.data.state === "diverged") return;
     const resolved = await resolveOpsAlert(env, logger, mirrorAlertTitle(mirror));
     // Kept when the close failed, so the next push tries again.
     if (resolved.status !== "failed") await env.STATE.delete(key);
   } catch (error) {
     logger.warn("Could not resolve the push mirror alert", {
+      projectId: mirror.projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Close the mirror's ops alert because the mirror was disabled or removed: it
+ * will not push again to close the alert itself. Never throws.
+ */
+export async function retireMirrorAlert(
+  env: MirrorEnv,
+  logger: Logger,
+  mirror: Pick<PushMirror, "projectId" | "namespace" | "slug">,
+): Promise<void> {
+  try {
+    const key = mirrorAlertKey(mirror.projectId);
+    if (!(await env.STATE.get(key))) return;
+    const resolved = await resolveOpsAlert(env, logger, mirrorAlertTitle(mirror));
+    if (resolved.status !== "failed") await env.STATE.delete(key);
+  } catch (error) {
+    logger.warn("Could not close the push mirror alert", {
       projectId: mirror.projectId,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -594,6 +632,8 @@ async function runPushMirrorUnsafe(
   const project = found.data;
 
   let lastSha = "";
+  /** When this run's last push succeeded: an alert raised after it is not this run's to close. */
+  let pushedAt = 0;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const seq = mirror.requestedSeq;
     // A pass that throws is a failed attempt like one that returns an error:
@@ -677,6 +717,7 @@ async function runPushMirrorUnsafe(
     }
 
     lastSha = result.sha;
+    pushedAt = Date.now();
     // More tags than one pass creates: count it as a request of its own, so
     // the success below keeps the lease and the loop goes round again.
     if (result.moreTags) await requestPush(env.DB, logger, projectId);
@@ -704,7 +745,7 @@ async function runPushMirrorUnsafe(
       // so (#420). After the lease is released, and never able to fail the
       // push it follows.
       if (recorded.success) await settleMergedPullRequests(env, logger, projectId);
-      await resolveMirrorAlert(env, logger, mirror);
+      await resolveMirrorAlert(env, logger, mirror, pushedAt);
       return { kind: "pushed", sha: result.sha };
     }
 
@@ -719,7 +760,7 @@ async function runPushMirrorUnsafe(
   // Requests kept arriving for MAX_PASSES pushes. Hand the rest to a fresh
   // invocation rather than hold this one open.
   await releasePushLease(env.DB, logger, projectId, lease);
-  if (lastSha !== "") await resolveMirrorAlert(env, logger, mirror);
+  if (lastSha !== "") await resolveMirrorAlert(env, logger, mirror, pushedAt);
   await sendNudge(env, logger, projectId);
   return { kind: "pushed", sha: lastSha };
 }

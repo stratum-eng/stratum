@@ -19,8 +19,9 @@
  */
 
 import { Hono } from "hono";
-import { requestPushMirror, sendNudge } from "../github/mirror";
+import { requestPushMirror, retireMirrorAlert, sendNudge } from "../github/mirror";
 import { openGitHubRemote, parseGitHubRepo } from "../github/remote";
+import { retireMirrorLagAlert } from "../services/deploy-lag";
 import { recordAudit } from "../storage/audit";
 import { isTargetDeleting } from "../storage/deletion";
 import {
@@ -384,8 +385,10 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
   });
 
   // The first push, or the catch-up after re-enabling. Requested, not run:
-  // this response does not wait on a clone.
+  // this response does not wait on a clone. A disabled mirror will not push to
+  // close its alerts, so they close now (SI-332).
   if (enabled) await requestPushMirror(c.env, logger, project.id, "mirror configured");
+  else await retireMirrorAlerts(c.env, logger, project);
 
   if (!json) return c.redirect(settingsUrl(project, enabled ? "saved" : "disabled"), 302);
   const current = await getPushMirror(c.env.DB, logger, project.id);
@@ -393,6 +396,26 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
     mirror: toPushMirrorView(current.success && current.data ? current.data : saved.data),
   });
 });
+
+/**
+ * Close the ops alerts a mirror may have open (SI-332), when it is disabled or
+ * removed and so will not push again to close them. Never throws.
+ */
+async function retireMirrorAlerts(env: Env, logger: Logger, project: ProjectEntry): Promise<void> {
+  await retireMirrorAlert(env, logger, {
+    projectId: project.id,
+    namespace: project.namespace,
+    slug: project.slug,
+  });
+  try {
+    await retireMirrorLagAlert(env, logger, project);
+  } catch (error) {
+    logger.warn("Could not close the mirror lag alert", {
+      projectId: project.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 /** Remove a project's mirror configuration and audit it. Never touches the GitHub repository. */
 async function removeMirror(
@@ -404,6 +427,7 @@ async function removeMirror(
   const existing = await getPushMirror(env.DB, logger, project.id);
   const removed = await deletePushMirror(env.DB, logger, project.id);
   if (!removed.success) return { failed: true };
+  if (removed.data) await retireMirrorAlerts(env, logger, project);
   if (removed.data) {
     await recordAudit(env.DB, logger, {
       action: "mirror.removed",

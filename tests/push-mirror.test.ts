@@ -60,6 +60,7 @@ import { ensureCanonicalProject } from "../src/github/repo-authorization";
 import { handlePullRequest } from "../src/github/webhooks";
 import worker from "../src/index";
 import { syncAllProjects } from "../src/routes/sync";
+import { mirrorLagKey } from "../src/services/deploy-lag";
 import { freshRepoToken } from "../src/storage/git-ops";
 import { getProjectByGitHubRepo } from "../src/storage/github-bridge";
 import { linkInstallation, upsertInstallation } from "../src/storage/github-installations";
@@ -1780,6 +1781,62 @@ describe("ops alerts when the mirror stops (SI-332)", () => {
     await drain();
     expect((await mirrorRow()).state).toBe("ok");
     expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+  });
+
+  it("leaves open an alert raised after this run's push, for the next push to close", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    expect(alerts()).toHaveLength(1);
+    // As if another run raised it again after the push below succeeded.
+    await env.STATE.put(mirrorAlertKey(PROJECT_ID), "2999-01-01T00:00:00.000Z");
+
+    const ancestor = (await git.log({ fs: source.fs, dir: "/", ref: "main" })).at(-1)?.oid ?? "";
+    await github.repo.setRef("refs/heads/main", ancestor);
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect((await mirrorRow()).state).toBe("ok");
+    expect(alerts().map((a) => a.status)).toEqual(["open"]);
+  });
+
+  it("closes its alert when an admin disables the mirror", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    expect(alerts().map((a) => a.status)).toEqual(["open"]);
+
+    const res = await json("/api/projects/@acme/app/mirror", cookies.admin, "PUT", {
+      repo: MIRROR_REPO,
+      enabled: false,
+    });
+    expect(res.status).toBe(200);
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).toBeNull();
+  });
+
+  it("closes its alert, and a lag alert, when an admin removes the mirror", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    // A lag alert the deploy-lag check raised before the mirror diverged.
+    await env.STATE.put(
+      mirrorLagKey(PROJECT_ID),
+      JSON.stringify({
+        head: "e".repeat(40),
+        since: "2026-01-01T00:00:00.000Z",
+        raisedAt: "2026-01-01T00:20:00.000Z",
+      }),
+    );
+
+    expect((await json("/api/projects/@acme/app/mirror", cookies.admin, "DELETE")).status).toBe(
+      200,
+    );
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).toBeNull();
+    expect(await env.STATE.get(mirrorLagKey(PROJECT_ID))).toBeNull();
   });
 
   it("opens nothing for a healthy push", async () => {
