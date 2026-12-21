@@ -122,14 +122,16 @@ under **Notifications** in Settings (`/settings#notifications`):
   request Stratum opened for the change is merged on GitHub, naming who merged
   it.
 
-Each kind is sent at most once an hour for the same change. They go only to the
-change's owner, at the account's email address, and only while that account can
-still read the project. Each email ends with a link that turns that kind off
-without signing in. It opens a page with a **Turn off** button, works for 30
-days, and turns off only that kind for only your account. The instance needs
-`EMAIL_FROM_ADDRESS`, the email binding and `APP_URL` for these emails, and
-`DEPLOY_SECRET_KEY` to sign the link; without that secret the email links to
-Settings instead.
+Each kind is sent at most once an hour for the same change. A later commit
+whose review also blocks within that hour gets no email of its own; the next
+one goes out for the first blocking review after the hour ends. They go only to
+the change's owner, at the account's email address, and only while that account
+can still read the project. Each email ends with a link that turns that kind off
+without signing in, when the instance serves over HTTPS and has
+`DEPLOY_SECRET_KEY` set; otherwise the email links to Settings instead. The link
+opens a page with a **Turn off** button, works for 30 days, and turns off only
+that kind for only your account. The instance needs `EMAIL_FROM_ADDRESS`, the
+email binding and `APP_URL` for these emails.
 
 ## Comment threads
 

@@ -16,6 +16,7 @@ import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
 import { awaitingForViewer, awaitingIn, listDashboardCandidates } from "../services/awaiting-you";
 import { type ChangeDiffView, loadChangeDiff } from "../services/change-diff";
 import {
+  type ChangeNotificationPrefs,
   getChangeNotificationPrefs,
   setChangeNotificationPrefs,
 } from "../services/change-notifications";
@@ -788,6 +789,8 @@ async function renderSettings(
     notice?: SettingsNotice;
     fieldError?: SettingsFieldError;
     formValues?: SettingsFormValues;
+    /** What the person just submitted, shown in place of the saved value after a failed save. */
+    changeNotifications?: ChangeNotificationPrefs;
   } = {},
 ) {
   const [
@@ -848,7 +851,7 @@ async function renderSettings(
       usageNotice={usageNotice}
       {...(githubConnection !== undefined ? { githubConnection } : {})}
       adminOrgs={adminOrgs}
-      changeNotifications={changeNotifications}
+      changeNotifications={extras.changeNotifications ?? changeNotifications}
       // Threaded here rather than at each call site: this helper is the single
       // render path for the settings page, so the CSP nonce main added cannot
       // be forgotten by a future caller.
@@ -1535,11 +1538,14 @@ app.post("/settings/notifications", async (c) => {
   const prefs = { reviewBlocking: on(form.review_blocking), merged: on(form.merged) };
   const saved = await setChangeNotificationPrefs(c.env.STATE, access.user.id, prefs, logger);
   if (!saved) {
+    // Show what they asked for, so pressing Save again retries it rather than
+    // saving the old values back.
     const page = await renderSettings(c, access.user, access.telemetryOptOut, logger, {
       notice: {
         kind: "error",
         message: "Your notification settings could not be saved. Try again.",
       },
+      changeNotifications: prefs,
     });
     return c.html(page, 500);
   }

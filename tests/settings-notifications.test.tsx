@@ -134,6 +134,18 @@ describe("Settings › Notifications", () => {
     expect(kv.store.has(changeNotificationPrefsKey("usr_1"))).toBe(false);
   });
 
+  it("keeps what was submitted on the page when the save fails, so Save retries it", async () => {
+    vi.spyOn(kv, "put").mockRejectedValue(new Error("KV unavailable"));
+    const res = await makeApp().fetch(save({ review_blocking: "on" }), env);
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain("Your notification settings could not be saved. Try again.");
+    expect(checkbox(html, "review_blocking")).toContain("checked");
+    expect(checkbox(html, "merged")).not.toContain("checked");
+    expect(kv.store.has(changeNotificationPrefsKey("usr_1"))).toBe(false);
+    expect(recordAudit).not.toHaveBeenCalled();
+  });
+
   it("says so when the settings could not be read, rather than showing them off", async () => {
     env = { ...env, STATE: {} as KVNamespace };
     const html = await settingsHtml();

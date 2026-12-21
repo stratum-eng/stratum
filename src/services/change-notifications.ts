@@ -399,6 +399,18 @@ async function notifyOwner(
       ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
       ...details,
     });
+    // A clean review can finish while the steps above run. Read the latest
+    // review again just before sending, so an alert that is already cleared
+    // (or now about a newer revision) is not sent. KV has no compare-and-set,
+    // so this narrows the window rather than closing it.
+    if (args.kind === "review_blocking") {
+      const current = await latestBlockingReview(env, log, change);
+      if (current === null || current.sha !== revision) {
+        await Promise.allSettled([env.STATE.delete(sentKey), env.STATE.delete(hourlyKey)]);
+        log.info("Change notification not sent: the blocking review was superseded");
+        return;
+      }
+    }
     await sender.mail.send({
       to: user.data.email,
       from: { email: sender.from, name: "Stratum" },

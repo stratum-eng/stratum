@@ -5,14 +5,16 @@
  * and have a verified address; and the email's link turns that one kind off.
  * Against real SQLite with every migration, so the SQL is the production SQL.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getChangeNotificationEmail } from "../src/email/templates";
 import { processEvent } from "../src/queue/event-consumer";
 import { REVIEW_FINISHED_EVENT_TYPE } from "../src/queue/events";
 import { notificationUnsubscribeRouter } from "../src/routes/notification-unsubscribe";
 import {
   type ChangeNotificationPrefs,
+  changeNotificationHourlyKey,
   changeNotificationPrefsKey,
+  changeNotificationSentKey,
   getChangeNotificationPrefs,
   handleChangeNotificationEvent,
   hasVerifiedEmail,
@@ -171,6 +173,24 @@ beforeEach(async () => {
 });
 
 describe("a blocking AI review", () => {
+  it("sends nothing when a clean review lands while the email is prepared, and gives the keys back", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] the token is logged"] });
+    const realPut = kv.put.bind(kv);
+    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
+      // The clean review commits between the first read and the send.
+      if (String(key).startsWith("change-notify-hour:")) {
+        insertReview("chg_1", { sha: "sha-2", blocking: [] });
+      }
+      return realPut(key, value, options);
+    });
+
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(await kv.get(changeNotificationSentKey("review_blocking", "chg_1", "sha-1"))).toBeNull();
+    expect(await kv.get(changeNotificationHourlyKey("review_blocking", "chg_1"))).toBeNull();
+  });
+
   it("sends one email with the setting on, and none for a later review with nothing blocking", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] the token is logged"] });
@@ -457,6 +477,13 @@ describe("the unsubscribe link", () => {
   }
 
   it("shows a confirm page on GET, and turns that one kind off on POST", async () => {
+    // The link is signed at T0 and checked against the route's clock, so both
+    // run on the same fixed clock; otherwise the test fails once T0 is 30 days old.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: true });
     insertReview("chg_1", { sha: "sha-1", blocking: ["a"] });
     await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
