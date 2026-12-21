@@ -3,10 +3,10 @@
 
 /** Syntax highlighting and the diff viewer. */
 export const DIFF_CSS = `/* Syntax highlighting (server-side lexer) */
-.tok-comment { color: var(--text-muted); font-style: italic; }
-.tok-string { color: var(--accent-solid-hover); }
-.tok-number { color: var(--warning-text); }
-.tok-keyword { color: var(--danger-text); }
+.tok-comment { color: var(--syntax-comment); font-style: italic; }
+.tok-string { color: var(--syntax-string); }
+.tok-number { color: var(--syntax-number); }
+.tok-keyword { color: var(--syntax-keyword); }
 
 /* Diff viewer */
 .diff-view { display: flex; flex-direction: column; gap: 0.75rem; }

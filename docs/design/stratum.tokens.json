@@ -452,6 +452,57 @@
           "hex": "#8a8f98"
         }
       }
+    },
+    "syntax": {
+      "$description": "Syntax highlighting in the diff. Code colours only: they carry no status meaning. Each is at least 5.9:1 on bg-panel, on the diff add and remove backgrounds, and on a targeted line.",
+      "keyword": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9765,
+            0.4588,
+            0.5137
+          ],
+          "hex": "#f97583"
+        },
+        "$description": "7.3:1 on bg-panel, 6.0:1 on an added line, 6.3:1 on a removed one"
+      },
+      "number": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9725,
+            0.7725,
+            0.3333
+          ],
+          "hex": "#f8c555"
+        },
+        "$description": "12.1:1 on bg-panel, 9.9:1 added, 10.5:1 removed"
+      },
+      "string": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.6196,
+            0.7961,
+            1.0
+          ],
+          "hex": "#9ecbff"
+        },
+        "$description": "11.5:1 on bg-panel, 9.4:1 added, 10.0:1 removed"
+      },
+      "comment": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.6039,
+            0.6431,
+            0.6784
+          ],
+          "hex": "#9aa4ad"
+        },
+        "$description": "7.7:1 on bg-panel, 6.3:1 added, 6.6:1 removed; set in italic"
+      }
     }
   },
   "font": {

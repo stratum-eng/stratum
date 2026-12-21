@@ -81,6 +81,28 @@ describe("design tokens", () => {
     expect(biome.files?.ignore).toContain("docs/design/**");
   });
 
+  describe("syntax highlighting has its own tokens (SI-340)", () => {
+    const json = JSON.parse(
+      readFileSync(new URL("../docs/design/stratum.tokens.json", import.meta.url), "utf8"),
+    ) as { color: { syntax: Record<string, { $value?: { hex: string } }> } };
+    const kinds = ["keyword", "number", "string", "comment"];
+
+    it("defines the four syntax tokens in tokens.css and in stratum.tokens.json alike", () => {
+      for (const kind of kinds) {
+        const css = tokensCss.match(new RegExp(`--syntax-${kind}:\\s*(#[0-9a-f]{6})`))?.[1];
+        expect(css, kind).toBeDefined();
+        expect(json.color.syntax[kind]?.$value?.hex, kind).toBe(css);
+      }
+    });
+
+    it("colors every highlighted token with its syntax token, never a status color", () => {
+      for (const kind of kinds) {
+        const rule = CSS.match(new RegExp(`\\.tok-${kind}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+        expect(rule, kind).toContain(`color: var(--syntax-${kind})`);
+      }
+    });
+  });
+
   // SI-335, SI-336: every stylesheet takes its colors, font sizes and radii from
   // a token. The glob picks up a new file in src/ui/css/ on its own.
   describe("stylesheets use tokens only (SI-335, SI-336)", () => {
