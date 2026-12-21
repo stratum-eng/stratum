@@ -173,6 +173,32 @@ beforeEach(async () => {
 });
 
 describe("a blocking AI review", () => {
+  it("reports the newer revision when another blocking review lands while the email is prepared", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] the token is logged"] });
+    const realPut = kv.put.bind(kv);
+    let landed = false;
+    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
+      if (!landed && String(key).startsWith("change-notify-hour:")) {
+        landed = true;
+        insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a", "[major] b"] });
+      }
+      return realPut(key, value, options);
+    });
+
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("at sha-2");
+    // sha-2's own delivery, arriving after, sends nothing more.
+    await handleChangeNotificationEvent(
+      env,
+      evaluated("chg_1"),
+      logger,
+      new Date(T0.getTime() + 120 * MINUTE),
+    );
+    expect(sent).toHaveLength(1);
+  });
+
   it("sends nothing when a clean review lands while the email is prepared, and gives the keys back", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] the token is logged"] });

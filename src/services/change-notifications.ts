@@ -375,11 +375,34 @@ async function notifyOwner(
   // claim to the send is inside the try, so a failure anywhere in it (a KV
   // write, the link, the template, the send) gives both keys back.
   const hourEnds = now.getTime() + CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000;
+  let extraSentKey: string | null = null;
   try {
     await env.STATE.put(sentKey, now.toISOString(), { expirationTtl: SENT_TTL_SECONDS });
     await env.STATE.put(hourlyKey, String(hourEnds), {
       expirationTtl: CHANGE_NOTIFICATION_INTERVAL_SECONDS,
     });
+
+    // A newer review can finish while the steps above run. Read the latest
+    // review again: if a clean one cleared the block, send nothing; if a newer
+    // revision also blocks, this email reports that one (its own delivery
+    // found this hour's key and stood back), and its revision is marked sent
+    // too. KV has no compare-and-set, so this narrows the window rather than
+    // closing it.
+    if (args.kind === "review_blocking") {
+      const current = await latestBlockingReview(env, log, change);
+      if (current === null) {
+        await Promise.allSettled([env.STATE.delete(sentKey), env.STATE.delete(hourlyKey)]);
+        log.info("Change notification not sent: a newer review cleared the block");
+        return;
+      }
+      if (current.sha !== revision) {
+        extraSentKey = changeNotificationSentKey(args.kind, change.id, current.sha);
+        await env.STATE.put(extraSentKey, now.toISOString(), {
+          expirationTtl: SENT_TTL_SECONDS,
+        });
+        details = { blockingCount: current.count, sha: current.sha };
+      }
+    }
 
     // The link is a capability to change a setting, so it only goes out over
     // https; an instance on plain http links to Settings instead.
@@ -399,18 +422,6 @@ async function notifyOwner(
       ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
       ...details,
     });
-    // A clean review can finish while the steps above run. Read the latest
-    // review again just before sending, so an alert that is already cleared
-    // (or now about a newer revision) is not sent. KV has no compare-and-set,
-    // so this narrows the window rather than closing it.
-    if (args.kind === "review_blocking") {
-      const current = await latestBlockingReview(env, log, change);
-      if (current === null || current.sha !== revision) {
-        await Promise.allSettled([env.STATE.delete(sentKey), env.STATE.delete(hourlyKey)]);
-        log.info("Change notification not sent: the blocking review was superseded");
-        return;
-      }
-    }
     await sender.mail.send({
       to: user.data.email,
       from: { email: sender.from, name: "Stratum" },
@@ -419,7 +430,11 @@ async function notifyOwner(
       html: content.html,
     });
   } catch (error) {
-    await Promise.allSettled([env.STATE.delete(sentKey), env.STATE.delete(hourlyKey)]);
+    await Promise.allSettled([
+      env.STATE.delete(sentKey),
+      env.STATE.delete(hourlyKey),
+      ...(extraSentKey !== null ? [env.STATE.delete(extraSentKey)] : []),
+    ]);
     log.error("Change notification failed to send", undefined, {
       ownerId,
       error: error instanceof Error ? error.message : String(error),
