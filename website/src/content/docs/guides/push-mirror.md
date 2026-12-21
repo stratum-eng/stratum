@@ -415,3 +415,21 @@ merge reaches GitHub on the next five-minute sweep instead. The same Workflow
 also takes `cf.artifacts.repo.imported`, which finishes an import that timed
 out while Artifacts went on copying the repository (see
 [Importing](/guides/importing/)).
+
+### Alerts
+
+On an instance with `OPS_ALERT_PROJECT` set, a mirror that stops pushing opens
+an operational alert there, as an issue titled **Push mirror for
+@acme/widgets has stopped pushing to GitHub**. It opens when the mirror is left
+`failed` or `diverged`, and gives the repository, the reason and what to do
+next. A repeat lands on the same open issue, and the next successful push closes
+it. With `OPS_ALERT_EMAIL` set, it is also mailed when it opens and when it
+closes.
+
+When `DEPLOY_LAG_PROJECT` names a project with a mirror, the five-minute
+deploy-lag check also compares the project's default branch with the commit the
+mirror last pushed. If GitHub has trailed for longer than `DEPLOY_LAG_MINUTES`
+(15 by default) without the mirror pushing, it opens **GitHub is behind Stratum
+for @acme/widgets, so nothing is deploying**, raised again at most once an hour
+while the lag lasts, and closed once GitHub is on the project's head. A `failed`
+or `diverged` mirror is left to the first alert.

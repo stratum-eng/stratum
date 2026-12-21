@@ -86,6 +86,16 @@ What keeps running on GitHub, and needs watching there:
   deploys staging, then production, as before. Watch its runs on GitHub. The
   deploy-lag alert and `npm run is-live` keep working, because the GitHub build
   still stamps its commit.
+- **Mirror alerts.** Two operational alerts in `OPS_ALERT_PROJECT` say when
+  merges stop reaching GitHub (SI-332). **"Push mirror for @stratum/stratum has
+  stopped pushing to GitHub"** opens when the mirror gives up after its retries
+  or finds commits on GitHub that Stratum lacks; it names the reason, and for
+  divergence points to the
+  [break-glass runbook](../runbooks/break-glass-self-hosting.md). **"GitHub is
+  behind Stratum for @stratum/stratum, so nothing is deploying"** opens when the
+  deploy-lag check finds Stratum's `main` ahead of the mirror's last push for
+  longer than `DEPLOY_LAG_MINUTES`. Both close themselves once the mirror pushes
+  Stratum's head.
 - **"Deployed to production" comments.** `ci.yml` still runs this step, but a
   Stratum merge has no merged pull request on GitHub, so it posts nothing.
   Stratum notes the deploy on the change page instead, within about five

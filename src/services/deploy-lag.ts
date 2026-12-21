@@ -19,15 +19,23 @@
  * GitHub repository this instance is built from: a self-hosted instance that
  * deploys some other way gets no alert it did not ask for. The calls are reads
  * of that repository with the project's own GitHub credential.
+ *
+ * In forge mode (the project has a push mirror) GitHub's branch is itself a
+ * copy of Stratum's, so production can match it and still be behind. The same
+ * tick then also compares Stratum's default-branch head with the commit the
+ * mirror last pushed (SI-332), and past the same threshold raises its own
+ * alert: GitHub is behind Stratum, so nothing is deploying.
  */
 import { BUILD_COMMIT } from "../generated/build-commit";
 import { resolveGitHubToken } from "../github/app-auth";
 import { resolveGitHubRepo } from "../github/sync";
+import { freshRepoToken, readAdvertisedRefs } from "../storage/git-ops";
 import { projectPrincipal } from "../storage/github-installations";
+import { getPushMirror } from "../storage/push-mirrors";
 import { getProjectByPath } from "../storage/state";
-import type { Env, ProjectEntry } from "../types";
+import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { Logger } from "../utils/logger";
-import { parseAlertProject, raiseOpsAlert, resolveOpsAlert } from "./ops-alerts";
+import { type OpsAlertEnv, parseAlertProject, raiseOpsAlert, resolveOpsAlert } from "./ops-alerts";
 
 export const DEPLOY_LAG_ALERT_TITLE = "Production is behind main";
 
@@ -65,6 +73,7 @@ export type DeployLagEnv = Pick<
   | "DEPLOY_LAG_PROJECT"
   | "DEPLOY_LAG_BRANCH"
   | "DEPLOY_LAG_MINUTES"
+  | "ARTIFACTS"
 >;
 
 export type DeployLagOutcome =
@@ -86,6 +95,9 @@ export interface DeployLagDeps {
   commit?: string | null;
   fetch?: typeof fetch;
   now?: () => Date;
+  /** Stratum's default-branch head for a project, or null when it cannot be
+   * read. Defaults to reading the project's repository's advertised refs. */
+  readHead?: (project: ProjectEntry) => Promise<string | null>;
 }
 
 /** `DEPLOY_LAG_MINUTES`, or the default for anything that is not a positive number. */
@@ -157,20 +169,27 @@ export async function checkDeployLag(
 ): Promise<DeployLagOutcome> {
   const projectPath = env.DEPLOY_LAG_PROJECT?.trim();
   if (!projectPath) return { status: "skipped", why: "DEPLOY_LAG_PROJECT is not set" };
-  const commit = (deps.commit === undefined ? BUILD_COMMIT : deps.commit)?.toLowerCase() ?? null;
-  if (!commit || !COMMIT_SHA.test(commit)) {
-    return { status: "skipped", why: "this build does not know its commit" };
-  }
-  const branch = env.DEPLOY_LAG_BRANCH?.trim() || "main";
-  if (!BRANCH_NAME.test(branch) || branch.includes("..")) {
-    return { status: "skipped", why: "DEPLOY_LAG_BRANCH is not a branch name" };
-  }
   const doFetch = deps.fetch ?? fetch;
   const now = deps.now ?? (() => new Date());
 
   try {
     const project = await resolveProject(env, projectPath, logger);
     if (!project) return { status: "skipped", why: `${projectPath} was not found` };
+    // Its own outcome and its own alert: a mirror that is behind says nothing
+    // about whether production matches GitHub, and the other way round. It
+    // needs neither the build's commit nor the branch name, so it runs before
+    // the checks on those, which only the production comparison needs.
+    const mirrorLag = await checkMirrorLag(env, logger, project, deps);
+    if (mirrorLag.status !== "no-mirror") logger.info("Mirror lag check", { ...mirrorLag });
+
+    const commit = (deps.commit === undefined ? BUILD_COMMIT : deps.commit)?.toLowerCase() ?? null;
+    if (!commit || !COMMIT_SHA.test(commit)) {
+      return { status: "skipped", why: "this build does not know its commit" };
+    }
+    const branch = env.DEPLOY_LAG_BRANCH?.trim() || "main";
+    if (!BRANCH_NAME.test(branch) || branch.includes("..")) {
+      return { status: "skipped", why: "DEPLOY_LAG_BRANCH is not a branch name" };
+    }
     const repo = resolveGitHubRepo(project);
     if (!repo) return { status: "skipped", why: `${projectPath} is not linked to GitHub` };
     const token = await resolveGitHubToken(
@@ -270,6 +289,187 @@ export async function checkDeployLag(
     return { status: "alerted", commit, head, behindBy, lagMinutes };
   } catch (error) {
     logger.warn("Deploy lag check could not run", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { status: "skipped", why: "the check failed" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Forge mode: GitHub behind Stratum (SI-332)
+// ---------------------------------------------------------------------------
+
+/** The alert raised when GitHub's copy of a project trails Stratum. */
+export function mirrorLagAlertTitle(project: Pick<ProjectEntry, "namespace" | "slug">): string {
+  return `GitHub is behind Stratum for ${project.namespace}/${project.slug}, so nothing is deploying`;
+}
+
+/** KV key holding {@link MirrorLagMarker} for a project while its mirror trails. */
+export function mirrorLagKey(projectId: string): string {
+  return `mirror-lag:${projectId}`;
+}
+
+/**
+ * What a lagging tick remembers. `since` is when Stratum's head was first seen
+ * ahead of the mirror without the mirror pushing after it: a mirror that keeps
+ * pushing on a busy day starts the count again each time it pushes, so only a
+ * head that waits past the threshold raises. `raisedAt` is set while an alert
+ * this check raised may be open.
+ */
+interface MirrorLagMarker {
+  head: string;
+  since: string;
+  raisedAt?: string;
+}
+
+export type MirrorLagOutcome =
+  | { status: "no-mirror" }
+  | { status: "skipped"; why: string }
+  /** Failed or diverged: the mirror's own alert (in `src/github/mirror.ts`) says so. */
+  | { status: "stopped"; state: string }
+  | { status: "in-step"; head: string }
+  | { status: "behind"; head: string; pushed: string | null; lagMinutes: number }
+  | {
+      status: "alerted" | "still-alerted";
+      head: string;
+      pushed: string | null;
+      lagMinutes: number;
+    };
+
+async function readStratumHead(
+  env: Pick<Env, "ARTIFACTS">,
+  logger: Logger,
+  project: ProjectEntry,
+): Promise<string | null> {
+  const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+  if (!token.success) return null;
+  const refs = await readAdvertisedRefs(project.remote, token.data, logger);
+  if (!refs.success) return null;
+  return refs.data.branches[projectDefaultBranch(project)] ?? null;
+}
+
+/**
+ * Close this check's lag alert, if it raised one, and forget the wait: the
+ * mirror was disabled, removed, or stopped with its own alert. Throws only what
+ * KV throws; callers outside the check catch it.
+ */
+export async function retireMirrorLagAlert(
+  env: OpsAlertEnv,
+  logger: Logger,
+  project: Pick<ProjectEntry, "id" | "namespace" | "slug">,
+): Promise<void> {
+  const key = mirrorLagKey(project.id);
+  const marker = parseMarker(await env.STATE.get(key));
+  if (!marker) return;
+  const resolved = marker.raisedAt
+    ? await resolveOpsAlert(env, logger, mirrorLagAlertTitle(project))
+    : { status: "nothing-open" as const };
+  // Kept when the close failed, so a later call tries again.
+  if (resolved.status !== "failed") await env.STATE.delete(key);
+}
+
+function parseMarker(raw: string | null): MirrorLagMarker | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<MirrorLagMarker>;
+    if (typeof parsed.head !== "string" || typeof parsed.since !== "string") return null;
+    if (!Number.isFinite(Date.parse(parsed.since))) return null;
+    return {
+      head: parsed.head,
+      since: parsed.since,
+      ...(typeof parsed.raisedAt === "string" ? { raisedAt: parsed.raisedAt } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare Stratum's default-branch head with the commit the project's push
+ * mirror last pushed. Never throws. A project without an enabled mirror is
+ * left alone, and makes no read beyond its mirror row.
+ */
+export async function checkMirrorLag(
+  env: DeployLagEnv,
+  logger: Logger,
+  project: ProjectEntry,
+  deps: Pick<DeployLagDeps, "now" | "readHead"> = {},
+): Promise<MirrorLagOutcome> {
+  const now = deps.now ?? (() => new Date());
+  try {
+    const found = await getPushMirror(env.DB, logger, project.id);
+    if (!found.success) return { status: "skipped", why: "the mirror could not be read" };
+    const mirror = found.data;
+    if (mirror === null) return { status: "no-mirror" };
+    const key = mirrorLagKey(project.id);
+    const title = mirrorLagAlertTitle(project);
+    if (!mirror.enabled) {
+      // Disabled: it will not push again, so a lag alert raised before is closed.
+      await retireMirrorLagAlert(env, logger, project);
+      return { status: "no-mirror" };
+    }
+    if (mirror.state === "failed" || mirror.state === "diverged") {
+      // The mirror's own alert is the one for this. A lag alert raised before
+      // the mirror stopped is closed, so the two do not stay open side by side.
+      await retireMirrorLagAlert(env, logger, project);
+      return { status: "stopped", state: mirror.state };
+    }
+
+    const head = await (deps.readHead ?? ((p) => readStratumHead(env, logger, p)))(project);
+    if (!head) return { status: "skipped", why: "Stratum's default branch could not be read" };
+    const pushed = mirror.lastPushedSha ?? null;
+    const marker = parseMarker(await env.STATE.get(key));
+
+    if (head === pushed) {
+      if (marker) {
+        if (marker.raisedAt) {
+          const resolved = await resolveOpsAlert(env, logger, title);
+          // Kept when the close failed, so the next tick tries again.
+          if (resolved.status === "failed") return { status: "in-step", head };
+        }
+        await env.STATE.delete(key);
+      }
+      return { status: "in-step", head };
+    }
+
+    // Counted from when this head was first seen waiting. A push after that
+    // moment means the mirror is moving, so the count starts again from now.
+    const pushedAt = Date.parse(mirror.lastPushedAt ?? "");
+    let current = marker;
+    if (!current || (Number.isFinite(pushedAt) && pushedAt > Date.parse(current.since))) {
+      current = {
+        head,
+        since: now().toISOString(),
+        ...(marker?.raisedAt ? { raisedAt: marker.raisedAt } : {}),
+      };
+      await env.STATE.put(key, JSON.stringify(current));
+    }
+
+    const lagMs = now().getTime() - Date.parse(current.since);
+    const lagMinutes = Math.floor(lagMs / 60_000);
+    if (lagMs <= deployLagMinutes(env.DEPLOY_LAG_MINUTES) * 60_000) {
+      return { status: "behind", head, pushed, lagMinutes };
+    }
+    const lastRaised = Date.parse(current.raisedAt ?? "");
+    if (Number.isFinite(lastRaised) && now().getTime() - lastRaised < RERAISE_AFTER_MS) {
+      return { status: "still-alerted", head, pushed, lagMinutes };
+    }
+
+    // Claimed before raising, for the reason the production check gives.
+    await env.STATE.put(key, JSON.stringify({ ...current, raisedAt: now().toISOString() }));
+    const branch = projectDefaultBranch(project);
+    const repo = `${mirror.repoOwner}/${mirror.repoName}`;
+    await raiseOpsAlert(env, logger, {
+      title,
+      body: [
+        `Stratum's ${branch} for ${project.namespace}/${project.slug} is at ${head.slice(0, 7)}, but the push mirror last pushed ${pushed ? pushed.slice(0, 7) : "nothing"} to ${repo}. It has been behind for ${lagMinutes} minutes without pushing, so the newer merges have not reached GitHub and nothing is deploying them.`,
+        `Check the mirror on the project's settings page: its state, last error and last push. A mirror that is retrying shows its next attempt there. If it is idle with work outstanding, resuming it from the settings page asks for a push.`,
+        "This issue closes itself once GitHub is on Stratum's head.",
+      ].join("\n\n"),
+    });
+    return { status: "alerted", head, pushed, lagMinutes };
+  } catch (error) {
+    logger.warn("Mirror lag check could not run", {
       error: error instanceof Error ? error.message : String(error),
     });
     return { status: "skipped", why: "the check failed" };

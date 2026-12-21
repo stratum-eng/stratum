@@ -50,6 +50,7 @@ vi.mock("../src/evaluation/policy-loader", async (importActual) => ({
 
 import {
   MIRROR_MAX_ATTEMPTS,
+  mirrorAlertKey,
   mirrorBackoffSeconds,
   requestPushMirror,
   sweepPushMirrors,
@@ -59,6 +60,7 @@ import { ensureCanonicalProject } from "../src/github/repo-authorization";
 import { handlePullRequest } from "../src/github/webhooks";
 import worker from "../src/index";
 import { syncAllProjects } from "../src/routes/sync";
+import { mirrorLagKey } from "../src/services/deploy-lag";
 import { freshRepoToken } from "../src/storage/git-ops";
 import { getProjectByGitHubRepo } from "../src/storage/github-bridge";
 import { linkInstallation, upsertInstallation } from "../src/storage/github-installations";
@@ -1694,6 +1696,156 @@ describe("forge mode excludes layer mode", () => {
     // And a disabled mirror pushes nothing.
     await merge();
     expect(queued).toEqual([]);
+  });
+});
+
+describe("ops alerts when the mirror stops (SI-332)", () => {
+  const TITLE = "Push mirror for @acme/app has stopped pushing to GitHub";
+  const alerts = () =>
+    rows<{ number: number; status: string; body: string }>(
+      "SELECT number, status, body FROM issues WHERE title = ? ORDER BY number",
+      TITLE,
+    );
+
+  beforeEach(() => {
+    // Filed in the project itself: any project the instance names will do.
+    (env as { OPS_ALERT_PROJECT?: string }).OPS_ALERT_PROJECT = "@acme/app";
+  });
+
+  it("raises one alert with the reason on a permanent failure, and no second one on a repeat", async () => {
+    await configureMirror();
+    github.uninstalled = true;
+    await env.STATE.delete(`github_installation:${MIRROR_REPO}`);
+
+    await merge();
+    await drain();
+    expect((await mirrorRow()).state).toBe("failed");
+    let open = alerts();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.status).toBe("open");
+    expect(open[0]?.body).toContain(MIRROR_REPO);
+    expect(open[0]?.body).toContain("not installed");
+    expect(open[0]?.body).toContain("GitHub App");
+
+    // The next merge tries again and fails the same way: still one issue.
+    await merge();
+    await drain();
+    open = alerts();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.status).toBe("open");
+  });
+
+  it("raises one alert when retries run out, and closes it after the next successful push", async () => {
+    await configureMirror();
+    github.failPushes = 1_000;
+    await merge();
+    const message = queued.shift();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let attempt = 1; attempt <= MIRROR_MAX_ATTEMPTS; attempt++) {
+      await deliver(message);
+      // No alert while it is still retrying.
+      if (attempt < MIRROR_MAX_ATTEMPTS) expect(alerts()).toEqual([]);
+      vi.advanceTimersByTime(16 * 60 * 1000);
+    }
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]?.body).toContain("500");
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).not.toBeNull();
+
+    github.failPushes = 0;
+    const next = await merge();
+    await drain();
+    expect(await github.repo.ref("refs/heads/main")).toBe(next.sha);
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).toBeNull();
+  });
+
+  it("raises one alert on divergence naming the runbook, and closes it once a resume pushes", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    expect((await mirrorRow()).state).toBe("diverged");
+    const open = alerts();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.body).toContain("not an ancestor");
+    expect(open[0]?.body).toContain("break-glass");
+
+    // Resumed while GitHub still has the foreign commit: diverged again, same issue.
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect(alerts()).toHaveLength(1);
+
+    const ancestor = (await git.log({ fs: source.fs, dir: "/", ref: "main" })).at(-1)?.oid ?? "";
+    await github.repo.setRef("refs/heads/main", ancestor);
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect((await mirrorRow()).state).toBe("ok");
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+  });
+
+  it("leaves open an alert raised after this run's push, for the next push to close", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    expect(alerts()).toHaveLength(1);
+    // As if another run raised it again after the push below succeeded.
+    await env.STATE.put(mirrorAlertKey(PROJECT_ID), "2999-01-01T00:00:00.000Z");
+
+    const ancestor = (await git.log({ fs: source.fs, dir: "/", ref: "main" })).at(-1)?.oid ?? "";
+    await github.repo.setRef("refs/heads/main", ancestor);
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect((await mirrorRow()).state).toBe("ok");
+    expect(alerts().map((a) => a.status)).toEqual(["open"]);
+  });
+
+  it("closes its alert when an admin disables the mirror", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    expect(alerts().map((a) => a.status)).toEqual(["open"]);
+
+    const res = await json("/api/projects/@acme/app/mirror", cookies.admin, "PUT", {
+      repo: MIRROR_REPO,
+      enabled: false,
+    });
+    expect(res.status).toBe(200);
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).toBeNull();
+  });
+
+  it("closes its alert, and a lag alert, when an admin removes the mirror", async () => {
+    await configureMirror();
+    await github.repo.commit("made on GitHub");
+    await merge();
+    await drain();
+    // A lag alert the deploy-lag check raised before the mirror diverged.
+    await env.STATE.put(
+      mirrorLagKey(PROJECT_ID),
+      JSON.stringify({
+        head: "e".repeat(40),
+        since: "2026-01-01T00:00:00.000Z",
+        raisedAt: "2026-01-01T00:20:00.000Z",
+      }),
+    );
+
+    expect((await json("/api/projects/@acme/app/mirror", cookies.admin, "DELETE")).status).toBe(
+      200,
+    );
+    expect(alerts().map((a) => a.status)).toEqual(["closed"]);
+    expect(await env.STATE.get(mirrorAlertKey(PROJECT_ID))).toBeNull();
+    expect(await env.STATE.get(mirrorLagKey(PROJECT_ID))).toBeNull();
+  });
+
+  it("opens nothing for a healthy push", async () => {
+    await configureMirror();
+    await merge();
+    await drain();
+    expect((await mirrorRow()).state).toBe("ok");
+    expect(alerts()).toEqual([]);
+    expect(rows("SELECT id FROM issues")).toEqual([]);
   });
 });
 
