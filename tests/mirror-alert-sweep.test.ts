@@ -245,7 +245,7 @@ describe("sweepMirrorAlerts (SI-339)", () => {
     },
   );
 
-  it("keeps alerts open while GitHub is behind Stratum, reading the head for each", async () => {
+  it("keeps alerts open while GitHub is behind Stratum, reading the head once per project", async () => {
     const { env } = makeEnv();
     await addMirror(env, { state: "ok", lastPushedSha: OLD });
     await raise(env, PUSH_TITLE);
@@ -254,29 +254,39 @@ describe("sweepMirrorAlerts (SI-339)", () => {
     const { result, readHead } = sweep(env, HEAD);
     expect(await result).toMatchObject({ closed: 0, kept: 2 });
     expect(await openTitles(env)).toHaveLength(2);
-    expect(readHead).toHaveBeenCalledTimes(2);
+    expect(readHead).toHaveBeenCalledTimes(1);
   });
 
-  it("reads the head again for a second alert, so a push between them can't close it on a stale head", async () => {
+  it("decides a project's alerts from one mirror row and the head read after it, so a push between them can't close one on a stale head", async () => {
     const { env } = makeEnv();
     await addMirror(env, { state: "ok", lastPushedSha: OLD });
     await raise(env, PUSH_TITLE);
     await raise(env, LAG_TITLE);
-    // The first alert sees GitHub behind; then the mirror pushes that head
-    // and a new merge moves Stratum on before the second alert is decided.
-    const heads = [HEAD, "f".repeat(40)];
+    // The head read sees GitHub behind; then the mirror pushes that head and a
+    // new merge moves Stratum on. Neither alert may close on that push.
     const readHead = vi.fn(async () => {
-      const head = heads.shift() ?? null;
       await env.DB.prepare("UPDATE push_mirrors SET last_pushed_sha = ? WHERE project_id = ?")
         .bind(HEAD, app.id)
         .run();
-      return head;
+      return HEAD;
     });
     expect(await sweepMirrorAlerts(env, logger, { readHead })).toMatchObject({
       closed: 0,
       kept: 2,
     });
+    expect(readHead).toHaveBeenCalledTimes(1);
     expect(await openTitles(env)).toHaveLength(2);
+  });
+
+  it("closes both of a healthy project's alerts on one head read", async () => {
+    const { env } = makeEnv();
+    await addMirror(env, { state: "ok", lastPushedSha: HEAD });
+    await raise(env, PUSH_TITLE);
+    await raise(env, LAG_TITLE);
+    const { result, readHead } = sweep(env, HEAD);
+    expect(await result).toMatchObject({ closed: 2, kept: 0 });
+    expect(readHead).toHaveBeenCalledTimes(1);
+    expect(await openTitles(env)).toEqual([]);
   });
 
   it("keeps an alert open when the mirror never pushed or the head cannot be read", async () => {

@@ -82,6 +82,12 @@ export type MirrorAlertVerdict =
   | { close: true; why: "mirror-removed" | "mirror-disabled" | "mirror-healthy" }
   | { close: false; why: string };
 
+/** Whether a project's mirror alerts can close, and the project they belong to. */
+interface Decision {
+  verdict: MirrorAlertVerdict;
+  projectId?: string;
+}
+
 export interface MirrorAlertSweepOutcome {
   status: "swept" | "logged-only" | "failed";
   why?: string;
@@ -112,14 +118,22 @@ export async function sweepMirrorAlerts(
     const readHead =
       deps.readHead ?? ((project: ProjectEntry) => readStratumHead(env, logger, project));
 
+    // One decision per project, from one mirror row and then one head read,
+    // taken in that order and shared by its alerts (a push alert and a lag
+    // alert at most). A head kept from another decision could match a push
+    // that landed since while Stratum moved on again; a row and the head read
+    // after it can't, and a project costs one head read however many of its
+    // alerts are open.
+    const decisions = new Map<string, Promise<Decision>>();
     for (const { issue, parsed } of mirrorAlerts) {
       if (!parsed) continue;
-      // The head is read fresh for each alert, after its mirror row: a head
-      // kept from an earlier alert could match a push that landed since while
-      // Stratum has moved on again.
-      const verdict = await decide(env, logger, parsed, (project) =>
-        readHead(project).catch(() => null),
-      );
+      const path = `${parsed.namespace}/${parsed.slug}`;
+      let decided = decisions.get(path);
+      if (!decided) {
+        decided = decide(env, logger, parsed, (project) => readHead(project).catch(() => null));
+        decisions.set(path, decided);
+      }
+      const verdict = await decided;
       if (!verdict.verdict.close) {
         outcome.kept++;
         continue;
@@ -173,9 +187,9 @@ export async function sweepMirrorAlerts(
 async function decide(
   env: MirrorAlertSweepEnv,
   logger: Logger,
-  alert: { kind: MirrorAlertKind; namespace: string; slug: string },
+  alert: { namespace: string; slug: string },
   readHead: (project: ProjectEntry) => Promise<string | null>,
-): Promise<{ verdict: MirrorAlertVerdict; projectId?: string }> {
+): Promise<Decision> {
   const found = await getProjectByPath(env.STATE, alert.namespace, alert.slug, logger);
   if (!found.success) {
     // A project that was renamed or deleted may still have a stopped mirror
