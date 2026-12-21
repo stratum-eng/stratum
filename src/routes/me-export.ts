@@ -20,7 +20,6 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { enforceSameOrigin } from "../middleware/csrf";
 import {
   EXPORT_INTERVAL_SECONDS,
   accountExportStream,
@@ -45,9 +44,20 @@ const SAME_SITE_FETCHES = new Set(["same-origin", "none"]);
  * `enforceSameOrigin` lets through a request whose Origin matches.
  */
 function refuseCrossSite(c: Context<{ Bindings: Env }>, logger: Logger): Response | null {
-  if (c.req.header("Origin") !== undefined) {
-    const rejected = enforceSameOrigin(c, logger);
-    if (rejected) return rejected;
+  const origin = c.req.header("Origin");
+  if (origin !== undefined) {
+    // The whole origin, scheme included: `enforceSameOrigin` compares hosts
+    // only, so `http://` on this host would pass it.
+    let sameOrigin = false;
+    try {
+      sameOrigin = new URL(origin).origin === new URL(c.req.url).origin;
+    } catch {
+      sameOrigin = false;
+    }
+    if (!sameOrigin) {
+      logger.warn("Account export rejected - Origin mismatch", {});
+      return c.json({ error: "Cross-site request rejected", code: "CSRF" }, 403);
+    }
   }
   const site = c.req.header("Sec-Fetch-Site");
   if (site !== undefined && !SAME_SITE_FETCHES.has(site.toLowerCase())) {
@@ -127,7 +137,16 @@ app.get("/", async (c) => {
     actorId: userId,
   });
 
-  return new Response(accountExportStream(c.env, account, logger, { now }), {
+  // A file that fails partway gives the hour back, so the person can try
+  // again at once rather than wait for a download they never got.
+  const releaseHour = async () => {
+    try {
+      await c.env.STATE.delete(key);
+    } catch {
+      // Then the hour runs out on its own.
+    }
+  };
+  return new Response(accountExportStream(c.env, account, logger, { now, onError: releaseHour }), {
     status: 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",

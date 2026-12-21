@@ -589,9 +589,20 @@ describe("GET /api/me/export", () => {
     expect(crossSite.status).toBe(403);
     const foreignOrigin = await download(SESSION, { Origin: "https://evil.example" });
     expect(foreignOrigin.status).toBe(403);
+    // Same host, other scheme: still another origin.
+    const otherScheme = await download(SESSION, { Origin: "http://app.example.com" });
+    expect(otherScheme.status).toBe(403);
     expect(kv.store.has(exportRateLimitKey(ALICE))).toBe(false);
     // A typed address (no initiator) and a same-origin Origin both pass.
     expect((await download(SESSION, { "Sec-Fetch-Site": "none" })).status).toBe(200);
+  });
+
+  it("gives the hour back when the file fails partway", async () => {
+    raw.exec("DROP TABLE recovery_codes");
+    const res = await download(SESSION, { Origin: "https://app.example.com" });
+    expect(res.status).toBe(200);
+    await expect(res.text()).rejects.toThrow();
+    expect(kv.store.has(exportRateLimitKey(ALICE))).toBe(false);
   });
 
   it("records the export in the audit log", async () => {

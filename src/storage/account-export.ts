@@ -538,7 +538,7 @@ export function accountExportStream(
   env: Pick<Env, "DB" | "STATE">,
   account: ExportAccount,
   logger: Logger,
-  options: { now?: Date; cap?: number } = {},
+  options: { now?: Date; cap?: number; onError?: () => Promise<void> } = {},
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const ctx: SectionContext = {
@@ -578,6 +578,7 @@ export function accountExportStream(
         logger.error("Account export section failed", error instanceof Error ? error : undefined, {
           section: section.key,
         });
+        await options.onError?.();
         controller.error(new Error(`Account export failed reading ${section.key}`));
       }
     },
