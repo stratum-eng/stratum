@@ -486,6 +486,27 @@ describe("checkMirrorLag: GitHub behind Stratum in forge mode (SI-332)", () => {
     }
   });
 
+  it("closes its own alert when the mirror then fails, leaving the mirror's alert to speak", async () => {
+    const { env, kv } = await withMirror();
+    await check(env, STRATUM_HEAD, 0);
+    await check(env, STRATUM_HEAD, 20);
+    expect(await lagAlerts(env)).toHaveLength(1);
+
+    await env.DB.prepare("UPDATE push_mirrors SET state = 'failed'").run();
+    expect((await check(env, STRATUM_HEAD, 25)).status).toBe("stopped");
+    expect(await lagAlerts(env)).toHaveLength(0);
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
+  });
+
+  it("drops a marker that raised nothing when the mirror stops", async () => {
+    const { env, kv } = await withMirror();
+    await check(env, STRATUM_HEAD, 0);
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(true);
+    await env.DB.prepare("UPDATE push_mirrors SET state = 'diverged'").run();
+    expect((await check(env, STRATUM_HEAD, 5)).status).toBe("stopped");
+    expect(kv.store.has(mirrorLagKey(project.id))).toBe(false);
+  });
+
   it("skips, raising nothing, when Stratum's head cannot be read", async () => {
     const { env } = await withMirror();
     expect((await check(env, null, 60)).status).toBe("skipped");

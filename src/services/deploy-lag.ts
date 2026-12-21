@@ -378,15 +378,24 @@ export async function checkMirrorLag(
     if (!found.success) return { status: "skipped", why: "the mirror could not be read" };
     const mirror = found.data;
     if (!mirror?.enabled) return { status: "no-mirror" };
+    const key = mirrorLagKey(project.id);
+    const title = mirrorLagAlertTitle(project);
     if (mirror.state === "failed" || mirror.state === "diverged") {
+      // The mirror's own alert is the one for this. A lag alert raised before
+      // the mirror stopped is closed, so the two do not stay open side by side.
+      const marker = parseMarker(await env.STATE.get(key));
+      if (marker) {
+        const resolved = marker.raisedAt
+          ? await resolveOpsAlert(env, logger, title)
+          : { status: "nothing-open" as const };
+        if (resolved.status !== "failed") await env.STATE.delete(key);
+      }
       return { status: "stopped", state: mirror.state };
     }
 
     const head = await (deps.readHead ?? ((p) => readStratumHead(env, logger, p)))(project);
     if (!head) return { status: "skipped", why: "Stratum's default branch could not be read" };
     const pushed = mirror.lastPushedSha ?? null;
-    const key = mirrorLagKey(project.id);
-    const title = mirrorLagAlertTitle(project);
     const marker = parseMarker(await env.STATE.get(key));
 
     if (head === pushed) {
