@@ -727,7 +727,10 @@ export interface Env {
    * self-hoster who never deploys never needs one — but a project that HAS
    * configured a deploy fails loudly (a `failed` deployment naming the missing
    * key) rather than silently not deploying. Rotating it makes every existing
-   * ciphertext undecryptable, so secrets must be re-entered after a rotation. */
+   * ciphertext undecryptable, so secrets must be re-entered after a rotation.
+   * Also the root of the key that signs the unsubscribe link in the opt-in
+   * change emails (SI-344, `services/unsubscribe-links.ts`), under a label of
+   * its own; without it those emails link to Settings instead. */
   DEPLOY_SECRET_KEY?: string;
   /** Post-merge deployments. Deliberately NOT the events queue: a deploy is a
    * minutes-long job, and the shared `stratum-events` consumer awaits each

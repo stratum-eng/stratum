@@ -654,7 +654,7 @@ ENTITLEMENTS_ENFORCE = "0"
 # REFERRAL_SERVICE_SECRET =  # closed-beta gate shared secret (must match the referral service)
 # BILLING_SERVICE_SECRET =  # entitlements service shared secret; without it BILLING_SERVICE_URL is inert
 # SSO_ENCRYPTION_SECRET =  # encrypts org SSO client secrets at rest; unset → SSO endpoints 501
-# DEPLOY_SECRET_KEY =  # master key for per-project deploy secrets; rotating it makes every stored secret undecryptable
+# DEPLOY_SECRET_KEY =  # master key for per-project deploy secrets; rotating it makes every stored secret undecryptable. Also signs the opt-in change emails' unsubscribe links
 
 # =============================================================================
 # [env.production] — the maintainer's hosted instance (app.usestratum.dev).

@@ -15,6 +15,11 @@ import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
 import { awaitingForViewer, awaitingIn, listDashboardCandidates } from "../services/awaiting-you";
 import { type ChangeDiffView, loadChangeDiff } from "../services/change-diff";
+import {
+  type ChangeNotificationPrefs,
+  getChangeNotificationPrefs,
+  setChangeNotificationPrefs,
+} from "../services/change-notifications";
 import { CI_DEADLINE_ALLOWANCE_MS, ciMinutesView } from "../services/ci-executor";
 import { userConnectionConfig } from "../services/github-pr-author";
 import {
@@ -784,6 +789,8 @@ async function renderSettings(
     notice?: SettingsNotice;
     fieldError?: SettingsFieldError;
     formValues?: SettingsFormValues;
+    /** What the person just submitted, shown in place of the saved value after a failed save. */
+    changeNotifications?: ChangeNotificationPrefs;
   } = {},
 ) {
   const [
@@ -795,6 +802,7 @@ async function renderSettings(
     usageNotice,
     githubConnection,
     adminOrgs,
+    changeNotifications,
   ] = await Promise.all([
     loadAgentSummaries(c.env.DB, user.id, logger),
     loadApiTokens(c.env, user.id, logger),
@@ -809,6 +817,7 @@ async function renderSettings(
     usageBannerFor(c, logger),
     githubConnectionView(c.env, user, logger),
     loadAdminOrgs(c.env.DB, user.id, logger),
+    getChangeNotificationPrefs(c.env.STATE, user.id, logger),
   ]);
   // A notice about the action just taken outranks a listing's own failure —
   // the caller needs to know what their POST did first.
@@ -842,6 +851,7 @@ async function renderSettings(
       usageNotice={usageNotice}
       {...(githubConnection !== undefined ? { githubConnection } : {})}
       adminOrgs={adminOrgs}
+      changeNotifications={extras.changeNotifications ?? changeNotifications}
       // Threaded here rather than at each call site: this helper is the single
       // render path for the settings page, so the CSP nonce main added cannot
       // be forgotten by a future caller.
@@ -864,6 +874,7 @@ async function renderSettings(
 const SETTINGS_NOTICES: Record<string, SettingsNotice> = {
   "token-revoked": { kind: "success", message: "That API token has been revoked." },
   "display-name-saved": { kind: "success", message: "Display name saved." },
+  "notifications-saved": { kind: "success", message: "Notification settings saved." },
   "username-changed": {
     kind: "success",
     message: "Username changed. Your new namespace applies to everything you create from now on.",
@@ -1509,6 +1520,42 @@ app.post("/settings/telemetry", async (c) => {
   });
 
   return c.redirect("/settings", 302);
+});
+
+// POST /settings/notifications — The two opt-in change emails (SI-344)
+//
+// A session only, like the credential routes: an agent's token must not be
+// able to turn its owner's email on or off. Saved in KV (no migration), one
+// key per person. CSRF is the global middleware's, as for every session POST.
+app.post("/settings/notifications", async (c) => {
+  const logger = createLogger({ path: c.req.path, userId: c.get("userId") });
+  const access = await requireAccountSession(c, logger);
+  if ("response" in access) return access.response;
+
+  const form = await c.req.parseBody();
+  // Valueless checkboxes submit "on"; anything else, or nothing, is off.
+  const on = (value: unknown) => typeof value === "string" && value === "on";
+  const prefs = { reviewBlocking: on(form.review_blocking), merged: on(form.merged) };
+  const saved = await setChangeNotificationPrefs(c.env.STATE, access.user.id, prefs, logger);
+  if (!saved) {
+    // Show what they asked for, so pressing Save again retries it rather than
+    // saving the old values back.
+    const page = await renderSettings(c, access.user, access.telemetryOptOut, logger, {
+      notice: {
+        kind: "error",
+        message: "Your notification settings could not be saved. Try again.",
+      },
+      changeNotifications: prefs,
+    });
+    return c.html(page, 500);
+  }
+  await recordAudit(c.env.DB, logger, {
+    action: "notifications.preference_changed",
+    actorType: "user",
+    actorId: access.user.id,
+    detail: prefs,
+  });
+  return c.redirect("/settings?notice=notifications-saved#notifications", 302);
 });
 
 // POST /settings/rotate-token — Rotate the API key; renders the new key once

@@ -39,7 +39,7 @@ import { type EventRecord, insertEvent } from "../storage/events";
 import { getProjectById } from "../storage/state";
 import type { Env, Message, MessageBatch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
-import type { EventQueueMessage } from "./events";
+import { type EventQueueMessage, REVIEW_FINISHED_EVENT_TYPE } from "./events";
 
 /**
  * Outbox `events.type` for a deploy request that could not be handed to
@@ -59,7 +59,7 @@ export const DEPLOY_ENQUEUE_EVENT_TYPE = "deploy.enqueue";
  * never delivered to a `*`-subscribed webhook or counted as a product event.
  */
 export function isInternalEventType(type: string): boolean {
-  return type === DEPLOY_ENQUEUE_EVENT_TYPE;
+  return type === DEPLOY_ENQUEUE_EVENT_TYPE || type === REVIEW_FINISHED_EVENT_TYPE;
 }
 
 /**

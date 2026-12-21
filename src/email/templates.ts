@@ -605,6 +605,114 @@ Your code management platform`;
   return { subject, text, html: wrapEmail({ title: subject, body }) };
 }
 
+export interface ChangeNotificationEmailData {
+  kind: "review_blocking" | "merged";
+  /** The change's title, or its workspace when it has none: the author's words. */
+  changeTitle: string;
+  /** "@namespace/slug". */
+  projectRef: string;
+  /** The change page. */
+  changeUrl: string;
+  /** For `review_blocking`: how many blocking findings the review reported. */
+  blockingCount?: number;
+  /** For `review_blocking`: the commit the review read. */
+  sha?: string;
+  /** For `merged`: the GitHub login that merged the pull request, when known. */
+  mergedBy?: string;
+  /** Turns this kind off in one click; absent when the instance can't sign one. */
+  unsubscribeUrl?: string;
+  /** The Settings section where both kinds are switched on and off. */
+  settingsUrl: string;
+}
+
+/** One line of at most `max` characters, with control characters and runs of space collapsed. */
+function oneLine(value: string, max: number): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point.
+  const flat = value.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+}
+
+/**
+ * The two opt-in change notifications (SI-344): the AI review found blocking
+ * problems, or the change's pull request merged on GitHub. Sent only to the
+ * change's owner, only when they turned that kind on in Settings. The findings
+ * themselves stay on the change page: the mail names the change, how many, and
+ * where to read them, so nothing the model wrote about the code leaves Stratum
+ * in an email.
+ */
+export function getChangeNotificationEmail(data: ChangeNotificationEmailData): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const title = oneLine(data.changeTitle, 120);
+  const projectRef = oneLine(data.projectRef, 120);
+  const changeUrl = validateUrl(data.changeUrl).safeUrl;
+  const settingsUrl = validateUrl(data.settingsUrl).safeUrl;
+  const unsubscribeUrl =
+    data.unsubscribeUrl !== undefined ? validateUrl(data.unsubscribeUrl).safeUrl : undefined;
+
+  let subject: string;
+  let lead: string;
+  let action: string;
+  let why: string;
+  if (data.kind === "review_blocking") {
+    const count = Math.max(1, Math.floor(data.blockingCount ?? 1));
+    const problems = count === 1 ? "1 blocking problem" : `${count} blocking problems`;
+    const at = data.sha !== undefined ? ` at ${oneLine(data.sha, 40).slice(0, 7)}` : "";
+    subject = `AI review found ${problems}: ${title}`;
+    lead = `The AI review of this change in ${projectRef}${at} found ${problems}.`;
+    action = "Read the review";
+    why = "You get this email because you turned on emails for blocking AI review findings.";
+  } else {
+    const by = data.mergedBy !== undefined ? ` by @${oneLine(data.mergedBy, 39)}` : "";
+    subject = `Merged on GitHub: ${title}`;
+    lead = `The pull request for this change in ${projectRef} merged on GitHub${by}.`;
+    action = "Open the change";
+    why = "You get this email because you turned on emails for changes merged on GitHub.";
+  }
+  const stop =
+    unsubscribeUrl !== undefined
+      ? `Turn these emails off: ${unsubscribeUrl}`
+      : `Turn these emails off in Settings: ${settingsUrl}`;
+
+  const text = `${lead}
+
+${title}
+
+${action}: ${changeUrl}
+
+${why}
+${stop}
+All notification settings: ${settingsUrl}
+
+--
+Stratum
+Your code management platform`;
+
+  const font = "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;";
+  const stopLink =
+    unsubscribeUrl !== undefined
+      ? `<a href="${escapeHtml(unsubscribeUrl)}" style="color: #a0a0a0;">Turn these emails off</a>`
+      : `<a href="${escapeHtml(settingsUrl)}" style="color: #a0a0a0;">Turn these emails off in Settings</a>`;
+  const body = `
+    <div class="text-primary" style="${font} font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
+      ${escapeHtml(title)}
+    </div>
+    <div class="text-secondary" style="${font} font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 16px;">
+      ${escapeHtml(lead)}
+    </div>
+    <div style="padding-top: 8px;">
+      <a href="${escapeHtml(changeUrl)}" style="${font} display: inline-block; background: #7ca9f7; color: #0a0a0a; font-size: 16px; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 6px;">${escapeHtml(action)}</a>
+    </div>
+    <div class="text-secondary" style="${font} font-size: 14px; line-height: 1.6; color: #a0a0a0; padding-top: 24px;">
+      ${escapeHtml(why)} ${stopLink} &middot;
+      <a href="${escapeHtml(settingsUrl)}" style="color: #a0a0a0;">All notification settings</a>
+    </div>`;
+
+  return { subject, text, html: wrapEmail({ title: subject, body }) };
+}
+
 export interface SignupInviteEmailData {
   /** The invited address: sign-up admits only this one. */
   email: string;

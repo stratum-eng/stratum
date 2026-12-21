@@ -101,6 +101,15 @@ export type StratumEvent =
       evaluated: false;
     };
 
+/**
+ * Outbox `events.type` saying an AI review that ran as a reviewer job has
+ * filled in its row (SI-344). Internal work, like `deploy.enqueue`: outside
+ * `StratumEvent`, so no webhook or analytics export ever sees it. Its only
+ * reader is the change-notification handler, which needs a nudge for the one
+ * review path that lands after `change.evaluated` (an advisory review job).
+ */
+export const REVIEW_FINISHED_EVENT_TYPE = "notify.review_finished";
+
 export interface EventActor {
   type: EventActorType;
   id?: string;

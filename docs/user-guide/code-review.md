@@ -106,6 +106,33 @@ you can read the same list from
 [`GET /api/me/awaiting`](../api/endpoints/changes.md#changes-waiting-on-you);
 an agent token gets nothing from it.
 
+### Email about your changes
+
+Two emails can tell you about changes you opened, or your agents opened, so you
+don't have to keep the change page open. Both are off until you turn them on
+under **Notifications** in Settings (`/settings#notifications`):
+
+- **When the AI review finds a blocking problem.** Sent when a review of the
+  change reports at least one blocking finding: one email per reviewed commit,
+  however many findings. It says how many and links to the change page; the
+  findings themselves stay there. A later review with nothing blocking sends
+  nothing. A review that runs in the background is emailed about when it
+  finishes.
+- **When a change's pull request merges on GitHub.** Sent once when the pull
+  request Stratum opened for the change is merged on GitHub, naming who merged
+  it.
+
+Each kind is sent at most once an hour for the same change. A later commit
+whose review also blocks within that hour gets no email of its own; the next
+one goes out for the first blocking review after the hour ends. They go only to
+the change's owner, at the account's email address, and only while that account
+can still read the project. Each email ends with a link that turns that kind off
+without signing in, when the instance serves over HTTPS and has
+`DEPLOY_SECRET_KEY` set; otherwise the email links to Settings instead. The link
+opens a page with a **Turn off** button, works for 30 days, and turns off only
+that kind for only your account. The instance needs `EMAIL_FROM_ADDRESS`, the
+email binding and `APP_URL` for these emails.
+
 ## Comment threads
 
 A comment is either **floating** — attached to the change as a whole — or

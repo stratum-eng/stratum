@@ -1,4 +1,5 @@
 import { trackerForEventActor, trackerForSystem } from "../analytics/tracker";
+import { handleChangeNotificationEvent } from "../services/change-notifications";
 import {
   type EventRecord,
   getEvent,
@@ -83,21 +84,41 @@ const deployForwardHandler: EventHandler = {
 };
 
 /**
+ * The opt-in change emails (SI-344). Best effort and never throws, like
+ * analytics: a mail that could not go out is logged, not retried by holding
+ * the event.
+ */
+const changeNotificationHandler: EventHandler = {
+  name: "change-notifications",
+  async handle(env, event, logger) {
+    await handleChangeNotificationEvent(env, event, logger);
+  },
+};
+
+/**
  * Ordered handler registry. Every handler runs for every event and decides
  * internally whether the event type concerns it. Issue auto-close runs
- * before webhooks so receivers observe a consistent issue state.
+ * before webhooks so receivers observe a consistent issue state. The change
+ * emails run last, so nothing a person is emailed about can hold up a
+ * webhook.
  */
-const handlers: EventHandler[] = [analyticsHandler, issueAutoCloseHandler, webhookHandler];
+const handlers: EventHandler[] = [
+  analyticsHandler,
+  issueAutoCloseHandler,
+  webhookHandler,
+  changeNotificationHandler,
+];
 
 /**
  * Handlers for an *internal* outbox row — one that carries work rather than a
- * domain notification, and whose only job is to reach the queue that owns that
- * work. The registry above is deliberately not consulted for these: a webhook
+ * domain notification: a deploy request on its way to the queue that owns it,
+ * or an advisory AI review that finished (for the change emails). Each handler
+ * acts only on its own type. The registry above is deliberately not consulted for these: a webhook
  * subscribed to `*` would otherwise receive a recovery record as though it were
  * something that happened to the project, and analytics would count it as a
  * product event.
  */
-const internalHandlers: EventHandler[] = [deployForwardHandler];
+const internalHandlers: EventHandler[] = [deployForwardHandler, changeNotificationHandler];
 
 /** Exported for tests. Runs the ordered handlers, resuming past completed ones. */
 export async function processEvent(env: Env, event: EventRecord, logger: Logger): Promise<void> {
