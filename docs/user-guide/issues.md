@@ -55,6 +55,12 @@ GitHub's merge commit and `"via": "github"`. The project's activity shows it
 like a merge in Stratum. A pull request closed without merging records
 `change.rejected` and leaves linked issues open.
 
+Stratum checks a promoted change's pull request after each sync of the
+project, and in the background when someone opens the change's page or reads
+it with `GET /api/changes/{id}` (as `stratum_get_change` does), at most once a
+minute per change. That read answers with the status Stratum has; a merge it
+finds shows on the next read.
+
 ## Triage: labels, assignee, status
 
 All of it is one `PATCH`:
