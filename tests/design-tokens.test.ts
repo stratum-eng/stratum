@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { CHANGES_LIST_CSS, CHANGE_PAGE_CSS } from "../src/ui/css/changes";
+import { DIFF_CSS } from "../src/ui/css/diff";
+import { TOKENS_CSS } from "../src/ui/css/tokens";
 import { CSS } from "../src/ui/styles";
 
 /**
@@ -77,5 +80,44 @@ describe("design tokens", () => {
       files?: { ignore?: string[] };
     };
     expect(biome.files?.ignore).toContain("docs/design/**");
+  });
+
+  // SI-335: the change screens take every color, font size and radius from a token.
+  describe("change screens use tokens only (SI-335)", () => {
+    const defined = new Set([...TOKENS_CSS.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+    const sheets = {
+      "diff.ts": DIFF_CSS,
+      "changes.ts CHANGE_PAGE_CSS": CHANGE_PAGE_CSS,
+      "changes.ts CHANGES_LIST_CSS": CHANGES_LIST_CSS,
+    };
+    const isVar = (value: string) => /^var\(--[\w-]+\)$/.test(value);
+
+    for (const [name, raw] of Object.entries(sheets)) {
+      // Comments are not rendered; only declarations count.
+      const css = raw.replace(/\/\*[\s\S]*?\*\//g, "");
+
+      it(`${name}: no hex or rgb/hsl colors`, () => {
+        expect(css.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).toEqual([]);
+        expect(css.match(/\b(?:rgba?|hsla?)\(/g) ?? []).toEqual([]);
+      });
+
+      it(`${name}: every font-size is a token`, () => {
+        const values = [...css.matchAll(/font-size:\s*([^;}]+)/g)].map((m) => (m[1] ?? "").trim());
+        expect(values.filter((v) => !isVar(v))).toEqual([]);
+      });
+
+      it(`${name}: every border-radius is a token (or 0)`, () => {
+        const parts = [...css.matchAll(/border-radius:\s*([^;}]+)/g)].flatMap((m) =>
+          (m[1] ?? "").trim().split(/\s+/),
+        );
+        expect(parts.filter((p) => p !== "0" && !isVar(p))).toEqual([]);
+      });
+
+      it(`${name}: every var() it uses is defined in tokens.ts`, () => {
+        const used = [...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
+        expect(used.length).toBeGreaterThan(0);
+        expect([...new Set(used)].filter((v) => !defined.has(v))).toEqual([]);
+      });
+    }
   });
 });
