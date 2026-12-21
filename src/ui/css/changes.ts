@@ -7,24 +7,24 @@ export const CHANGE_PAGE_CSS = `/* Diff file header (diff view) */
   display: flex; justify-content: space-between; align-items: center;
   gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem;
 }
-.file-path { color: #e8e8e8; font-size: 0.85rem; word-break: break-all; }
+.file-path { color: var(--text-primary); font-size: var(--text-sm); word-break: break-all; }
 .diff-label { color: var(--text-body); font-weight: 600; }
 
 /* Costs */
-.cost-list { list-style: none; padding: 0; margin: 0; font-size: 0.9rem; color: var(--text-body); }
+.cost-list { list-style: none; padding: 0; margin: 0; font-size: var(--text-base); color: var(--text-body); }
 .cost-list li { padding: 0.2rem 0; }
 .eval-cost { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 /* Change reviews and comments */
-.review-empty { color: var(--text-muted); font-size: 0.85rem; }
+.review-empty { color: var(--text-muted); font-size: var(--text-sm); }
 .review-list, .comment-list { list-style: none; padding: 0; margin: 0; }
 .review-item {
   display: flex; align-items: baseline; gap: 0.75rem;
-  padding: 0.4rem 0; border-bottom: 1px solid var(--divider); font-size: 0.85rem; flex-wrap: wrap;
+  padding: var(--space-2) 0; border-bottom: 1px solid var(--divider); font-size: var(--text-sm); flex-wrap: wrap;
 }
-.review-reviewer { color: var(--text-body); font-size: 0.8rem; }
+.review-reviewer { color: var(--text-body); font-size: var(--text-sm); }
 .review-comment { color: var(--text-body); flex: 1; }
-.review-time { color: var(--text-muted); font-size: 0.75rem; margin-left: auto; }
+.review-time { color: var(--text-muted); font-size: var(--text-xs); margin-left: auto; }
 .review-actions { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
 .review-help { margin: var(--space-3) 0 0; font-size: var(--text-sm); }
 /* The result of an action run in place (SI-87), at the top of its card. */
@@ -33,15 +33,15 @@ export const CHANGE_PAGE_CSS = `/* Diff file header (diff view) */
 /* The other actions while one runs (DESIGN.md › States: disabled is 50%). */
 [data-inline-action] .btn[aria-disabled="true"]:not(:has(.spinner-small)) { opacity: 0.5; }
 .comment-item { padding: 0.6rem 0; border-bottom: 1px solid var(--divider); }
-.comment-meta { display: flex; gap: 0.5rem; align-items: baseline; font-size: 0.8rem; color: var(--text-muted); }
+.comment-meta { display: flex; gap: var(--space-2); align-items: baseline; font-size: var(--text-sm); color: var(--text-muted); }
 .comment-body {
   white-space: pre-wrap; word-break: break-word; font-family: inherit;
-  margin: 0.35rem 0 0; color: #ddd; font-size: 0.9rem;
+  margin: var(--space-1) 0 0; color: var(--text-body); font-size: var(--text-base);
 }
 .comment-form { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.75rem; max-width: 560px; }
 .comment-form textarea {
-  background: var(--bg-card); border: 1px solid var(--border-strong); color: #eee;
-  padding: 0.5rem; border-radius: 4px; font-family: inherit;
+  background: var(--bg-card); border: 1px solid var(--border-strong); color: var(--text-primary);
+  padding: var(--space-2); border-radius: var(--radius-sm); font-family: inherit;
 }
 .comment-form button { align-self: flex-start; }
 /* A visible label over a single field (DESIGN.md › Form controls). */
@@ -58,17 +58,17 @@ export const CHANGE_PAGE_CSS = `/* Diff file header (diff view) */
 
 /* Line comment threads (beneath the diff) */
 .line-threads { display: flex; flex-direction: column; gap: 1rem; }
-.line-thread { border: 1px solid #222; border-radius: 6px; padding: 0.6rem 0.75rem; }
-.line-thread-resolved { opacity: 0.7; border-color: #1c2e1c; }
+.line-thread { border: 1px solid var(--divider); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); }
+.line-thread-resolved { opacity: 0.7; border-color: var(--success-surface); }
 .line-thread-header {
   display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap;
-  font-size: 0.85rem; padding-bottom: 0.25rem; border-bottom: 1px solid #1c1c1c;
+  font-size: var(--text-sm); padding-bottom: var(--space-1); border-bottom: 1px solid var(--border);
 }
-.line-thread-anchor { color: #7cb7ff; text-decoration: none; }
+.line-thread-anchor { color: var(--accent-text); text-decoration: none; }
 .line-thread-anchor:hover { text-decoration: underline; }
-.line-thread-side { color: #888; font-size: 0.75rem; }
+.line-thread-side { color: var(--text-muted); font-size: var(--text-xs); }
 .line-thread-replies {
-  list-style: none; margin: 0; padding-left: 1.5rem; border-left: 2px solid #222;
+  list-style: none; margin: 0; padding-left: var(--space-6); border-left: 2px solid var(--divider);
 }
 .line-thread-actions { display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; }
 
