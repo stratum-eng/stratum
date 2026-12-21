@@ -5,4 +5,4 @@ export const TERMS_MARKDOWN =
   "---\ntitle: Terms of Service\nlast_updated: 2026-12-16\n---\n\nThe Terms of Service are not published yet.\n\nThis page is a placeholder. The final text replaces this file, and the page\nstays hidden until `LEGAL_PAGES_ENABLED` is set.\n";
 
 export const PRIVACY_MARKDOWN =
-  "---\ntitle: Privacy Policy\nlast_updated: 2026-12-16\n---\n\nThe Privacy Policy is not published yet.\n\nThis page is a placeholder. The final text replaces this file, and the page\nstays hidden until `LEGAL_PAGES_ENABLED` is set.\n";
+  "---\ntitle: Privacy Policy\nlast_updated: 2026-12-16\n---\n\nThe Privacy Policy is not published yet.\n\nThis page is a placeholder. The final text replaces this file, and the page\nstays hidden until `LEGAL_PAGES_ENABLED` is set.\n\nUntil it is published: you can download a copy of the data Stratum holds about\nyour account at any time, from **Settings → Privacy → Download your data**, and\ndelete your account from **Settings → Danger zone**.\n";
