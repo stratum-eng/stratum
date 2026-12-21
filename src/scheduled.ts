@@ -16,6 +16,7 @@ import { noteDeployedChanges } from "./services/deployed-notes";
 import { runEvaluationHealthCheck } from "./services/evaluation-health";
 import { runQueueWaitCheck } from "./services/evaluation-queue-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
+import { sweepMirrorAlerts } from "./services/mirror-alert-sweep";
 import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { sweepOverdueReviewerJobs } from "./services/review-job";
 import { dispatchWorkshop } from "./services/workshop-dispatch";
@@ -50,6 +51,7 @@ export type ScheduledJob =
   | "evaluation-sweep"
   | "check-deadline-sweep"
   | "mirror-sweep"
+  | "mirror-alert-sweep"
   | "deploy-report-sweep"
   | "evaluation-health"
   | "evaluation-queue-wait"
@@ -107,6 +109,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * `mirror-sweep` (#417) re-sends push-mirror nudges the queue lost: one indexed
  * query and a bounded batch of queue sends. With no mirror queue bound it
  * pushes a few mirrors inline instead, which is the only way they move then.
+ *
+ * `mirror-alert-sweep` (SI-339) closes push-mirror and mirror-lag alerts whose
+ * mirror is gone, disabled, or healthy with GitHub on Stratum's head: one list
+ * of open alerts in `OPS_ALERT_PROJECT`, and a mirror read only for each mirror
+ * alert that is open.
  *
  * `promotion-reminder-sweep` (SI-54) is one indexed query and a bounded batch
  * of mails: a change still waiting on a person to promote it a day after they
@@ -172,6 +179,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "evaluation-sweep",
         "check-deadline-sweep",
         "mirror-sweep",
+        "mirror-alert-sweep",
         "deploy-report-sweep",
         "promotion-reminder-sweep",
         "deploy-lag-check",
@@ -252,6 +260,9 @@ const JOB_RUNNERS: JobRunners = {
     return { github, ...expired };
   },
   "mirror-sweep": (env, logger) => sweepPushMirrors(env, logger),
+  // Mirror alerts that a failed close, a racing disable or a missing marker
+  // left open (SI-339): one list read when none is open.
+  "mirror-alert-sweep": (env, logger) => sweepMirrorAlerts(env, logger),
   "deploy-report-sweep": (env, logger) => sweepOverdueDeployments(env, logger),
   "evaluation-health": (env, logger) => runEvaluationHealthCheck(env, logger),
   "evaluation-queue-wait": (env, logger) => runQueueWaitCheck(env, logger),

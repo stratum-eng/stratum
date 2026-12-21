@@ -270,19 +270,65 @@ export async function resolveOpsAlert(
   const existing = await findOpenAlert(env, logger, project, title);
   if (existing && "why" in existing) return { status: "failed", why: existing.why };
   if (!existing) return { status: "nothing-open" };
+  return closeOpsAlert(env, logger, project, existing);
+}
 
-  const closed = await updateIssue(env.DB, logger, project.name, existing.number, {
+/** Pages {@link listOpenOpsAlerts} reads at most: 1,000 open issues. */
+const OPEN_ALERT_MAX_PAGES = 5;
+
+/**
+ * Every open alert this module filed in `OPS_ALERT_PROJECT`, for a sweep that
+ * decides for itself which ones to close (SI-339). A person's issue is never
+ * listed, even one that shares an alert's title. One read while the project has
+ * fewer than {@link OPEN_ISSUE_SCAN_LIMIT} open issues; past that it pages, so
+ * an alert behind a backlog of other issues is still found.
+ */
+export async function listOpenOpsAlerts(
+  env: OpsAlertEnv,
+  logger: Logger,
+): Promise<
+  | { status: "listed"; project: ProjectEntry; alerts: Issue[] }
+  | { status: "logged-only" | "failed"; why: string }
+> {
+  const resolved = await resolveAlertProject(env, logger);
+  if ("why" in resolved) return { status: "logged-only", why: resolved.why };
+  const { project } = resolved;
+  const alerts: Issue[] = [];
+  for (let page = 0; page < OPEN_ALERT_MAX_PAGES; page++) {
+    const open = await listIssues(env.DB, logger, project.name, "open", {
+      ...(project.id ? { projectId: project.id } : {}),
+      limit: OPEN_ISSUE_SCAN_LIMIT,
+      offset: page * OPEN_ISSUE_SCAN_LIMIT,
+    });
+    if (!open.success) return { status: "failed", why: open.error.message };
+    alerts.push(...open.data.filter((issue) => issue.authorId === SYSTEM_AUTHOR_ID));
+    if (open.data.length < OPEN_ISSUE_SCAN_LIMIT) break;
+  }
+  return { status: "listed", project, alerts };
+}
+
+/**
+ * Close one alert issue that {@link listOpenOpsAlerts} returned, and mail that
+ * it cleared, as {@link resolveOpsAlert} does once it has found the issue.
+ */
+export async function closeOpsAlert(
+  env: OpsAlertEnv,
+  logger: Logger,
+  project: ProjectEntry,
+  issue: Pick<Issue, "number" | "title">,
+): Promise<OpsAlertOutcome> {
+  const closed = await updateIssue(env.DB, logger, project.name, issue.number, {
     status: "closed",
     actorId: SYSTEM_AUTHOR_ID,
     ...(project.id ? { projectId: project.id } : {}),
   });
   if (!closed.success) return { status: "failed", why: closed.error.message };
-  logger.info("Operational alert resolved", { title, number: existing.number });
+  logger.info("Operational alert resolved", { title: issue.title, number: issue.number });
   await sendAlertEmail(env, logger, {
-    subject: `[Stratum] Resolved: ${title}`,
-    text: `The check passed again. Issue #${existing.number} in ${env.OPS_ALERT_PROJECT} was closed.`,
+    subject: `[Stratum] Resolved: ${issue.title}`,
+    text: `The check passed again. Issue #${issue.number} in ${env.OPS_ALERT_PROJECT} was closed.`,
   });
-  return { status: "closed", number: existing.number };
+  return { status: "closed", number: issue.number };
 }
 
 export type OpsReportOutcome =

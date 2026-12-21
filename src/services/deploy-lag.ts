@@ -336,7 +336,8 @@ export type MirrorLagOutcome =
       lagMinutes: number;
     };
 
-async function readStratumHead(
+/** The project's default-branch head in Stratum, or null when it could not be read. */
+export async function readStratumHead(
   env: Pick<Env, "ARTIFACTS">,
   logger: Logger,
   project: ProjectEntry,
