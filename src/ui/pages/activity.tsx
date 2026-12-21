@@ -20,6 +20,8 @@ interface ActivityProps {
   actors?: ActorNames;
   /** Titles of the changes the events name, by change id. */
   changeTitles?: Record<string, string>;
+  /** The org that owns the project, for a viewer who is in it: links its feed (SI-334). */
+  org?: { slug: string; name: string };
 }
 
 function asString(value: unknown): string | undefined {
@@ -40,6 +42,31 @@ export interface ActivityContext {
   /** Change titles by id; a change without one is shown by its id. */
   changeTitles?: Record<string, string>;
 }
+
+/**
+ * The event types the feed puts in words, with what a filter for each is
+ * called (SI-334). Anything else still renders, from its type, but can't be
+ * filtered on.
+ */
+export const ACTIVITY_EVENT_TYPES: ReadonlyArray<{ type: string; label: string }> = [
+  { type: "change.created", label: "Changes opened" },
+  { type: "change.evaluated", label: "Gate results" },
+  { type: "change.reviewed", label: "Reviews" },
+  { type: "change.commented", label: "Comments on changes" },
+  { type: "change.merged", label: "Merges" },
+  { type: "change.rejected", label: "Rejections" },
+  { type: "change.reverted", label: "Reverts" },
+  { type: "issue.opened", label: "Issues opened" },
+  { type: "issue.commented", label: "Comments on issues" },
+  { type: "issue.closed", label: "Issues closed" },
+  { type: "workspace.created", label: "Workspaces created" },
+  { type: "project.created", label: "Projects created" },
+  { type: "project.imported", label: "Projects imported" },
+  { type: "sync.completed", label: "Syncs from upstream" },
+  { type: "branch.resynced", label: "Break-glass resyncs" },
+  { type: "mirror.diverged", label: "Push mirror diverged" },
+  { type: "mirror.failed", label: "Push mirror failures" },
+];
 
 function shortSha(sha: string | undefined): string | undefined {
   return sha ? sha.slice(0, 7) : undefined;
@@ -180,6 +207,8 @@ interface ActivityRow {
  */
 function sameSystemEvent(a: EventRecord, b: EventRecord): boolean {
   if (a.actorType !== "system" || b.actorType !== "system" || a.type !== b.type) return false;
+  // A merged feed (the org's, SI-334) never folds two projects' events together.
+  if (a.projectId !== b.projectId) return false;
   if (a.type === "sync.completed") return true;
   return JSON.stringify(a.payload) === JSON.stringify(b.payload);
 }
@@ -236,6 +265,66 @@ const Actor: FC<{ event: EventRecord; names: ActorNames }> = ({ event, names }) 
   );
 };
 
+/** Where a feed row's project is, for a feed of several projects (SI-334). */
+export interface ActivityProjectLink {
+  name: string;
+  href: string;
+}
+
+/**
+ * The feed itself: one row per event or folded run, actor first. A page with
+ * one project passes one context; a feed of several passes each event's own,
+ * so its change and issue links point at its own project, and names the
+ * project on each row.
+ */
+export const ActivityList: FC<{
+  events: EventRecord[];
+  actors: ActorNames;
+  contextFor: (event: EventRecord) => ActivityContext;
+  projectFor?: (event: EventRecord) => ActivityProjectLink | undefined;
+}> = ({ events, actors, contextFor, projectFor }) => (
+  <ul class="activity-list">
+    {foldActivity(events).map(({ event, count, folded }) => {
+      const line = describeActivity(event, contextFor(event));
+      const project = projectFor?.(event);
+      return (
+        <li key={event.id} class="activity-item">
+          <span class="activity-who">
+            <Actor event={event} names={actors} />
+          </span>
+          <span class="activity-description">
+            {project && (
+              <>
+                <a class="activity-project" href={project.href}>
+                  {project.name}
+                </a>
+                <span class="activity-sep"> · </span>
+              </>
+            )}
+            {line.lead}
+            {line.link && (
+              <>
+                {" "}
+                <a href={line.link.href}>{line.link.label}</a>
+              </>
+            )}
+            {line.tail && ` ${line.tail}`}
+            {count > 1 && (
+              <span class="activity-count" title={foldTitle(folded)}>
+                {" "}
+                ×{count}
+              </span>
+            )}
+          </span>
+          <span class="activity-time">
+            <Timestamp iso={event.createdAt} />
+          </span>
+        </li>
+      );
+    })}
+  </ul>
+);
+
 export const ActivityPage: FC<ActivityProps> = ({
   project,
   events,
@@ -243,48 +332,25 @@ export const ActivityPage: FC<ActivityProps> = ({
   user,
   actors = NO_ACTOR_NAMES,
   changeTitles = {},
+  org,
 }) => {
   const ctx: ActivityContext = { base: `/${project.namespace}/${project.slug}`, changeTitles };
   return (
     <Layout title={`Activity · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="activity" canWrite={canWrite ?? false} />
 
+      {org && (
+        <p class="activity-scope">
+          <a href={`/orgs/${org.slug}/activity`}>Activity across {org.name}'s projects</a>
+        </p>
+      )}
+
       {events.length === 0 ? (
         <div class="empty-state">
           <p>No activity yet. Create a workspace or open a change to get started.</p>
         </div>
       ) : (
-        <ul class="activity-list">
-          {foldActivity(events).map(({ event, count, folded }) => {
-            const line = describeActivity(event, ctx);
-            return (
-              <li key={event.id} class="activity-item">
-                <span class="activity-who">
-                  <Actor event={event} names={actors} />
-                </span>
-                <span class="activity-description">
-                  {line.lead}
-                  {line.link && (
-                    <>
-                      {" "}
-                      <a href={line.link.href}>{line.link.label}</a>
-                    </>
-                  )}
-                  {line.tail && ` ${line.tail}`}
-                  {count > 1 && (
-                    <span class="activity-count" title={foldTitle(folded)}>
-                      {" "}
-                      ×{count}
-                    </span>
-                  )}
-                </span>
-                <span class="activity-time">
-                  <Timestamp iso={event.createdAt} />
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+        <ActivityList events={events} actors={actors} contextFor={() => ctx} />
       )}
     </Layout>
   );

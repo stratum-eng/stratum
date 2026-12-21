@@ -1,0 +1,197 @@
+import type { FC } from "hono/jsx";
+import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
+import type { EventRecord } from "../../storage/events";
+import { Layout } from "../layout";
+import { ACTIVITY_EVENT_TYPES, type ActivityContext, ActivityList } from "./activity";
+
+/** One of the org's projects the viewer can read, as the page names and links it. */
+export interface OrgActivityProject {
+  id: string;
+  name: string;
+  slug: string;
+  /** The project's path, "/@acme/api". */
+  path: string;
+}
+
+/** The feed's filters, already checked against the org's projects and the known types. */
+export interface OrgActivityFilters {
+  project?: string;
+  type?: string;
+}
+
+interface OrgActivityPageProps {
+  user: { id: string; email: string; username: string; displayName?: string | undefined };
+  org: { slug: string; name: string };
+  /** The viewer is an admin of the org: the Members page is theirs to open. */
+  isAdmin: boolean;
+  /** The org's projects the viewer can read, by name. */
+  projects: OrgActivityProject[];
+  /** Event types offered as a filter: the push-mirror ones only to a writer of some project. */
+  types: ReadonlyArray<{ type: string; label: string }>;
+  filters: OrgActivityFilters;
+  /** The page's events, newest first, each already as its project's viewer may see it. */
+  events: EventRecord[];
+  actors?: ActorNames;
+  /** Change titles per project id, by change id. */
+  changeTitles?: Record<string, Record<string, string>>;
+  /** The `before` cursor of the next older page, when there is one. */
+  older?: string;
+  /** This page is not the newest. */
+  paged: boolean;
+}
+
+/** The page's address with these filters and cursor, leaving out what is unset. */
+export function orgActivityHref(
+  orgSlug: string,
+  filters: OrgActivityFilters,
+  before?: string,
+): string {
+  const params = new URLSearchParams();
+  if (filters.project !== undefined) params.set("project", filters.project);
+  if (filters.type !== undefined) params.set("type", filters.type);
+  if (before !== undefined) params.set("before", before);
+  const query = params.toString();
+  return `/orgs/${orgSlug}/activity${query ? `?${query}` : ""}`;
+}
+
+/**
+ * `GET /orgs/:slug/activity` — one feed of what happened across an org's
+ * projects (SI-334): changes, reviews, merges, issues and syncs, newest first,
+ * each row naming its project. Only projects the viewer can read contribute,
+ * each as the project's own Activity page would show it to them.
+ * Server-rendered with no script: the filters are a plain GET form.
+ */
+export const OrgActivityPage: FC<OrgActivityPageProps> = ({
+  user,
+  org,
+  isAdmin,
+  projects,
+  types,
+  filters,
+  events,
+  actors = NO_ACTOR_NAMES,
+  changeTitles = {},
+  older,
+  paged,
+}) => {
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  const contextFor = (event: EventRecord): ActivityContext => {
+    const project = event.projectId !== undefined ? byId.get(event.projectId) : undefined;
+    return project
+      ? { base: project.path, changeTitles: changeTitles[project.id] ?? {} }
+      : { changeTitles: {} };
+  };
+  const projectFor = (event: EventRecord) => {
+    const project = event.projectId !== undefined ? byId.get(event.projectId) : undefined;
+    return project ? { name: project.name, href: `${project.path}/activity` } : undefined;
+  };
+  const filtered = filters.project !== undefined || filters.type !== undefined;
+  const projectName = projects.find((project) => project.slug === filters.project)?.name;
+  const typeLabel = ACTIVITY_EVENT_TYPES.find((entry) => entry.type === filters.type)?.label;
+
+  return (
+    <Layout title={`Activity · ${org.name}`} user={user}>
+      <div class="page-header">
+        <h1>Activity in {org.name}</h1>
+        {isAdmin && (
+          <a class="btn" href={`/orgs/${org.slug}/members`}>
+            Members
+          </a>
+        )}
+      </div>
+
+      {projects.length === 0 ? (
+        <div class="empty-state">
+          <p>No activity yet. {org.name} has no projects you can read.</p>
+          <p class="empty-state-hint">
+            <a href="/new">Import a repository</a>
+          </p>
+        </div>
+      ) : (
+        <>
+          <form class="activity-filters" method="get" action={`/orgs/${org.slug}/activity`}>
+            <label>
+              Project
+              <select name="project">
+                <option value="" selected={filters.project === undefined}>
+                  All projects
+                </option>
+                {projects.map((project) => (
+                  <option
+                    key={project.id}
+                    value={project.slug}
+                    selected={project.slug === filters.project}
+                  >
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Event
+              <select name="type">
+                <option value="" selected={filters.type === undefined}>
+                  All events
+                </option>
+                {types.map((entry) => (
+                  <option
+                    key={entry.type}
+                    value={entry.type}
+                    selected={entry.type === filters.type}
+                  >
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" class="btn btn-secondary">
+              Apply
+            </button>
+          </form>
+
+          {filtered && (
+            <p class="activity-filtered">
+              Showing {typeLabel !== undefined ? typeLabel.toLowerCase() : "all events"}
+              {projectName !== undefined ? ` in ${projectName}` : ""}.{" "}
+              <a href={orgActivityHref(org.slug, {})}>Clear filters</a>
+            </p>
+          )}
+
+          {events.length === 0 ? (
+            <div class="empty-state">
+              <p>
+                {filtered
+                  ? "No activity matches these filters."
+                  : paged
+                    ? "No older activity."
+                    : "No activity yet. Open a change or an issue in one of the projects to see it here."}
+              </p>
+            </div>
+          ) : (
+            <ActivityList
+              events={events}
+              actors={actors}
+              contextFor={contextFor}
+              projectFor={projectFor}
+            />
+          )}
+
+          {(paged || older !== undefined) && (
+            <nav class="activity-pages" aria-label="Pages">
+              {paged && (
+                <a class="btn btn-secondary" href={orgActivityHref(org.slug, filters)}>
+                  Newest
+                </a>
+              )}
+              {older !== undefined && (
+                <a class="btn btn-secondary" href={orgActivityHref(org.slug, filters, older)}>
+                  Older
+                </a>
+              )}
+            </nav>
+          )}
+        </>
+      )}
+    </Layout>
+  );
+};

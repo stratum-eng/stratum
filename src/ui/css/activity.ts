@@ -25,6 +25,16 @@ export const ACTIVITY_CSS = `/* Activity Feed: who, what, when. The actor column
 .activity-description a { color: var(--accent-text); text-decoration: none; }
 .activity-description a:hover { text-decoration: underline; }
 .activity-count { color: var(--text-muted); }
+/* A feed of several projects (the org's, SI-334) names each row's project first. */
+.activity-description a.activity-project { color: var(--text-primary); font-weight: var(--weight-medium); }
+.activity-sep { color: var(--text-faint); }
+/* The line above a project's feed that leads to its org's feed. */
+.activity-scope { margin-bottom: var(--space-4); font-size: var(--text-sm); color: var(--text-muted); }
+/* The org feed's filters: project and event type, applied together. */
+.activity-filters { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-6); }
+.activity-filters label { display: flex; flex-direction: column; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
+.activity-filtered { color: var(--text-muted); font-size: var(--text-sm); margin-bottom: var(--space-4); }
+.activity-pages { display: flex; justify-content: center; gap: var(--space-2); margin-top: var(--space-6); }
 .activity-time { color: var(--text-muted); font-size: var(--text-xs); white-space: nowrap; }
 @media (max-width: 640px) {
   .activity-item {
@@ -35,6 +45,7 @@ export const ACTIVITY_CSS = `/* Activity Feed: who, what, when. The actor column
   .activity-who { grid-area: actor; }
   .activity-time { grid-area: time; }
   .activity-description { grid-area: description; }
+  .activity-filters { flex-direction: column; align-items: stretch; }
 }
 /* The agent tag beside an agent's name (ActorName). */
 .activity-actor-agent {
