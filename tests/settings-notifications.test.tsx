@@ -1,0 +1,142 @@
+/**
+ * SI-344: the two opt-in change emails on the Settings page. The checkboxes
+ * save to KV, one key per person, and load back into the page.
+ */
+import { Hono } from "hono";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/types";
+import { makeFakeKV } from "./helpers/fake-kv";
+
+vi.mock("../src/storage/users", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/storage/users")>()),
+  getUser: vi.fn(),
+}));
+vi.mock("../src/storage/api-tokens", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/storage/api-tokens")>()),
+  listApiTokens: vi.fn(async () => ({ success: true, data: [] })),
+}));
+vi.mock("../src/storage/audit", () => ({ recordAudit: vi.fn(async () => ({ success: true })) }));
+vi.mock("../src/storage/agents", () => ({
+  listAgents: vi.fn(async () => ({ success: true, data: [] })),
+  createAgent: vi.fn(),
+  deleteAgent: vi.fn(),
+  getAgent: vi.fn(),
+}));
+
+import { uiRouter } from "../src/routes/ui";
+import { changeNotificationPrefsKey } from "../src/services/change-notifications";
+import { recordAudit } from "../src/storage/audit";
+import { getUser } from "../src/storage/users";
+
+const liveUser = {
+  id: "usr_1",
+  email: "a@b.com",
+  username: "alice",
+  tokenHash: "h",
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+let kv: ReturnType<typeof makeFakeKV>;
+let env: Env;
+
+function makeApp(userId: string | null = "usr_1", via: "session" | "token" = "session") {
+  const app = new Hono<{ Bindings: Env }>();
+  app.use("*", async (c, next) => {
+    if (userId) {
+      c.set("userId", userId);
+      c.set("authVia", via);
+    }
+    await next();
+  });
+  app.route("/", uiRouter);
+  return app;
+}
+
+function save(body: Record<string, string>): Request {
+  return new Request("http://localhost/settings/notifications", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(body).toString(),
+  });
+}
+
+async function settingsHtml(): Promise<string> {
+  const res = await makeApp().fetch(new Request("http://localhost/settings"), env);
+  expect(res.status).toBe(200);
+  return res.text();
+}
+
+function checkbox(html: string, name: string): string {
+  return new RegExp(`<input[^>]*name="${name}"[^>]*>`).exec(html)?.[0] ?? "";
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getUser).mockResolvedValue({ success: true, data: liveUser });
+  kv = makeFakeKV();
+  env = { ARTIFACTS: {} as Env["ARTIFACTS"], STATE: kv, DB: {} as D1Database } as Env;
+});
+
+describe("Settings › Notifications", () => {
+  it("shows both boxes, unchecked, for someone who never saved", async () => {
+    const html = await settingsHtml();
+    expect(html).toContain('id="notifications"');
+    expect(html).toContain('action="/settings/notifications"');
+    expect(checkbox(html, "review_blocking")).not.toContain("checked");
+    expect(checkbox(html, "merged")).not.toContain("checked");
+    // Valueless, so a checked box submits "on".
+    expect(checkbox(html, "review_blocking")).not.toContain("value=");
+  });
+
+  it("saves the two boxes and loads them back", async () => {
+    const res = await makeApp().fetch(save({ review_blocking: "on" }), env);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/settings?notice=notifications-saved#notifications");
+    expect(JSON.parse(kv.store.get(changeNotificationPrefsKey("usr_1")) ?? "{}")).toEqual({
+      reviewBlocking: true,
+      merged: false,
+    });
+    let html = await settingsHtml();
+    expect(checkbox(html, "review_blocking")).toContain("checked");
+    expect(checkbox(html, "merged")).not.toContain("checked");
+
+    await makeApp().fetch(save({ merged: "on" }), env);
+    html = await settingsHtml();
+    expect(checkbox(html, "review_blocking")).not.toContain("checked");
+    expect(checkbox(html, "merged")).toContain("checked");
+
+    await makeApp().fetch(save({ review_blocking: "on", merged: "on" }), env);
+    html = await settingsHtml();
+    expect(checkbox(html, "review_blocking")).toContain("checked");
+    expect(checkbox(html, "merged")).toContain("checked");
+    expect(recordAudit).toHaveBeenCalledWith(
+      env.DB,
+      expect.anything(),
+      expect.objectContaining({
+        action: "notifications.preference_changed",
+        actorId: "usr_1",
+        detail: { reviewBlocking: true, merged: true },
+      }),
+    );
+  });
+
+  it("reads anything but 'on' as off", async () => {
+    await makeApp().fetch(save({ review_blocking: "1", merged: "true" }), env);
+    expect(JSON.parse(kv.store.get(changeNotificationPrefsKey("usr_1")) ?? "{}")).toEqual({
+      reviewBlocking: false,
+      merged: false,
+    });
+  });
+
+  it("refuses an API token, so an agent can't change its owner's email", async () => {
+    const res = await makeApp("usr_1", "token").fetch(save({ merged: "on" }), env);
+    expect(res.status).toBe(403);
+    expect(kv.store.has(changeNotificationPrefsKey("usr_1"))).toBe(false);
+  });
+
+  it("says so when the settings could not be read, rather than showing them off", async () => {
+    env = { ...env, STATE: {} as KVNamespace };
+    const html = await settingsHtml();
+    expect(html).toContain("Your notification settings could not be loaded.");
+  });
+});

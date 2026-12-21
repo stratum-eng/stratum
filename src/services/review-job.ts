@@ -68,6 +68,7 @@ import {
   runEvaluators,
   workspaceDiff,
 } from "./change-flow";
+import { recordReviewFinished } from "./change-notifications";
 import { finishBlockingReview } from "./evaluation-run";
 import {
   type PlannedReview,
@@ -557,7 +558,13 @@ export async function completeReviewerJob(
     score: evalResult.score,
     scope: reviewScope(stamped.runs[0]?.result),
   });
-  if (!applied || project === undefined) return ok({ applied });
+  if (!applied) return ok({ applied });
+  // An advisory review lands after its run's `change.evaluated`, so the opt-in
+  // email about blocking findings (SI-344) needs a nudge of its own, and only
+  // when there is something to tell. Never throws, and sends nothing to anyone
+  // who has not turned it on.
+  if ((filled.review?.blocking?.length ?? 0) > 0) await recordReviewFinished(env, log, change);
+  if (project === undefined) return ok({ applied });
 
   // Best-effort, as every report is. Again for the same run: the comment,
   // the status description and the inline findings held back while the

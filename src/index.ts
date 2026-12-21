@@ -62,6 +62,7 @@ import { meOrgInvitesRouter } from "./routes/me-org-invites";
 import { mergeFreezeRouter } from "./routes/merge-freeze";
 import { metricsRouter } from "./routes/metrics";
 import { mirrorRouter } from "./routes/mirror";
+import { notificationUnsubscribeRouter } from "./routes/notification-unsubscribe";
 import { oauthSignupRouter } from "./routes/oauth-signup";
 import { orgInvitesRouter } from "./routes/org-invites";
 import { orgInvitesPageRouter } from "./routes/org-invites-page";
@@ -416,6 +417,10 @@ app.route("/settings/security", securitySettingsRouter);
 
 // Terms and Privacy (SI-261): 404 until LEGAL_PAGES_ENABLED is "true".
 app.route("/", legalRouter);
+
+// The signed link in an opt-in change email (SI-344), ahead of uiRouter's
+// /:namespace/:slug catch-all.
+app.route("/", notificationUnsubscribeRouter);
 
 // Mount the UI router last: its /:namespace/:slug catch-all would otherwise
 // shadow two-segment API paths like GET /api/projects.

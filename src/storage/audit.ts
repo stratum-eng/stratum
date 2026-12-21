@@ -90,6 +90,10 @@ export type AuditAction =
   | "branch.created"
   | "branch.deleted"
   | "telemetry.preference_changed"
+  // The opt-in change emails (SI-344): saved in Settings, or one kind turned
+  // off from an email's link. Records which kinds, never the address.
+  | "notifications.preference_changed"
+  | "notifications.unsubscribed"
   | "user.display_name_changed"
   | "user.terms_accepted"
   | "user.renamed"

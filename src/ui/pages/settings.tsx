@@ -1,6 +1,7 @@
 import type { FC } from "hono/jsx";
 import type { InviteCodesResult } from "../../beta/gate";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
+import type { ChangeNotificationPrefs } from "../../services/change-notifications";
 import { UNRESOLVED_BINDING_LABEL } from "../../services/token-binding";
 import {
   type ApiTokenSummary,
@@ -158,6 +159,11 @@ interface SettingsPageProps {
   githubConnection?: GitHubConnectionView;
   /** The orgs this account administers (SI-244), each with a link to its invites. */
   adminOrgs?: { slug: string; name: string }[];
+  /**
+   * The opt-in change emails (SI-344). Null when they could not be read: the
+   * card then says so rather than showing both off as though that were saved.
+   */
+  changeNotifications?: ChangeNotificationPrefs | null;
 }
 
 /**
@@ -247,6 +253,7 @@ const SECTIONS: ReadonlyArray<readonly [id: string, label: string]> = [
   ["account", "Account"],
   ["organizations", "Organizations"],
   ["privacy", "Privacy"],
+  ["notifications", "Notifications"],
   ["tokens", "API tokens"],
   ["connections", "Connected apps"],
   ["github", "GitHub"],
@@ -701,6 +708,42 @@ const GitHubConnectionCard: FC<{ connection: GitHubConnectionView }> = ({ connec
   </div>
 );
 
+/**
+ * Two opt-in emails about changes you own (SI-344). Valueless checkboxes, as on
+ * the Privacy card: a checked box submits "on", and POST /settings/notifications
+ * reads anything else, or its absence, as off.
+ */
+const NotificationsCard: FC<{ prefs: ChangeNotificationPrefs | null }> = ({ prefs }) => (
+  <div class="card" id="notifications">
+    <h2>Notifications</h2>
+    <p class="settings-help">
+      Email about changes you opened, or your agents opened. Both are off unless you turn them on.
+      Each email has a link that turns its kind off without signing in.
+    </p>
+    {prefs === null && (
+      <p class="settings-help settings-notice" role="alert">
+        Your notification settings could not be loaded. Saving sets them to what the boxes show.
+      </p>
+    )}
+    <form method="post" action="/settings/notifications" class="settings-form">
+      <label class="checkbox-label">
+        <input type="checkbox" name="review_blocking" checked={prefs?.reviewBlocking === true} />
+        When the AI review finds a blocking problem
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" name="merged" checked={prefs?.merged === true} />
+        When a change&rsquo;s pull request merges on GitHub
+      </label>
+      <p class="settings-help">
+        At most one email of each kind per change an hour, and one per revision for a review.
+      </p>
+      <button type="submit" class="btn btn-primary">
+        Save notifications
+      </button>
+    </form>
+  </div>
+);
+
 /** The whole settings page: jump links, then one card per section in `SECTIONS` order. */
 export const SettingsPage: FC<SettingsPageProps> = ({
   user,
@@ -722,6 +765,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
   usageNotice,
   githubConnection,
   adminOrgs,
+  changeNotifications,
 }) => {
   const now = Date.now();
   // Mirrors the server-side cap in `createApiToken`: an expired row occupies no
@@ -848,6 +892,14 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           </button>
         </form>
       </div>
+
+      <NotificationsCard
+        prefs={
+          changeNotifications === undefined
+            ? { reviewBlocking: false, merged: false }
+            : changeNotifications
+        }
+      />
 
       <div class="card" id="tokens">
         <h2>API tokens</h2>
