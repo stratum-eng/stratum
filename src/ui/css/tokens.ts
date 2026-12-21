@@ -70,6 +70,13 @@ export const TOKENS_CSS = `
   --diff-add-bg: rgba(74, 222, 128, 0.12); --diff-add-text: #b9f0cd;
   --diff-del-bg: rgba(248, 113, 113, 0.12); --diff-del-text: #f5c2c2;
   --diff-gutter-text: #8a8f98;
+  /* Syntax highlighting in the diff: code colours, with no status meaning.
+     Each is at least 5.9:1 on bg-panel, on diff-add-bg and diff-del-bg over it,
+     and on the accent-surface of a targeted line. */
+  --syntax-keyword: #f97583;  /* 7.3:1 panel, 6.0:1 added, 6.3:1 removed */
+  --syntax-number: #f8c555;   /* 12.1:1 panel, 9.9:1 added, 10.5:1 removed */
+  --syntax-string: #9ecbff;   /* 11.5:1 panel, 9.4:1 added, 10.0:1 removed */
+  --syntax-comment: #9aa4ad;  /* 7.7:1 panel, 6.3:1 added, 6.6:1 removed; italic */
 
   /* ---- Type ----
      Two families. Mono is the UI voice; prose is for long-form user content
