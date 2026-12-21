@@ -429,3 +429,11 @@ mirror last pushed. If GitHub has trailed for longer than `DEPLOY_LAG_MINUTES`
 for @acme/widgets, so nothing is deploying**, raised again at most once an hour
 while the lag lasts, and closed once GitHub is on the project's head. A `failed`
 or `diverged` mirror is left to the first alert.
+
+Disabling or removing the mirror closes both alerts. Every five minutes the
+instance also looks over the open mirror alerts and closes any whose mirror is
+gone, disabled, or healthy with GitHub on the project's head. That covers an
+alert whose close failed, one raised by a push that was already under way when
+the mirror was disabled, and one whose push could not record that it was open.
+An alert for a mirror that is still `failed`, `diverged`, retrying or behind
+stays open.
