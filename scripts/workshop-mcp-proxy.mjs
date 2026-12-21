@@ -506,7 +506,10 @@ export function skippedLine(number, facts) {
  * first time the issue is found taken, writes the scoreboard line; after that
  * it stays taken without asking again. The line is written once: not when the
  * scoreboard already has as many skipped lines for the issue as started lines
- * (at least one), by the same author.
+ * (at least one), by the same author. Two relays for the same issue at the
+ * same moment can both read before either writes and so both write; the cost
+ * is one start given back twice, one extra job that day at most. The foreman
+ * gives an issue to one job at a time, so this needs two jobs on one issue.
  */
 export function claimGate({ stratum, issue, scoreboard, log = () => {} }) {
   let taken = null;

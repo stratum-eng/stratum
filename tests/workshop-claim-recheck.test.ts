@@ -543,7 +543,7 @@ describe("the agent job checks the claim again (SI-338)", () => {
     }
   });
 
-  it("reads at most a few other issues, and past that counts their changes as outside", async () => {
+  it("past five other issues it reads none of them and counts their changes as outside", async () => {
     const claimed = ownerIssue(300, { body: contract("claimed 2026-12-21 by builder") });
     const others: Record<number, unknown> = {};
     const open = [];
