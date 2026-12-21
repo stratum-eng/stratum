@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-21
+
+### Fixed
+- **A pull request merged on GitHub is now recorded like a merge in Stratum.**
+  When a promoted change's pull request merges on GitHub, Stratum emits one
+  `change.merged` event with GitHub's merge commit (and `"via": "github"`), so
+  the project's activity shows the merge and issues linked to the change close,
+  as `docs/user-guide/issues.md` describes. A pull request closed without
+  merging emits one `change.rejected`. A replayed webhook, or a later check of
+  the pull request, emits nothing more.
+- **Reading a promoted change through the API now notices a merge on GitHub.**
+  `GET /api/changes/{id}` (and `stratum_get_change`) checks the pull request in
+  the background, at most once a minute per change, as the change page already
+  did. If GitHub's webhook was lost, an agent polling the change sees `merged`
+  on its next read instead of `promoted` until the project's next sync.
+- **The workshop no longer builds an issue someone took after its run was planned.** A new issue now waits an hour before the workshop's foreman contracts it or its plan starts it, so whoever filed it can take it first. And a workshop builder, designer or tester job checks again, through its Stratum relay, that nobody outside the workshop has the issue (the `builder-claimed` label, or an open Stratum change naming it or linked to it): once before the agent starts, and again before every change it creates or updates and before it opens its pull request. If the issue is taken, or the check can't be made, nothing is opened, the agent is told to stop, and the day's scoreboard gets one `workshop-skipped: SI-<n> (taken outside the workshop: ...)` line, which gives back that task's start so it doesn't use up the daily cap (SI-338).
+- **Push-mirror alerts no longer stay open after the mirror recovers or goes
+  away.** A five-minute sweep closes a push-mirror or mirror-lag alert in
+  `OPS_ALERT_PROJECT` once its mirror is removed, disabled, or healthy with
+  GitHub on Stratum's head. Before, an alert stayed open when its close failed
+  while the mirror was disabled, when a push already under way raised it after
+  the mirror was disabled, or when the push that raised it could not record
+  that it was open. Alerts for a mirror that is still failed, diverged,
+  retrying or behind stay open.
+
+### Added
+- **Ops alerts when a push mirror stops.** When a project's push mirror gives up
+  or finds that GitHub has commits the project does not, Stratum now raises an
+  operational alert (`OPS_ALERT_PROJECT`) with the repository, the reason and
+  what to do next, and closes it after the next successful push. In forge mode
+  every deploy starts from that push, so a stopped mirror is a stopped deploy.
+- **"GitHub is behind Stratum" alert.** With `DEPLOY_LAG_PROJECT` set and a push
+  mirror on that project, the five-minute deploy-lag check also compares
+  Stratum's default branch with the commit the mirror last pushed, and raises an
+  alert when GitHub has trailed for longer than `DEPLOY_LAG_MINUTES`.
+- **Org activity page.** `/orgs/<org>/activity` shows one feed of changes, reviews,
+  merges, issues and syncs across every project in an organization that you can
+  read, newest first, with each line naming its project. Filter by project or by
+  kind of event, and page back with **Older**. Any member of the organization can
+  open it; it is linked from the members page and from each org project's
+  Activity page.
+
+### Changed
+- **The change list and change page now use the design tokens for every color,
+  font size and corner radius.** Diff text, line numbers, comment threads and
+  review lists match the rest of the app. A few colors move slightly: the hunk
+  header and a linked diff line use the shared surface colors, and comment text
+  is a little dimmer.
+- **Every page's styles now use the design tokens for color, font size and
+  corner radius, and the site header no longer letter-spaces the Stratum name.**
+  Small type in labels, help text and meta settles on the two shared sizes, and
+  the brand is a little smaller. Error boxes on the import and sync pages take
+  the shared danger colors, so they read a little redder; the import progress
+  bar is a solid accent fill instead of a gradient; issue labels are neutral
+  grey rather than yellow, since they carry no status. A test now fails if any
+  stylesheet uses a raw color, font size or radius, or letter-spacing.
+- **Code highlighting in diffs has its own colours.** Keywords, numbers,
+  strings and comments now use dedicated `syntax-*` design tokens instead of
+  borrowing the danger, warning and accent colours, so a status colour change
+  no longer recolours code. The colours are the ones the diff used before the
+  design-token work (keyword `#f97583`, number `#f8c555`, string `#9ecbff`),
+  each at least 5.9:1 on the diff background, added and removed lines included.
+- **Tests run on Vitest 5** in the main project and the CI executor, with
+  `@vitest/coverage-v8` 5 alongside. The coverage floors and the changed-lines
+  check read the same coverage summary as before. The CLI and agent packages
+  stay on Vitest 4 for now, because Vitest 5 needs Node 22.12 and those
+  packages still support Node 20 and 18. The CI executor's `engines` floor is
+  now Node 22.12.0, the oldest Vitest 5 runs on.
+
 ## [0.11.0] - 2026-12-19
 
 ### Changed
@@ -2869,7 +2938,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/stratum-eng/stratum/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/stratum-eng/stratum/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/stratum-eng/stratum/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/stratum-eng/stratum/compare/v0.8.0...v0.9.0
