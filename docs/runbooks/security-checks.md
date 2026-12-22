@@ -142,6 +142,12 @@ filed issue spends tokens.
   `node --experimental-strip-types scripts/cve-scan.ts reduce --input osv.json`
   and pass its output as `CVE_SCAN_FINDINGS` to `scripts/cve-scan.ts file --dry-run`.
 - **Off switch.** Set the repository variable `CVE_SCAN` to `off`.
+- **Very long scans.** The scan job hands over at most 512 KB of findings. A
+  longer list keeps the most severe advisories and counts as cut short, so that
+  run closes nothing.
+- **The token.** `STRATUM_API_TOKEN` is only in the filing job, never where the
+  scanner runs, and goes only to an https host on `usestratum.dev`; any other
+  `STRATUM_URL` is refused, as are redirects.
 - **Advisory text is untrusted.** Issue bodies carry only a cleaned, shortened
-  summary and the osv.dev link built from the advisory id. A vulnerability in
+  summary with links removed, and the osv.dev link built from the advisory id. A vulnerability in
   our own code (not a dependency) is reported privately, never as a public issue.
