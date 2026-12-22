@@ -261,6 +261,22 @@ describe("Sync and import status on a public project", () => {
     const res = await get("/@alice/api/sync", cookies.outsider);
     expect(res.status).toBe(404);
   });
+
+  it("shows the owner past syncs with how each started, a missed push included (SI-380)", async () => {
+    await env.DB.prepare(
+      `INSERT INTO sync_history (namespace, slug, trigger, status, started_at, completed_at, reason)
+       VALUES ('@alice', 'api', 'auto', 'success', '2026-12-22T10:30:00.000Z',
+               '2026-12-22T10:30:09.000Z', 'missed webhook'),
+              ('@alice', 'api', 'webhook', 'success', '2026-12-21T09:00:00.000Z',
+               '2026-12-21T09:00:05.000Z', NULL)`,
+    ).run();
+
+    const res = await get("/@alice/api/sync", cookies.owner);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Auto (missed webhook)");
+    expect(html).toContain(">Webhook<");
+  });
 });
 
 describe("Workspaces on a public project", () => {

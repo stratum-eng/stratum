@@ -491,6 +491,38 @@ describe("GET .../sync/history", () => {
     expect(await res.json()).toEqual({ history: [] });
   });
 
+  it("says which run caught up after a missed push webhook (SI-380)", async () => {
+    await recordSyncHistory(
+      env.DB,
+      {
+        namespace: OTHER.namespace,
+        slug: OTHER.slug,
+        trigger: "auto",
+        reason: "missed webhook",
+        status: "success",
+        syncedCommit: "caughtup",
+        startedAt: new Date(Date.UTC(2026, 11, 22, 10, 30)).toISOString(),
+      },
+      logger,
+    );
+    const res = await call(
+      "GET",
+      `/api/projects/${OTHER.namespace}/${OTHER.slug}/sync/history`,
+      "owner",
+    );
+    expect(res.status).toBe(200);
+    const { history } = (await res.json()) as {
+      history: Array<{ syncedCommit: string; trigger: string; reason?: string }>;
+    };
+    expect(history[0]).toMatchObject({
+      syncedCommit: "caughtup",
+      trigger: "auto",
+      reason: "missed webhook",
+    });
+    expect(history[1]?.trigger).toBe("manual");
+    expect(history[1]).not.toHaveProperty("reason");
+  });
+
   it("lets an org writer read an org project's history", async () => {
     const res = await call("GET", pathFor("org", "sync/history"), "writer");
     expect(res.status).toBe(200);

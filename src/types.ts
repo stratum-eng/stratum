@@ -960,6 +960,11 @@ export interface SyncJobMessage {
   timestamp: string;
   /** How this sync was triggered. Omitting defaults to 'manual'. */
   trigger?: "manual" | "webhook" | "auto";
+  /**
+   * Why an automatic sync was started, recorded in its sync history (SI-380):
+   * "missed webhook" for the hourly check that found GitHub ahead.
+   */
+  reason?: "missed webhook";
 }
 
 export interface ProjectEntry {

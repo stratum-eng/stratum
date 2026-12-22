@@ -123,7 +123,7 @@ import {
   listProjectsByNamespace,
   listWorkspaces,
 } from "../storage/state";
-import { getProjectSourceUrl, getSyncStatus } from "../storage/sync";
+import { getProjectSourceUrl, getSyncHistory, getSyncStatus } from "../storage/sync";
 import { usagePeriod } from "../storage/usage";
 import {
   disableLegacyToken,
@@ -3313,6 +3313,9 @@ app.get("/:namespace/:slug/workspaces", async (c) => {
   );
 });
 
+/** How many past syncs the sync page lists. */
+const SYNC_PAGE_HISTORY_LIMIT = 20;
+
 // GET /:namespace/:slug/sync — Sync management page
 app.get("/:namespace/:slug/sync", async (c) => {
   const { namespace, slug } = c.req.param();
@@ -3369,6 +3372,21 @@ app.get("/:namespace/:slug/sync", async (c) => {
     lastCheckedAt: stored?.lastCheckedAt ?? new Date().toISOString(),
   };
 
+  // The newest runs, with how each started, so a catch-up after a missed push
+  // shows as "Auto (missed webhook)" (SI-380). An unreadable history is empty.
+  const syncHistory = (
+    await getSyncHistory(c.env.DB, namespace, slug, SYNC_PAGE_HISTORY_LIMIT, 0, logger)
+  ).map((row) => ({
+    id: String(row.id),
+    startedAt: row.startedAt,
+    ...(row.completedAt !== undefined ? { completedAt: row.completedAt } : {}),
+    status: row.status,
+    commitsSynced: row.commitsSynced ?? 0,
+    ...(row.errorMessage !== undefined ? { error: row.errorMessage } : {}),
+    trigger: row.trigger,
+    ...(row.reason !== undefined ? { reason: row.reason } : {}),
+  }));
+
   return c.html(
     <SyncPage
       project={{
@@ -3378,7 +3396,7 @@ app.get("/:namespace/:slug/sync", async (c) => {
         ...(project.visibility !== undefined ? { visibility: project.visibility } : {}),
       }}
       syncStatus={syncStatus}
-      syncHistory={[]}
+      syncHistory={syncHistory}
       user={userResult}
       nonce={c.get("cspNonce") ?? ""}
     />,

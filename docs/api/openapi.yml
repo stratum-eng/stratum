@@ -1612,7 +1612,12 @@ paths:
     post:
       operationId: updateSyncSettings
       tags: [sync]
-      summary: Update sync settings (auto-sync, frequency)
+      summary: Update sync settings (auto-sync)
+      description: |
+        Turns the daily auto-sync on or off. Pushes to the source sync as they
+        happen, Stratum checks hourly for a missed push, and auto-sync runs a
+        full sync daily at 06:00 UTC. `syncFrequency` is still accepted and
+        stored for compatibility, but it is ignored: nothing reads it.
       requestBody:
         required: true
         content:
@@ -1624,7 +1629,10 @@ paths:
                 syncFrequency:
                   type: integer
                   minimum: 1
-                  description: Minutes between auto-syncs
+                  deprecated: true
+                  description: >-
+                    Ignored. Accepted and echoed back for compatibility only; it
+                    does not change when syncs run.
       responses:
         "200":
           description: Settings saved
@@ -1682,6 +1690,30 @@ paths:
                     items:
                       type: object
                       description: Recorded sync run (trigger, status, synced commit, timings)
+                      properties:
+                        id: { type: integer }
+                        namespace: { type: string }
+                        slug: { type: string }
+                        trigger:
+                          type: string
+                          enum: [manual, webhook, auto]
+                        reason:
+                          type: string
+                          enum: [missed webhook]
+                          description: >-
+                            Why an automatic sync ran, when that is recorded.
+                            `missed webhook`: the hourly check found GitHub's
+                            default branch ahead of the last synced commit, so
+                            a push webhook was lost. Absent otherwise.
+                        status:
+                          type: string
+                          enum: [success, failed, skipped]
+                        commitsSynced: { type: integer }
+                        syncedCommit: { type: string }
+                        errorMessage: { type: string }
+                        durationMs: { type: integer }
+                        startedAt: { type: string, format: date-time }
+                        completedAt: { type: string, format: date-time }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

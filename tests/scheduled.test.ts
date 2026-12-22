@@ -44,6 +44,7 @@ const noopRunners: JobRunners = {
   "workshop-dispatch": () => Promise.resolve(),
   "evaluation-queue-wait": () => Promise.resolve(),
   "commit-upload-purge": () => Promise.resolve(),
+  "missed-push-check": () => Promise.resolve(),
 };
 
 describe("jobsForCron", () => {
@@ -96,8 +97,15 @@ describe("jobsForCron", () => {
       "commit-upload-purge",
       "magic-link-purge",
       "workshop-dispatch",
+      "missed-push-check",
     ]);
     expect(jobsForCron("*/5 * * * *")).not.toContain("evaluation-queue-wait");
+  });
+
+  it("checks for a missed GitHub push hourly, not on the 5-minute or daily ticks (SI-380)", () => {
+    expect(jobsForCron("30 * * * *")).toContain("missed-push-check");
+    expect(jobsForCron("*/5 * * * *")).not.toContain("missed-push-check");
+    expect(jobsForCron("0 6 * * *")).not.toContain("missed-push-check");
   });
 
   // #304: a wedged import must reach a terminal state without anyone loading
@@ -128,6 +136,10 @@ describe("runScheduledJobs", () => {
     // failing job can't reject the others — a single Promise.all would show up
     // as length 1.
     expect(collect("0 6 * * *")).toHaveLength(13);
+  });
+
+  it("registers one waitUntil per hourly job, the missed-push check included (SI-380)", () => {
+    expect(collect("30 * * * *")).toHaveLength(5);
   });
 
   it("registers nothing for an unknown cron", () => {

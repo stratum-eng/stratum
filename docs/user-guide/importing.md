@@ -244,12 +244,35 @@ curl -X POST "$STRATUM_HOST/api/projects/@username/repo/sync/settings" \
   -d '{"autoSyncEnabled": true}'
 ```
 
-Auto-sync runs on a **fixed daily schedule** (06:00 UTC on the hosted
-instance) for every project with `autoSyncEnabled`. The settings endpoint also
-accepts a `syncFrequency` field, but it is stored and **not yet used** — the
-scheduler does not read it, so it does not change the cadence. Trigger
-`POST …/sync` yourself for anything more frequent. Past runs are listed by
-`GET …/sync/history` (paginated with `limit`/`offset`).
+When syncs run:
+
+- **Pushes sync as they happen.** A push to the source's default branch reaches
+  Stratum as a GitHub webhook and starts a sync straight away.
+- **Stratum also checks hourly for a missed push.** GitHub does not resend a
+  webhook that was lost. Once an hour Stratum reads the head of each following
+  project's default branch on GitHub (one GitHub API read per project) and
+  compares it with the commit it last synced. When they match, nothing else
+  happens. When GitHub is ahead, the same sync a push would start runs, and the
+  project's sync history records it as `auto` with the reason
+  `missed webhook`, so a lost delivery is visible. A project is checked when it
+  follows a GitHub repository (no push mirror) and either has auto-sync on or
+  is linked to the Stratum GitHub App. The read uses the App's token for that
+  one repository where the App is linked, and is anonymous otherwise; a private
+  repository is never read anonymously. At most 200 projects are checked an
+  hour, the ones checked longest ago first, and a GitHub rate limit ends that
+  hour's check early. A project that has never finished a sync has no commit to
+  compare against, so it waits for its next push or the daily sync.
+- **Auto-sync runs a full sync daily** (06:00 UTC on the hosted instance) for
+  every project with `autoSyncEnabled`.
+
+The settings endpoint still accepts a `syncFrequency` field for compatibility,
+but it is **ignored**: nothing reads it, and it does not change when syncs run.
+The sync settings page no longer offers it. Trigger `POST …/sync` yourself to
+sync at any other time. Past runs are listed by `GET …/sync/history`
+(paginated with `limit`/`offset`); each run carries its `trigger` (`manual`,
+`webhook` or `auto`) and, for a catch-up after a missed push,
+`reason: "missed webhook"`. The sync page shows the same runs, for example
+"Auto (missed webhook)".
 
 A project with a [push mirror](push-mirror.md) enabled does not sync. Its
 GitHub repository is a copy that Stratum pushes to, not a source it follows.
@@ -257,7 +280,8 @@ GitHub repository is a copy that Stratum pushes to, not a source it follows.
 `409 PUSH_MIRROR_ENABLED`; the same request sent as a form, which is what the
 project page's button does, is redirected back to the project page. If the
 mirror's state cannot be read, the answer is `503 PUSH_MIRROR_UNKNOWN` and
-nothing is synced. The daily auto-sync skips the project in both cases. `GET …/sync/status` then carries the mirror's state in its
+nothing is synced. The daily auto-sync and the hourly missed-push check skip
+the project in both cases. `GET …/sync/status` then carries the mirror's state in its
 `mirror` field.
 
 ## Failure notifications

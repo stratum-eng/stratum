@@ -187,6 +187,36 @@ shallow. The fetch window is deepened incrementally before this is reported, so
 a `SYNC_DIVERGED` means the histories actually conflict, not that the clone was
 too shallow.
 
+### A push to GitHub didn't show up in Stratum
+
+The push webhook was probably lost; GitHub does not resend one by itself.
+Stratum checks once an hour for this: when GitHub's default branch is ahead of
+the commit Stratum last synced, it starts the sync the push would have started,
+and the project's sync history shows that run as "Auto (missed webhook)" (in
+`GET …/sync/history`, `trigger: "auto"` with `reason: "missed webhook"`). So a
+missed push catches up within about an hour, without auto-sync. To catch up at
+once, use **Check for updates** on the sync page or `POST …/sync`.
+
+If the hourly check doesn't pick it up:
+
+- **The project has a push mirror.** It publishes to GitHub rather than
+  following it, so nothing syncs from GitHub. See
+  [Push mirror](push-mirror.md).
+- **The project neither has auto-sync on nor is linked to the Stratum GitHub
+  App.** Only projects with one of the two are checked. Turn on auto-sync, or
+  link the App installation.
+- **The project has never finished a sync.** There is no synced commit to
+  compare against yet; it catches up on its next push or the daily sync.
+- **GitHub rate-limited the check.** Anonymous reads share a small hourly
+  allowance. The project is checked first the next hour. Linking the GitHub App
+  gives the check its own allowance.
+- **A sync was already running.** The check leaves it be and looks again the
+  next hour.
+
+Many recurring "missed webhook" runs for one project point at its webhook:
+check the deliveries in the repository's or the App's webhook settings on
+GitHub.
+
 ### Only some tags came across
 
 Tag fetching pulls only tag-reachable objects and caps the tag count, reporting

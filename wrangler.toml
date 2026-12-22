@@ -339,7 +339,9 @@ retry_delay = 60
 # "*/5 * * * *" — event outbox sweep (re-enqueue stale pending events) and the
 #                 import stall sweep (move wedged import jobs to a terminal state)
 # "30 * * * *"  — hourly evaluation queue-wait check (SI-122): an ops alert when
-#                 the last hour's runs waited over 10 minutes at the p95
+#                 the last hour's runs waited over 10 minutes at the p95; and
+#                 the missed-push check (SI-380): one GitHub read per project
+#                 that follows GitHub, and a sync only when GitHub is ahead
 [triggers]
 crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *", "30 * * * *"]
 
