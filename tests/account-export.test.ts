@@ -652,6 +652,38 @@ describe("accountExportStream", () => {
     expect(file.changes?.truncated).toBe(false);
   });
 
+  it("reads an account's projects with one to spare and no more (SI-353)", async () => {
+    const account = await readExportAccount(db, ALICE);
+    if (!account) throw new Error("seeded account missing");
+    for (let i = 0; i < 20; i++) {
+      await setProject(
+        kv,
+        project({
+          id: `prj_many_${i}`,
+          slug: `many-${String(i).padStart(2, "0")}`,
+          name: `many ${i}`,
+          createdAt: `2026-02-${String(i + 1).padStart(2, "0")}T00:00:00.000Z`,
+        }),
+        logger,
+      );
+    }
+    const reads: string[] = [];
+    const get = kv.get.bind(kv);
+    kv.get = (async (key: string) => {
+      if (key.startsWith("project:@alice:")) reads.push(key);
+      return get(key);
+    }) as typeof kv.get;
+    const text = await new Response(accountExportStream(env(), account, logger, { cap: 3 })).text();
+    const file = JSON.parse(text) as Record<
+      string,
+      { items: { id: string }[]; truncated: boolean }
+    >;
+    expect(file.projects?.truncated).toBe(true);
+    expect(file.projects?.items).toHaveLength(3);
+    // Alice owns every project read here but one (Bob's, in her namespace): cap + 1 owned, + Bob's.
+    expect(reads.length).toBeLessThanOrEqual(3 + 1 + 1);
+  });
+
   it("ends the stream with an error rather than a file missing a section", async () => {
     const account = await readExportAccount(db, ALICE);
     if (!account) throw new Error("seeded account missing");

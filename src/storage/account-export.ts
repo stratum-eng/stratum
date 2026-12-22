@@ -28,7 +28,7 @@ import type { Env } from "../types";
 import { getUserNamespace } from "../types";
 import type { Logger } from "../utils/logger";
 import { listFindingFeedbackSince } from "./review-feedback";
-import { listProjectsByNamespace } from "./state";
+import { scanProjectsByNamespace } from "./state";
 
 /** The most rows one section of the file holds. */
 export const EXPORT_SECTION_CAP = 5000;
@@ -413,14 +413,19 @@ const SECTIONS: readonly SectionReader[] = [
   },
   {
     // The projects this account owns, which live under its own namespace.
-    // Never the repository remote: it is an internal address.
+    // Never the repository remote: it is an internal address. Read with one
+    // project to spare and no more (SI-353), so `truncated` is exact; past the
+    // cap the section holds the first projects by name, newest first.
     key: "projects",
     read: async ({ env, userId, username, logger, cap }) => {
-      const listed = await listProjectsByNamespace(env.STATE, getUserNamespace(username), logger);
-      if (!listed.success) throw listed.error;
-      const owned = listed.data
-        .filter((p) => p.ownerType === "user" && p.ownerId === userId)
-        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+      const scanned = await scanProjectsByNamespace(env.STATE, getUserNamespace(username), logger, {
+        want: cap + 1,
+        keep: (p) => p.ownerType === "user" && p.ownerId === userId,
+      });
+      if (!scanned.success) throw scanned.error;
+      const owned = scanned.data.projects.sort((a, b) =>
+        a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0,
+      );
       return mapSection(capped(owned, cap), (p) => ({
         id: p.id,
         namespace: p.namespace,
