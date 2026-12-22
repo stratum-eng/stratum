@@ -12,10 +12,13 @@
  * 2. Order what is left by how much a reviewer needs to see it: policy and
  *    workflow config, migrations and security-sensitive code first, then
  *    source, then other code, tests, config and docs.
- * 3. Pack the files into parts no larger than the per-call window. A file
- *    larger than the window is split at hunk boundaries (then line boundaries)
- *    with its header repeated, so no part is ever cut mid-file without saying
- *    which file it belongs to.
+ * 3. Pack the files into parts no larger than the per-call window, measured
+ *    as the part is sent: with its line numbers (see {@link numberedLength}).
+ *    A file larger than the window is split at hunk boundaries (then line
+ *    boundaries) with its header repeated, so no part is ever cut mid-file
+ *    without saying which file it belongs to. A docs file goes in the part
+ *    with the code it most likely describes when that costs nothing (see
+ *    {@link pairDocsWithCode}).
  * 4. Stop at the review budget, a total character ceiling across all parts,
  *    and at a hard cap on the number of parts. Whatever did not fit is
  *    reported as unreviewed, which the evaluator turns into a verdict that
@@ -23,7 +26,13 @@
  *
  * Pure and synchronous: no model, no I/O. The evaluator owns the calls.
  */
-import { classifyDiffLines, gitHeaderPath, headerPath, readQuotedName } from "./diff-lines";
+import {
+  classifyDiffLines,
+  gitHeaderPath,
+  headerPath,
+  numberDiffLines,
+  readQuotedName,
+} from "./diff-lines";
 
 /** One file's section of a unified diff. */
 export interface DiffFileSection {
@@ -333,23 +342,45 @@ function hardCut(text: string, size: number): string[] {
 }
 
 /**
- * Break one file's section into pieces of at most `window` characters, each
- * starting with the file's header so a model reading any piece knows whose
- * code it is. Whole hunks first; a hunk larger than the room left after the
- * header is split at line boundaries; a single line larger than that is cut.
+ * Characters a piece of diff takes as the evaluator sends it: with each added
+ * and unchanged line led by its new-file line number and a tab, and each
+ * removed line by a tab (`numberDiffLines`, SI-33). The numbers add about 7%
+ * to a diff, so a part packed to the window by its raw length went over it
+ * once numbered and was sent without them, and the model then had to count
+ * lines to place a finding. Parts are packed by this length instead.
  */
+export function numberedLength(text: string): number {
+  return numberDiffLines(text).length;
+}
+
 /** The old- and new-side start lines of a `@@ -a,b +c,d @@` hunk header. */
 const HUNK_START = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 /** Room kept in each group of a split hunk for its continuation header. */
 const CONTINUATION_RESERVE = 48;
 
+/** A run of a file's diff and its length once numbered. */
+interface PieceUnit {
+  text: string;
+  cost: number;
+}
+
+/**
+ * Break one file's section into pieces whose numbered form (see
+ * {@link numberedLength}) is at most `window` characters, each starting with
+ * the file's header so a model reading any piece knows whose code it is.
+ * Whole hunks first; a hunk larger than the room left after the header is
+ * split at line boundaries; a single line larger than that is cut. Only a
+ * piece that cannot be made to fit numbered (a header that leaves no room) is
+ * measured by its raw length, and the evaluator sends that one unnumbered.
+ */
 export function sectionPieces(section: DiffFileSection, window: number): string[] {
   const whole = [...section.header, ...section.hunks.flat()].join("\n");
-  if (whole.length <= window) return [whole];
+  if (whole.length <= window && numberedLength(whole) <= window) return [whole];
 
   // A section with no hunks (text with no `@@`, or no file header at all) has
   // no header worth repeating: its lines are the body, split like a hunk's.
   const hasHunks = section.hunks.length > 0;
+  // Header lines come before any hunk, so they are never numbered.
   const prefix = hasHunks && section.header.length > 0 ? `${section.header.join("\n")}\n` : "";
   const room = window - prefix.length;
   // A header that leaves no useful room (absurdly long paths or mode lines):
@@ -357,11 +388,16 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
   if (room < 200) return hardCut(whole, window);
 
   const bodies = hasHunks ? section.hunks : [section.header];
-  const units: string[] = [];
+  // Every unit opens with its hunk's own `@@` line, a continuation header, or
+  // (in a hunk with no readable start) nothing that numbering reads, so its
+  // numbered length is the same alone as next to the units before it.
+  const units: PieceUnit[] = [];
+  const unit = (text: string) => units.push({ text, cost: numberedLength(text) });
   for (const hunk of bodies) {
     const text = hunk.join("\n");
-    if (text.length <= room) {
-      units.push(text);
+    const cost = numberedLength(text);
+    if (cost <= room) {
+      units.push({ text, cost });
       continue;
     }
     // A hunk split across parts keeps its coordinates: every group after the
@@ -375,7 +411,7 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
     let group: string[] = [];
     let groupLen = 0;
     const flush = () => {
-      if (group.length > 0) units.push(group.join("\n"));
+      if (group.length > 0) unit(group.join("\n"));
       group = [];
       groupLen = 0;
     };
@@ -387,7 +423,20 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
     };
     const unitsBefore = units.length;
     hunk.forEach((line, index) => {
-      if (line.length > groupRoom) {
+      // What numbering puts in front of this line: the new-side number and a
+      // tab for an added or unchanged line, a tab alone for a removed one,
+      // nothing for the hunk's own `@@` line or an unmarked line.
+      const marker = line[0];
+      const width =
+        !start || index === 0
+          ? 0
+          : marker === " " || marker === "+"
+            ? String(newLine).length + 1
+            : marker === "-"
+              ? 1
+              : 0;
+      const cost = line.length + width;
+      if (cost > groupRoom) {
         flush();
         // One line too long for a part (minified or generated code): every
         // slice opens with a continuation header naming that line, and each
@@ -395,35 +444,32 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
         // on its own still carries the line's coordinates (SI-85). `room` is at
         // least 200 here, but the loop only runs with a positive slice size.
         const header = `@@ -${oldLine} +${newLine} @@ (continued)`;
-        const marker = line[0] ?? "";
-        const first = room - header.length - 1;
-        const size = first - marker.length;
+        const lead = marker ?? "";
+        const first = room - header.length - 1 - width;
+        const size = first - lead.length;
         // Index 0 is the hunk's own `@@` line; a hunk's first body line is 1.
         if (start && index > 0 && size > 0) {
-          units.push(`${header}\n${line.slice(0, first)}`);
+          unit(`${header}\n${line.slice(0, first)}`);
           for (let at = first; at < line.length; at += size) {
-            units.push(`${header}\n${marker}${line.slice(at, at + size)}`);
+            unit(`${header}\n${lead}${line.slice(at, at + size)}`);
           }
         } else {
-          units.push(...hardCut(line, room));
+          for (const slice of hardCut(line, room)) unit(slice);
         }
       } else {
-        const add = group.length === 0 ? line.length : line.length + 1;
+        const add = group.length === 0 ? cost : cost + 1;
         if (group.length > 0 && groupLen + add > groupRoom) {
           flush();
           open();
-          group.push(line);
-          groupLen += group.length === 1 ? line.length : line.length + 1;
-        } else {
-          if (group.length === 0) open();
-          group.push(line);
-          groupLen += group.length === 1 ? line.length : line.length + 1;
+        } else if (group.length === 0) {
+          open();
         }
+        groupLen += group.length === 0 ? cost : cost + 1;
+        group.push(line);
       }
       // Advance past this line: context moves both sides, a removal the old,
       // an addition the new. The hunk's own header line moves neither.
       if (!start || index === 0) return;
-      const marker = line[0];
       if (marker === " ") {
         oldLine++;
         newLine++;
@@ -437,14 +483,14 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
   const pieces: string[] = [];
   let cur: string[] = [];
   let curLen = 0;
-  for (const unit of units) {
-    const add = cur.length === 0 ? unit.length : unit.length + 1;
+  for (const { text, cost } of units) {
+    const add = cur.length === 0 ? cost : cost + 1;
     if (cur.length > 0 && curLen + add > room) {
       pieces.push(prefix + cur.join("\n"));
-      cur = [unit];
-      curLen = unit.length;
+      cur = [text];
+      curLen = cost;
     } else {
-      cur.push(unit);
+      cur.push(text);
       curLen += add;
     }
   }
@@ -470,7 +516,11 @@ export interface ReviewPlanOptions {
 
 /** One model call's worth of diff. */
 export interface ReviewPart {
-  /** The diff text this part carries; never longer than the window. */
+  /**
+   * The diff text this part carries; never longer than the window, nor once
+   * numbered (`numberDiffLines`), unless it is a single piece of a file that
+   * cannot fit numbered on its own.
+   */
   text: string;
   /** Labels of the files (or file fragments) in this part, in order. */
   files: string[];
@@ -552,81 +602,203 @@ export interface ReviewPlan {
 }
 
 /**
- * Plan a review: which files, in which order, in which parts, and what was
- * left out and why.
+ * Docs that describe code: prose, a changelog entry, an API description. A
+ * mismatch between one of these and the code is a finding only a part holding
+ * both can make, so the planner tries to keep them together.
  */
-export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan {
-  const window = Math.max(1, Math.floor(options.windowChars));
-  const budget = Math.max(window, Math.floor(options.budgetChars));
-  const maxParts = Math.max(1, Math.floor(options.maxParts));
+const DOC_LIKE_PATH =
+  /\.(md|mdx|rst|txt|adoc)$|(^|\/)docs?\/|(^|\/)changelog|(^|\/)(openapi|swagger)[^/]*\.(ya?ml|json)$/i;
 
-  const sections = splitDiffByFile(diff);
-  const isSkipped = buildSkipMatcher(reviewSkipGlobs(options.ignore, options.defaultIgnore));
+/** Path words too common to say which code a doc is about. */
+const COMMON_PATH_WORDS = new Set([
+  "src",
+  "lib",
+  "app",
+  "doc",
+  "docs",
+  "test",
+  "tests",
+  "spec",
+  "index",
+  "main",
+  "readme",
+  "changelog",
+  "website",
+  "content",
+  "guide",
+  "guides",
+  "reference",
+  "user",
+  "api",
+  "md",
+  "mdx",
+  "txt",
+  "yml",
+  "yaml",
+  "json",
+  "tsx",
+  "jsx",
+  "mjs",
+  "cjs",
+]);
 
-  const skipped: string[] = [];
-  const kept: DiffFileSection[] = [];
-  for (const section of sections) {
-    if (section.path !== undefined && isSkipped(section.path)) skipped.push(section.path);
-    else kept.push(section);
+/** The words of a path that can tie a doc to code: lower case, three letters or more. */
+function pathWords(path: string): Set<string> {
+  return new Set(
+    path
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((word) => word.length >= 3 && !COMMON_PATH_WORDS.has(word)),
+  );
+}
+
+/** A file's name without its directory or extensions: `review-plan` for `src/x/review-plan.ts`. */
+function fileStem(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.indexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
+}
+
+/** Whether `word` stands in `text` as a whole word (no letter, digit or `_` either side). */
+function mentions(text: string, word: string): boolean {
+  const isWordChar = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_]/.test(c);
+  for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + 1)) {
+    if (!isWordChar(text[at - 1]) && !isWordChar(text[at + word.length])) return true;
   }
+  return false;
+}
 
-  const reviewableChars = kept.reduce((n, s) => n + s.chars, 0);
+/**
+ * Which code section each doc most likely describes, as an index into
+ * `sections`. The rule, kept simple so the plan stays predictable:
+ *
+ * - A doc is a section whose path {@link DOC_LIKE_PATH} matches; code is a
+ *   section of tier 0 to 2 (source, not tests or config).
+ * - A doc scores against each code file: 4 if its diff names the file's path,
+ *   2 if it names the file's stem as a word (`review-plan`, `changes`, at
+ *   least four characters), and 1 for each path word the two share
+ *   (`docs/api/endpoints/changes.md` and `src/routes/changes.ts` share
+ *   `changes`).
+ * - The highest score wins; a tie goes to the code earlier in `sections`
+ *   (the more relevant). A doc that scores 0 against everything is unpaired.
+ */
+export function pairDocsWithCode(sections: readonly DiffFileSection[]): Map<number, number> {
+  const code: { index: number; path: string; stem: string; words: Set<string> }[] = [];
+  sections.forEach((section, index) => {
+    const path = section.path;
+    if (path === undefined || DOC_LIKE_PATH.test(path) || relevanceTier(path) > 2) return;
+    code.push({ index, path, stem: fileStem(path), words: pathWords(path) });
+  });
+  const pairs = new Map<number, number>();
+  if (code.length === 0) return pairs;
+  sections.forEach((section, index) => {
+    const path = section.path;
+    if (path === undefined || !DOC_LIKE_PATH.test(path)) return;
+    const text = [...section.header, ...section.hunks.flat()].join("\n");
+    const words = pathWords(path);
+    let best = -1;
+    let bestScore = 0;
+    for (const candidate of code) {
+      let score = 0;
+      if (text.includes(candidate.path)) score += 4;
+      if (candidate.stem.length >= 4 && mentions(text, candidate.stem)) score += 2;
+      for (const word of candidate.words) if (words.has(word)) score += 1;
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate.index;
+      }
+    }
+    if (best !== -1) pairs.set(index, best);
+  });
+  return pairs;
+}
 
-  // Nothing left out and it fits one call: send the diff exactly as given.
-  if (skipped.length === 0 && diff.length <= window) {
-    return {
-      parts: [{ text: diff, files: kept.map(sectionLabel), cut: [] }],
-      passthrough: true,
-      reviewed: kept.map(sectionLabel),
-      partial: [],
-      unreviewed: [],
-      skipped,
-      totalFiles: sections.length,
-      reviewedChars: diff.length,
-      reviewableChars: diff.length,
-    };
-  }
+interface PackedPart {
+  pieces: string[];
+  /** Raw characters of the joined pieces. */
+  len: number;
+  /** Characters of the joined pieces once numbered, as the evaluator sends them. */
+  shown: number;
+  /** Holds one piece too long to send numbered: nothing joins it. */
+  closed: boolean;
+  files: string[];
+  cut: CutFile[];
+}
 
-  // Stable: equal tiers keep the diff's own (path) order, which keeps a
-  // directory's files next to each other in the same part.
-  const ranked = kept
-    .map((section, index) => ({ section, index, tier: relevanceTier(section.path) }))
-    .sort((a, b) => a.tier - b.tier || a.index - b.index)
-    .map(({ section }) => section);
+interface Packing {
+  parts: PackedPart[];
+  reviewed: string[];
+  partial: string[];
+  unreviewed: string[];
+  used: number;
+}
 
-  const parts: { pieces: string[]; len: number; files: string[]; cut: CutFile[] }[] = [];
+/**
+ * Pack sections into parts, in the order given. `home` names, for a doc's
+ * section, the code section whose part it should join when that part has
+ * room; any other piece goes to the first part with room (first fit).
+ */
+function pack(
+  sections: readonly DiffFileSection[],
+  window: number,
+  budget: number,
+  maxParts: number,
+  home: ReadonlyMap<DiffFileSection, DiffFileSection> = new Map(),
+): Packing {
+  const parts: PackedPart[] = [];
   const reviewed: string[] = [];
   const partial: string[] = [];
   const unreviewed: string[] = [];
+  /** The part each section's first placed piece went into. */
+  const firstPart = new Map<DiffFileSection, number>();
   let used = 0;
 
-  for (const section of ranked) {
+  for (const section of sections) {
     const label = sectionLabel(section);
     const pieces = sectionPieces(section, window);
+    const homeSection = home.get(section);
+    const preferred = homeSection !== undefined ? firstPart.get(homeSection) : undefined;
     let placed = 0;
     /** The part each placed piece went into, by piece index. */
     const placedIn: number[] = [];
     for (const [i, piece] of pieces.entries()) {
       const pieceLabel = pieces.length > 1 ? `${label} (${i + 1}/${pieces.length})` : label;
-      // First fit: a small file goes into the first part with room for it.
+      const shown = numberedLength(piece);
+      // A piece joins a part only if it starts a file (`diff --git`), which
+      // resets numbering, so the part's numbered length is the sum of its
+      // pieces' plus the newlines between them. A piece too long to send
+      // numbered (only a header that leaves no room makes one) goes alone.
+      const joins = piece.startsWith("diff --git ") && shown <= window;
+      const fits = (p: PackedPart) =>
+        !p.closed && p.shown + (p.pieces.length > 0 ? 1 : 0) + shown <= window;
+      const home = preferred !== undefined ? parts[preferred] : undefined;
+      const target = !joins ? undefined : home && fits(home) ? home : parts.find(fits);
       // Appending costs the newline that joins it to the part, and the budget
       // counts that newline too, so the parts never carry more than it allows.
-      const target = parts.find(
-        (p) => p.len + (p.pieces.length > 0 ? 1 : 0) + piece.length <= window,
-      );
+      // The budget counts the diff's own characters; the numbers are the
+      // window's concern.
       const cost = target ? (target.pieces.length > 0 ? 1 : 0) + piece.length : piece.length;
       if (used + cost > budget) break;
       if (target) {
         target.len += cost;
+        target.shown += (target.pieces.length > 0 ? 1 : 0) + shown;
         target.pieces.push(piece);
         target.files.push(pieceLabel);
         placedIn.push(parts.indexOf(target));
       } else if (parts.length < maxParts) {
-        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel], cut: [] });
+        parts.push({
+          pieces: [piece],
+          len: piece.length,
+          shown,
+          closed: shown > window,
+          files: [pieceLabel],
+          cut: [],
+        });
         placedIn.push(parts.length - 1);
       } else {
         break;
       }
+      if (i === 0) firstPart.set(section, placedIn[0] as number);
       used += cost;
       placed++;
     }
@@ -654,16 +826,92 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     else if (placed > 0) partial.push(label);
     else unreviewed.push(label);
   }
+  return { parts, reviewed, partial, unreviewed, used };
+}
+
+/**
+ * Plan a review: which files, in which order, in which parts, and what was
+ * left out and why.
+ */
+export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan {
+  const window = Math.max(1, Math.floor(options.windowChars));
+  const budget = Math.max(window, Math.floor(options.budgetChars));
+  const maxParts = Math.max(1, Math.floor(options.maxParts));
+
+  const sections = splitDiffByFile(diff);
+  const isSkipped = buildSkipMatcher(reviewSkipGlobs(options.ignore, options.defaultIgnore));
+
+  const skipped: string[] = [];
+  const kept: DiffFileSection[] = [];
+  for (const section of sections) {
+    if (section.path !== undefined && isSkipped(section.path)) skipped.push(section.path);
+    else kept.push(section);
+  }
+
+  const reviewableChars = kept.reduce((n, s) => n + s.chars, 0);
+
+  // Nothing left out and it fits one call, line numbers and all: send the
+  // diff exactly as given. One that fits only without its numbers is planned
+  // like a larger diff, so every part goes out numbered.
+  if (skipped.length === 0 && diff.length <= window && numberedLength(diff) <= window) {
+    return {
+      parts: [{ text: diff, files: kept.map(sectionLabel), cut: [] }],
+      passthrough: true,
+      reviewed: kept.map(sectionLabel),
+      partial: [],
+      unreviewed: [],
+      skipped,
+      totalFiles: sections.length,
+      reviewedChars: diff.length,
+      reviewableChars: diff.length,
+    };
+  }
+
+  // Stable: equal tiers keep the diff's own (path) order, which keeps a
+  // directory's files next to each other in the same part.
+  const ranked = kept
+    .map((section, index) => ({ section, index, tier: relevanceTier(section.path) }))
+    .sort((a, b) => a.tier - b.tier || a.index - b.index)
+    .map(({ section }) => section);
+
+  let packing = pack(ranked, window, budget, maxParts);
+
+  // Keep docs with their code (see pairDocsWithCode): move each paired doc to
+  // just after its code and prefer that code's part, then keep the result
+  // only if it costs nothing: every file still fully read, and no more parts
+  // (calls) than relevance order alone. Otherwise docs keep their place last,
+  // where the budget reaches them only after the code.
+  const pairs = pairDocsWithCode(ranked);
+  const fullyRead = (p: Packing) => p.partial.length === 0 && p.unreviewed.length === 0;
+  if (pairs.size > 0 && fullyRead(packing)) {
+    const home = new Map<DiffFileSection, DiffFileSection>();
+    const docsOf = new Map<number, DiffFileSection[]>();
+    for (const [doc, code] of pairs) {
+      home.set(ranked[doc] as DiffFileSection, ranked[code] as DiffFileSection);
+      docsOf.set(code, [...(docsOf.get(code) ?? []), ranked[doc] as DiffFileSection]);
+    }
+    const order: DiffFileSection[] = [];
+    ranked.forEach((section, index) => {
+      if (pairs.has(index)) return;
+      order.push(section, ...(docsOf.get(index) ?? []));
+    });
+    const paired = pack(order, window, budget, maxParts, home);
+    // Both read every file, so `reviewed` holds the same names: keep them
+    // in relevance order, as documented.
+    if (fullyRead(paired) && paired.parts.length <= packing.parts.length) {
+      packing = { ...paired, reviewed: packing.reviewed };
+    }
+  }
 
   return {
-    parts: parts.map((p) => ({ text: p.pieces.join("\n"), files: p.files, cut: p.cut })),
+    parts: packing.parts.map((p) => ({ text: p.pieces.join("\n"), files: p.files, cut: p.cut })),
     passthrough: false,
-    reviewed,
-    partial,
-    unreviewed,
+    reviewed: packing.reviewed,
+    partial: packing.partial,
+    unreviewed: packing.unreviewed,
     skipped,
     totalFiles: sections.length,
-    reviewedChars: used,
+    reviewedChars: packing.used,
     reviewableChars,
   };
 }

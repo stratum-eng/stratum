@@ -415,7 +415,12 @@ card in project settings, and the answer of the policy check API and
   is left out (see [Files the AI review leaves out](/guides/code-review/#files-the-ai-review-leaves-out)).
   Only `false` turns the list off. Nothing under `.stratum/` or `.github/` is ever left out. The
   rest is read most important first: `.stratum/`, `.github/`, migrations and
-  security-sensitive code, then `src/`, other code, tests, config and docs. A
+  security-sensitive code, then `src/`, other code, tests, config and docs.
+  Each part is sized to fit one call with its line numbers, so every line the
+  reviewer reads carries its number in the new file. A docs file (Markdown, a
+  changelog entry, an OpenAPI file) goes in the part with the code it names or
+  shares path words with, when that leaves no file unread and takes no extra
+  call, so a doc that disagrees with its code is seen beside it. A
   file larger than one call is split at hunk boundaries, and each part that
   holds only some of it is told so: a finding that calls such a file
   truncated, unterminated or invalid JSON at the line where its part stopped
