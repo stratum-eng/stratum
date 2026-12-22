@@ -246,6 +246,10 @@ async function checkAndHandleCancellation(
   return "cancelled";
 }
 
+/** Said on a completed import whose submodule scan could not run for size (SI-358). */
+const TREE_TOO_LARGE_SCAN_NOTE =
+  ". The submodule scan was skipped because the repository has more files than Stratum lists (over 200,000)";
+
 /**
  * Best-effort read of a just-imported repo's tree for submodule content
  * (#258), read natively with a clone as the fallback (SI-42). Returns `null`
@@ -267,7 +271,7 @@ async function readSubmoduleReport(
   remote: string,
   branch: string,
   logger: Logger,
-): Promise<SubmoduleContentReport | null> {
+): Promise<SubmoduleContentReport | "too-large" | null> {
   // Every failure mode collapses to null, including a thrown one. The caller
   // treats null as "not scanned" and lets the import through with a warning, so
   // a rejected promise here has to reach that path too — without the catch it
@@ -288,7 +292,7 @@ async function readSubmoduleReport(
         remote,
         branch,
       });
-      return null;
+      return "too-large";
     }
     logger.warn("Falling back to a clone for the submodule scan", {
       remote,
@@ -566,6 +570,7 @@ export async function finishImport(
   // out loud, because "did not scan" and "scanned, found nothing" are not
   // the same state and only one of them leaves the guard unenforced.
   const submoduleReport = await readSubmoduleReport(env, remote, branch, logger);
+  let scanSkippedNote = "";
   // The scan is a tree walk (a full clone on fallback), a phase long enough
   // for a cancellation to land inside it -- and the rejection branch below
   // returns before the next checkpoint, so without this the user who hit
@@ -577,7 +582,9 @@ export async function finishImport(
     return afterScan;
   }
 
-  if (submoduleReport === null) {
+  if (submoduleReport === "too-large") {
+    scanSkippedNote = TREE_TOO_LARGE_SCAN_NOTE;
+  } else if (submoduleReport === null) {
     logger.warn(
       "Submodule guard skipped: could not read the imported tree; import proceeds unscanned",
       { namespace, slug, remote },
@@ -679,7 +686,7 @@ export async function finishImport(
     slug,
     "completed",
     logger,
-    "Import completed successfully",
+    `Import completed successfully${scanSkippedNote}`,
     importId,
   );
 
