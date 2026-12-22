@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deliverEventToWebhooks, signPayload } from "../src/queue/webhook-delivery";
 import type { EventRecord } from "../src/storage/events";
+import type { Webhook } from "../src/storage/webhooks";
 import {
   createWebhook,
   deleteWebhook,
@@ -11,7 +12,6 @@ import {
   webhookBelongsToProject,
   webhookMatchesEvent,
 } from "../src/storage/webhooks";
-import type { Webhook } from "../src/storage/webhooks";
 import type { Env } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { validateWebhookUrl } from "../src/utils/validation";

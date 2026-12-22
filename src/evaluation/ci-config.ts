@@ -91,8 +91,7 @@ export interface CiConfig {
 }
 
 export type CiConfigParse =
-  | { status: "ok"; config: CiConfig }
-  | { status: "malformed"; reason: string };
+  { status: "ok"; config: CiConfig } | { status: "malformed"; reason: string };
 
 /**
  * `deploy` is the file's other half (#416, `src/deploy/pipeline.ts`): the

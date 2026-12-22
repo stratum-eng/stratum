@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { listProjects } from "./state";
 
 /**

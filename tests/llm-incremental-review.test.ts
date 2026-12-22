@@ -9,7 +9,7 @@ import type { LlmProvider, LlmResponse, Message } from "../src/evaluation/llm-pr
 import type { EvalPolicy, IncrementalReviewInput } from "../src/evaluation/types";
 import type { AppError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
-import { type Result, ok } from "../src/utils/result";
+import { ok, type Result } from "../src/utils/result";
 
 const logger: Logger = {
   trace: vi.fn(),

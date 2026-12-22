@@ -78,7 +78,7 @@ import { handleGitHubChecksEvent } from "../src/github/actions-checks";
 import { invalidateInstallationCache } from "../src/github/app-auth";
 import { handleMirrorPullRequest } from "../src/github/mirror-pulls";
 import { applyPullRequestClosed } from "../src/github/pr-reconcile";
-import { MAX_GITHUB_WEBHOOK_BODY_BYTES, githubWebhookRouter } from "../src/github/webhooks";
+import { githubWebhookRouter, MAX_GITHUB_WEBHOOK_BODY_BYTES } from "../src/github/webhooks";
 import { queueSyncJob } from "../src/queue/import-queue";
 import { applyExternalChangesRequested } from "../src/storage/change-reviews";
 import {

@@ -1,16 +1,16 @@
 import { type Context, Hono } from "hono";
 import {
-  type SensitiveRefusal,
   beginPasskeyRegistration,
   finishPasskeyRegistration,
   loadSecurityOverview,
   regenerateUserRecoveryCodes,
   removeUserPasskey,
   renameUserPasskey,
+  type SensitiveRefusal,
   sensitiveRefusalMessage,
 } from "../services/passkey-management";
 import type { Env } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, internalError, notFound, ok } from "../utils/response";
 

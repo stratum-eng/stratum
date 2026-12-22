@@ -1,8 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FILE_TOO_LARGE,
-  TREE_LISTING_MAX_BYTES,
-  TREE_TOO_LARGE,
   getCommitLogPreferNative,
   isArtifactsMemoryLimit,
   kvTagDetailCache,
@@ -12,6 +10,8 @@ import {
   readFileBytesNative,
   readFileFromRepoPreferNative,
   readRepoViewNative,
+  TREE_LISTING_MAX_BYTES,
+  TREE_TOO_LARGE,
 } from "../src/storage/artifacts-reads";
 import {
   getCommitLog,

@@ -26,8 +26,8 @@ vi.mock("../src/queue/events", () => ({ emitEvent: vi.fn() }));
 import { emitEvent } from "../src/queue/events";
 import { reviewsRouter } from "../src/routes/reviews";
 import {
-  type ChangeComment,
   addComment,
+  type ChangeComment,
   getComment,
   listComments,
   listReviews,

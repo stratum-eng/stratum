@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StratumClient, parseProjectRef } from "../src/client.js";
+import { parseProjectRef, StratumClient } from "../src/client.js";
 
 const fetchMock = vi.fn();
 

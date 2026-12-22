@@ -7,7 +7,7 @@ import {
 } from "../storage/audit";
 import type { Env } from "../types";
 import { isAdminRequest } from "../utils/admin";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { badRequest, forbidden, internalError, ok } from "../utils/response";
 import { requireOrgAdmin } from "./org-admin-access";
 

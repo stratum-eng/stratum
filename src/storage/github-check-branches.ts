@@ -8,7 +8,7 @@
  * only on the push it selected.
  */
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** Prefix of every branch this feature pushes; the change id follows. */
 export const GITHUB_CHECKS_BRANCH_PREFIX = "stratum/checks/";

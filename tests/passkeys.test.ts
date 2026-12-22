@@ -39,7 +39,7 @@ import { canReadProject, credentialBindingFrom } from "../src/utils/authz";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
-import { type SoftAuthenticator, makeSoftAuthenticator } from "./helpers/soft-authenticator";
+import { makeSoftAuthenticator, type SoftAuthenticator } from "./helpers/soft-authenticator";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger: Logger = {

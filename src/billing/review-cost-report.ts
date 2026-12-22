@@ -28,7 +28,7 @@
  * verifier pass on or off, which is review precision measured on real changes.
  */
 import { type OpsAlertEnv, type OpsReportOutcome, postOpsReport } from "../services/ops-alerts";
-import { type FeedbackCounts, countFindingFeedback } from "../storage/review-feedback";
+import { countFindingFeedback, type FeedbackCounts } from "../storage/review-feedback";
 import type { Logger } from "../utils/logger";
 import { dayPeriod } from "./review-budget";
 

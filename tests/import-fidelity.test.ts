@@ -8,8 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Env, ImportJobMessage, ImportProgress } from "../src/types";
-import type { Message, MessageBatch } from "../src/types";
+import type { Env, ImportJobMessage, ImportProgress, Message, MessageBatch } from "../src/types";
 import { AppError } from "../src/utils/errors";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 

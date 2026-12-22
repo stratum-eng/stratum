@@ -41,12 +41,12 @@ import { createLogger } from "../utils/logger";
 import {
   type ActorKind,
   type AnalyticsProperties,
-  type SurfaceEventName,
-  type SurfaceEventProperties,
   domainEventName,
   domainEventProperties,
+  type SurfaceEventName,
+  type SurfaceEventProperties,
 } from "./events";
-import { type PostHogClient, createPostHogClient } from "./posthog";
+import { createPostHogClient, type PostHogClient } from "./posthog";
 
 /**
  * Who an event is attributed to, with their telemetry preference already

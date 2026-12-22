@@ -10,7 +10,7 @@ import { mirrorAlertKey, mirrorAlertTitle, retireMirrorAlert } from "../src/gith
 import { mirrorLagAlertTitle, mirrorLagKey } from "../src/services/deploy-lag";
 import { parseMirrorAlertTitle, sweepMirrorAlerts } from "../src/services/mirror-alert-sweep";
 import { raiseOpsAlert } from "../src/services/ops-alerts";
-import { SYSTEM_AUTHOR_ID, createIssue, listIssues } from "../src/storage/issues";
+import { createIssue, listIssues, SYSTEM_AUTHOR_ID } from "../src/storage/issues";
 import { upsertPushMirror } from "../src/storage/push-mirrors";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";

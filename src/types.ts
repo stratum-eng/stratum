@@ -7,6 +7,7 @@ import type { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
 import type { UsageMeter } from "./queue/usage-meter";
 import type { AppAuthorReason } from "./services/github-pr-author";
 import type { LoggerContext } from "./utils/logger";
+
 export type { LoggerContext };
 
 // Validation constants for namespace and slug fields
@@ -211,15 +212,11 @@ export interface ArtifactsNamespace {
 }
 
 interface AnalyticsEngineDataset {
-  writeDataPoint(data: {
-    blobs?: string[];
-    doubles?: number[];
-    indexes?: string[];
-  }): void;
+  writeDataPoint(data: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
 }
 
 // Re-export Queue types from Cloudflare
-export type { Queue, Message, MessageBatch } from "@cloudflare/workers-types";
+export type { Message, MessageBatch, Queue } from "@cloudflare/workers-types";
 
 export interface AiBinding {
   run(
@@ -907,9 +904,7 @@ export interface RunReviewMessage {
 /** What the `stratum-evaluations` queue carries. The optional `stratum-reviews`
  * queue carries only {@link RunReviewMessage}. */
 export type EvaluationQueueMessage =
-  | EvaluateChangeMessage
-  | RunReviewMessage
-  | AgentReviewQueueMessage;
+  EvaluateChangeMessage | RunReviewMessage | AgentReviewQueueMessage;
 
 // Import queue message types
 export interface ImportJobMessage {

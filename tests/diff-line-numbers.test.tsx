@@ -2,10 +2,10 @@ import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import type { ChangeComment } from "../src/storage/change-reviews";
 import {
-  DiffView,
-  LineCommentThreads,
   buildLineCommentThreads,
+  DiffView,
   diffLineAnchor,
+  LineCommentThreads,
   parseUnifiedDiff,
 } from "../src/ui/components/diff-view";
 

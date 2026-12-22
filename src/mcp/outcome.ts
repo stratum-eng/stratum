@@ -14,7 +14,7 @@
  * layer, so it is testable by handing it plain objects.
  */
 import type { SurfaceEventProperties } from "../analytics/events";
-import { type JsonRpcResponse, isJsonRpcRequest } from "./protocol";
+import { isJsonRpcRequest, type JsonRpcResponse } from "./protocol";
 
 export interface McpOutcome {
   level: "debug" | "info" | "warn";

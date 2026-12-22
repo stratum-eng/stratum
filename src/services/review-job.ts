@@ -39,14 +39,14 @@ import {
 import { nativeReviewFiles } from "../storage/native-reads";
 import { projectForChange } from "../storage/project-for-change";
 import {
-  OPEN_REVIEWER_JOB_STATUSES,
-  REVIEWER_JOB_SUPERSEDED_REASON,
-  type ReviewerJob,
   finishReviewerJob,
   finishReviewerJobStatement,
   getReviewerJob,
   listOverdueReviewerJobs,
   markReviewerJobRunning,
+  OPEN_REVIEWER_JOB_STATUSES,
+  REVIEWER_JOB_SUPERSEDED_REASON,
+  type ReviewerJob,
   releaseReviewerJob,
   rescheduleReviewerJob,
 } from "../storage/reviewer-jobs";
@@ -54,26 +54,26 @@ import { getWorkspace } from "../storage/state";
 import type { Change, Env, ProjectEntry, RunReviewMessage } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import {
-  DEFAULT_EVALUATOR_DEADLINE_MS,
-  EVALUATOR_DEADLINE_GRACE_MS,
-  type EvaluationRun,
-  PERMANENT_DIFF_CODES,
   billingContextFor,
   buildEvaluators,
   changeIntent,
   combineVerdict,
+  DEFAULT_EVALUATOR_DEADLINE_MS,
+  EVALUATOR_DEADLINE_GRACE_MS,
+  type EvaluationRun,
   evaluatorDeadlineMs,
+  PERMANENT_DIFF_CODES,
   runEvaluators,
   workspaceDiff,
 } from "./change-flow";
 import { recordReviewFinished } from "./change-notifications";
 import { finishBlockingReview } from "./evaluation-run";
 import {
-  type PlannedReview,
   incrementalReviewPolicy,
   loadPriorReview,
+  type PlannedReview,
   planIncrementalReview,
   reviewIdentity,
   stampReviews,

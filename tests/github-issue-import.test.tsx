@@ -21,7 +21,7 @@ import {
 import { authMiddleware } from "../src/middleware/auth";
 import { handleImportQueue } from "../src/queue/import-queue";
 import { issueImportNotice, issueImportRouter } from "../src/routes/issue-import";
-import { DELETED_USER_SENTINEL, anonymizeUserContributions } from "../src/storage/deletion";
+import { anonymizeUserContributions, DELETED_USER_SENTINEL } from "../src/storage/deletion";
 import { createIssueImportRun, getIssueImportRun } from "../src/storage/github-issue-import";
 import { listIssueComments } from "../src/storage/issue-comments";
 import { listIssueLabels } from "../src/storage/issue-labels";
@@ -451,7 +451,7 @@ describe("GitHub issue import job", () => {
         timestamp: new Date().toISOString(),
       };
       let most = 0;
-      for (;;) {
+      while (true) {
         queries = 0;
         const result = await processIssueImportMessage(ctx.env, body, logger);
         if (!result.success) throw result.error;

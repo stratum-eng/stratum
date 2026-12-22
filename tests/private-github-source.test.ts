@@ -67,10 +67,10 @@ import {
   resolveIssueReadToken,
 } from "../src/github/issue-import-credential";
 import {
-  PRIVATE_SOURCE_MESSAGE,
-  PRIVATE_SOURCE_REFUSED,
   checkPrivateSourceAccess,
   importPrivateSource,
+  PRIVATE_SOURCE_MESSAGE,
+  PRIVATE_SOURCE_REFUSED,
   privateSourceAuth,
 } from "../src/github/private-source";
 import { fetchGitHubBranch } from "../src/github/remote";

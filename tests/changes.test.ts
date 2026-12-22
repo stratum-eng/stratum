@@ -289,9 +289,9 @@ vi.mock("../src/storage/agents", () => ({
 
 import {
   CompositeEvaluator,
-  SecretScanEvaluator,
   diffTouchesProtectedConfig,
   loadPolicy,
+  SecretScanEvaluator,
 } from "../src/evaluation";
 import { resetCircuitBreakersForTests } from "../src/github/client";
 import { runPostMergeCheck } from "../src/merge/post-merge";
@@ -315,14 +315,14 @@ import { listChecksForChange } from "../src/storage/checks";
 import { isTargetDeleting } from "../src/storage/deletion";
 import { listEvalRuns, recordEvalRuns } from "../src/storage/eval-runs";
 import {
-  MergeConflictError,
-  type NodeFS,
   batchMergeStagedTrees,
   cloneRepo,
   freshRepoToken,
   getCommitLog,
   getDiffBetweenRepos,
+  MergeConflictError,
   mergeWorkspaceIntoProject,
+  type NodeFS,
   pushBranchToRemote,
   resolveLocalTip,
   rootEntryDiffers,
@@ -2902,7 +2902,7 @@ describe("POST /api/changes/:id/github-pr", () => {
     const calls = (match: (url: string) => boolean) =>
       fetchMock.mock.calls.filter((call) => match(String(call[0])));
     const sent = (call: unknown[] | undefined) =>
-      JSON.parse((call?.[1] as RequestInit).body as string) as Record<string, unknown>;
+      JSON.parse((call?.[1] as RequestInit | undefined)?.body as string) as Record<string, unknown>;
 
     beforeEach(() => {
       vi.mocked(getChange).mockResolvedValue({ success: true, data: evaluated });
@@ -3106,7 +3106,9 @@ describe("POST /api/changes/:id/github-pr", () => {
       "https://api.github.com/repos/acme/widgets/pulls",
       expect.objectContaining({ method: "POST" }),
     );
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.head).toBe("stratum/chg_abc123");
     expect(prPayload.base).toBe("develop"); // project's known default branch
     expect(prPayload.draft).toBe(true);
@@ -3528,9 +3530,9 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(res.status).toBe(200);
       // The owner, not the agent, is whose connection is looked for.
       expect(resolvePrAuthor).toHaveBeenLastCalledWith(env, "user_test", expect.anything());
-      expect(new Headers((prCalls()[0]?.[1] as RequestInit).headers).get("authorization")).toBe(
-        "Bearer ghu_tess",
-      );
+      expect(
+        new Headers((prCalls()[0]?.[1] as RequestInit | undefined)?.headers).get("authorization"),
+      ).toBe("Bearer ghu_tess");
       const body = (await res.json()) as { github: Record<string, unknown> };
       expect(body.github.openedAs).toBe("user");
     });
@@ -3553,7 +3555,7 @@ describe("POST /api/changes/:id/github-pr", () => {
           env,
         );
         expect(res.status).toBe(200);
-        const sent = JSON.parse((prCalls()[0]?.[1] as RequestInit).body as string);
+        const sent = JSON.parse((prCalls()[0]?.[1] as RequestInit | undefined)?.body as string);
         expect(sent.draft).toBe(true);
       }
     });
@@ -3571,7 +3573,7 @@ describe("POST /api/changes/:id/github-pr", () => {
       const promoteWith = (body: Record<string, unknown>) =>
         app.fetch(request("POST", "/api/changes/chg_abc123/github-pr", body, AGENT_AUTH), env);
       const sentDraft = () =>
-        JSON.parse((prCalls()[0]?.[1] as RequestInit).body as string).draft as boolean;
+        JSON.parse((prCalls()[0]?.[1] as RequestInit | undefined)?.body as string).draft as boolean;
 
       it("opens a ready pull request for a change whose gates passed", async () => {
         for (const body of [{}, { draft: false }]) {
@@ -3642,7 +3644,7 @@ describe("POST /api/changes/:id/github-pr", () => {
         expect(res.status).toBe(200);
         // One GraphQL call, and it marks ready: nothing was returned to draft.
         expect(draftConversions()).toHaveLength(1);
-        expect((draftConversions()[0]?.[1] as RequestInit).body as string).toContain(
+        expect((draftConversions()[0]?.[1] as RequestInit | undefined)?.body as string).toContain(
           "markPullRequestReadyForReview",
         );
         expect(recordGithubPrLink).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_abc123", {
@@ -3802,7 +3804,9 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(recordGithubPrLink).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_abc123", {
         githubPrDraft: true,
       });
-      expect(JSON.parse((draftConversions()[0]?.[1] as RequestInit).body as string)).toMatchObject({
+      expect(
+        JSON.parse((draftConversions()[0]?.[1] as RequestInit | undefined)?.body as string),
+      ).toMatchObject({
         variables: { id: "PR_42" },
       });
       expect(order).toEqual(["draft", "push"]);
@@ -4516,7 +4520,9 @@ describe("POST /api/changes/:id/github-pr", () => {
       "https://api.github.com/repos/imported/repo/pulls",
       expect.anything(),
     );
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.base).toBe("trunk"); // sourceDefaultBranch wins
     // The same resolved branch reaches the workspace clone.
     expect(cloneRepo).toHaveBeenCalledWith(
@@ -4538,7 +4544,9 @@ describe("POST /api/changes/:id/github-pr", () => {
     // reaches nothing. This case still earns its place alongside the SA-6 test
     // below: it is the only one pinning the clone ref and push localRef, which
     // must follow the fork's branch rather than the GitHub base.
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.base).toBe("develop");
     expect(cloneRepo).toHaveBeenCalledWith(
       mockWorkspace.remote,
@@ -4570,7 +4578,9 @@ describe("POST /api/changes/:id/github-pr", () => {
 
     const res = await promote({ base: "attacker-controlled" });
     expect(res.status).toBe(200);
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.base).toBe("trunk");
     expect(prPayload.base).not.toBe("attacker-controlled");
   });
@@ -4591,7 +4601,9 @@ describe("POST /api/changes/:id/github-pr", () => {
     const res = await promote();
 
     expect(res.status).toBe(200);
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.base).toBe("trunk");
     expect(prPayload.base).not.toBe("develop");
   });
@@ -4612,7 +4624,9 @@ describe("POST /api/changes/:id/github-pr", () => {
     const res = await promote();
 
     expect(res.status).toBe(200);
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.base).toBe("develop");
   });
 
@@ -4734,7 +4748,9 @@ describe("POST /api/changes/:id/github-pr", () => {
       withDefaultBranch(branch);
       const res = await promote();
       expect(res.status).toBe(200);
-      const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+      const prPayload = JSON.parse(
+        (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+      );
       expect(prPayload.base).toBe(branch);
     },
   );
@@ -4778,7 +4794,9 @@ describe("POST /api/changes/:id/github-pr", () => {
     withDefaultBranch("trunk");
     const res = await promote({ base: "release/1.2" });
     expect(res.status).toBe(200);
-    const prPayload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const prPayload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(prPayload.base).toBe("trunk");
   });
 

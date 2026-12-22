@@ -854,7 +854,7 @@ export class SpendGuard {
    * full set of reservations.
    */
   async acquire(): Promise<boolean> {
-    for (;;) {
+    while (true) {
       if (this.tryStart()) return true;
       if (this.inFlight === 0) return false;
       await new Promise<void>((resolve) => this.waiting.push(resolve));

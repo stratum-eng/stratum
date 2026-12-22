@@ -12,14 +12,14 @@ import type { LlmProvider, Message } from "../src/evaluation/llm-provider";
 import { parsePolicyContent } from "../src/evaluation/policy-loader";
 import {
   CHECKS_SYSTEM_RULE,
-  MAX_REVIEW_CHECKS,
-  MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
-  MAX_REVIEW_CHECK_PATHS,
-  MAX_REVIEW_CHECK_PATH_CHARS,
-  type ReviewCheck,
   formatCheckIssue,
+  MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
+  MAX_REVIEW_CHECK_PATH_CHARS,
+  MAX_REVIEW_CHECK_PATHS,
+  MAX_REVIEW_CHECKS,
   neutralizeCheckLines,
   parseCheckIssue,
+  type ReviewCheck,
   resolveCheckAnswers,
   schemaWithChecks,
 } from "../src/evaluation/review-checks";

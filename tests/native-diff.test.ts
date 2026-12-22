@@ -10,15 +10,15 @@
  */
 import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type NodeFS, getDiffBetweenRepos } from "../src/storage/git-ops";
+import { getDiffBetweenRepos, type NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import {
-  DiffReadBudget,
-  MAX_DIFF_BLOB_READS,
-  NATIVE_DIFF_UNAVAILABLE,
   compareTrees,
+  DiffReadBudget,
   getDiffBetweenReposNative,
   getDiffBetweenReposPreferNative,
+  MAX_DIFF_BLOB_READS,
+  NATIVE_DIFF_UNAVAILABLE,
   pendingDiffBuilds,
 } from "../src/storage/native-diff";
 import type {

@@ -10,6 +10,7 @@ import {
   parsePolicyContent,
 } from "../src/evaluation/policy-loader";
 import {
+  compilePathGlob,
   GUIDANCE_CLOSE,
   GUIDANCE_OPEN,
   MAX_PATH_INSTRUCTIONS,
@@ -17,7 +18,6 @@ import {
   MAX_REVIEW_GUIDANCE_CHARS,
   MAX_REVIEW_INSTRUCTIONS_CHARS,
   REVIEW_FILE_PATH,
-  compilePathGlob,
   renderReviewGuidance,
   sanitizeReviewConfig,
   withReviewFile,

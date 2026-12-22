@@ -14,11 +14,11 @@ import {
   type ExecutorConfig,
   GIT_HOST,
   INSTANCE_TYPES,
+  instanceRank,
+  parseOrigin,
   REVIEW_GATEWAY_HOST,
   type ReviewConfigResult,
   type ReviewSandboxMode,
-  instanceRank,
-  parseOrigin,
 } from "./config";
 
 export interface JobStep {

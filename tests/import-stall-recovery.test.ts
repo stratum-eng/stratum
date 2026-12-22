@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  STALLED_THRESHOLD_MS,
   createImportJob,
   getImportById,
   recoverStalledImport,
+  STALLED_THRESHOLD_MS,
 } from "../src/storage/imports";
 import type { ImportStatus } from "../src/types";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";

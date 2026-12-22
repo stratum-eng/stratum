@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchBarVerdict } from "./launch-bar";
 import {
+  barRecallByRound,
   LAUNCH_BAR_COLUMNS,
   type LaunchBarRun,
-  barRecallByRound,
   launchBarRow,
   launchBarRunsHeader,
   recordLaunchBarRow,

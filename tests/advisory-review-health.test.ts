@@ -15,10 +15,10 @@ import {
   ADVISORY_UNFINISHED_MIN_COUNT,
   CANARY_SOUND_DIFF,
   CANARY_UNSOUND_DIFF,
-  EVALUATION_HEALTH_ALERT_TITLE,
-  SPEND_LIMIT_CAUSE,
   countUnfinishedAdvisoryReviews,
+  EVALUATION_HEALTH_ALERT_TITLE,
   runEvaluationHealthCheck,
+  SPEND_LIMIT_CAUSE,
   unfinishedReviewCause,
 } from "../src/services/evaluation-health";
 import { listIssues } from "../src/storage/issues";

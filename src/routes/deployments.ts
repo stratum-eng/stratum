@@ -32,29 +32,29 @@ import { Hono } from "hono";
 import type { DeployQueueMessage } from "../deploy/runner";
 import { recordDeployRequest } from "../queue/deploy-queue";
 import { ciExecutorConfig, fetchCiLog } from "../services/ci-executor";
-import { MAX_DEPLOY_REPORT_BODY_BYTES, applyDeployReport } from "../services/deploy-reports";
+import { applyDeployReport, MAX_DEPLOY_REPORT_BODY_BYTES } from "../services/deploy-reports";
 import { recordAudit } from "../storage/audit";
 import {
+  approveDeployment,
   DEPLOYMENT_STATUSES,
   type Deployment,
   type DeploymentStatus,
-  PIPELINE_TARGET,
-  TERMINAL_DEPLOYMENT_STATUSES,
-  UNRESOLVED_TARGET,
-  approveDeployment,
   findDeploymentById,
   insertDeployment,
   listDeployments,
   nextDeploymentAttempt,
+  PIPELINE_TARGET,
+  TERMINAL_DEPLOYMENT_STATUSES,
+  UNRESOLVED_TARGET,
 } from "../storage/deployments";
 import {
   DEPLOY_SECRET_KEY_MISSING,
-  MAX_SECRET_VALUE_BYTES,
-  type ProjectSecretSummary,
-  SECRET_NAME_PATTERN,
   deleteSecret,
   listSecretNames,
+  MAX_SECRET_VALUE_BYTES,
+  type ProjectSecretSummary,
   putSecret,
+  SECRET_NAME_PATTERN,
 } from "../storage/project-secrets";
 import { getProjectById, getProjectByPath } from "../storage/state";
 import type { CredentialBinding, Env, ProjectEntry } from "../types";
@@ -68,7 +68,7 @@ import {
 } from "../utils/authz";
 import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { deploymentForViewer } from "../utils/reader-views";
 import { readJsonWithLimit, readTextWithLimit } from "../utils/request-body";
 import {
@@ -1109,7 +1109,7 @@ deployCallback.post("/:id", async (c) => {
 });
 
 export {
-  projectApp as projectDeploymentsRouter,
-  deploymentApp as deploymentsRouter,
   deployCallback as deployCallbackRouter,
+  deploymentApp as deploymentsRouter,
+  projectApp as projectDeploymentsRouter,
 };

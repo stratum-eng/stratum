@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  PROXY_PREFIX,
-  SDK_PATH,
-  type WebAnalyticsInput,
   browserAnalyticsEnabled,
   isSelfReferential,
+  PROXY_PREFIX,
   resolvePostHogRegion,
+  SDK_PATH,
+  type WebAnalyticsInput,
   webAnalyticsConfig,
 } from "../src/analytics/web";
 import { isPostHogProxyPath, isPostHogSdkPath } from "../src/routes/posthog-proxy";

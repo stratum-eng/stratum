@@ -32,12 +32,12 @@ import { checkSignupAdmission } from "../beta/signup-access";
 import { getAgentSignupEmail } from "../email/templates";
 import {
   type AgentSignup,
-  MAX_USER_CODE_ATTEMPTS,
   approveAgentSignupRelease,
   claimAgentSignupForCollection,
   createAgentSignup,
   generateUserCode,
   getAgentSignupByPollToken,
+  MAX_USER_CODE_ATTEMPTS,
   recordAgentSignupAgent,
 } from "../storage/agent-signups";
 import { createAgent } from "../storage/agents";
@@ -46,7 +46,7 @@ import { createMagicLink } from "../storage/magic-links";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import { getUserByEmail, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { validateUsername } from "../utils/username-validation";
 import { validateEmail } from "../utils/validation";

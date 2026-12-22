@@ -147,7 +147,12 @@ export const GitHubAppSetupPage: FC<Props> = ({
       <p class="setup-intro">
         Link an installation to a Stratum account, and that account's projects push branches, open
         pull requests and report evaluations on its repositories as the GitHub App.{" "}
-        <a href={DOCS_URL} target="_blank" rel="noopener noreferrer">
+        <a
+          href={DOCS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Learn more about GitHub App installations"
+        >
           Learn more
         </a>
       </p>

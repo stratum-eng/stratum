@@ -10,10 +10,10 @@ import {
   setIssueLabels,
 } from "../storage/issue-labels";
 import {
-  type Issue,
-  type IssueStatus,
   createIssue,
   getIssueByNumber,
+  type Issue,
+  type IssueStatus,
   listIssues,
   updateIssue,
 } from "../storage/issues";
@@ -25,8 +25,8 @@ import {
   credentialBindingFrom,
   refuseProjectAccess,
 } from "../utils/authz";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import {
   badRequest,

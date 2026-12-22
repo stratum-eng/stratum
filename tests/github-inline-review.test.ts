@@ -1,16 +1,16 @@
 import type { D1Database, KVNamespace } from "@cloudflare/workers-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type ReviewFinding, formatFinding } from "../src/evaluation/review-findings";
+import { formatFinding, type ReviewFinding } from "../src/evaluation/review-findings";
 import type { ReviewThreadSummary } from "../src/github/client";
 import {
   AGENT_REVIEW_VOICE,
-  type InlineReviewClient,
-  MAX_INLINE_COMMENTS,
   anchorLine,
   commentableLines,
   findingFingerprint,
+  type InlineReviewClient,
   inertText,
   inlineCommentBody,
+  MAX_INLINE_COMMENTS,
   markedFingerprints,
   parseFindingLine,
   postInlineReview,

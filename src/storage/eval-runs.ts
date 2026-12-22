@@ -1,12 +1,12 @@
 import {
+  outcomeToStore,
   type ReviewOutcomeKind,
   type StoredReviewOutcome,
-  outcomeToStore,
 } from "../evaluation/advisory";
 import type { EvalResult, InlineReviewSetting, ReviewCoverage } from "../evaluation/types";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 export interface EvalRun {
   id: string;

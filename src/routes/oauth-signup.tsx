@@ -2,22 +2,22 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  TELEMETRY_CONSENT_FIELD,
   newAccountTelemetryOptOut,
+  TELEMETRY_CONSENT_FIELD,
   telemetryConsentAtSignup,
   telemetryConsentGiven,
 } from "../analytics/consent";
 import type { AuthKind } from "../analytics/events";
 import { betaGateEnabled } from "../beta/gate";
 import {
-  MAX_VERIFIED_EMAILS,
-  type SignupAdmission,
-  type SignupIdentity,
   checkSignupAdmission,
   claimSignupAdmission,
   inviteOnlySignup,
+  MAX_VERIFIED_EMAILS,
   recordSignupAdmission,
   releaseSignupAdmission,
+  type SignupAdmission,
+  type SignupIdentity,
 } from "../beta/signup-access";
 import { enforceSameOrigin } from "../middleware/csrf";
 import { completeBrowserSignIn } from "../services/second-factor";
@@ -47,7 +47,7 @@ import { legalPagesEnabled, termsVersionAtSignup } from "../ui/legal";
  * existing account is untouched: the callbacks still finish those themselves.
  */
 import { getWaitUntil } from "../utils/execution-ctx";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { consumePostLoginRedirect } from "../utils/post-login-redirect";
 import { sanitizeUsername, validateUsername } from "../utils/username-validation";
 import {

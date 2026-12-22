@@ -1,9 +1,9 @@
 import { type Context, Hono } from "hono";
 import { enforceSameOrigin } from "../middleware/csrf";
 import {
-  type PendingSignIn,
   clearPendingSignIn,
   mintBrowserSession,
+  type PendingSignIn,
   readPendingSignIn,
   recordPendingFailure,
   recoveryCodeCandidates,
@@ -28,7 +28,7 @@ import { SourceFooter } from "../ui/components/source-footer";
 import { StylesheetLinks } from "../ui/stylesheet";
 import { WEBAUTHN_CLIENT_SCRIPT } from "../ui/webauthn-client";
 import { auditAuthFailure } from "../utils/auth-audit";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 
 /**

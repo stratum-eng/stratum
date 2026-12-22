@@ -78,17 +78,17 @@ import { AI_LIMIT_REACHED_REASON } from "../src/evaluation/ai-limit";
 import {
   DEFAULT_LLM_TIMEOUT_MS,
   DEFAULT_MODEL_LLM_TIMEOUT_MS,
-  MAX_ASYNC_REVIEW_TIMEOUT_MS,
   llmReviewDeadlineMs,
   llmTimeoutMs,
+  MAX_ASYNC_REVIEW_TIMEOUT_MS,
 } from "../src/evaluation/limits";
 import type { EvalPolicy } from "../src/evaluation/types";
 import worker from "../src/index";
 import { evaluatorDeadlineMs } from "../src/services/change-flow";
 import {
-  REVIEW_JOB_START_ALLOWANCE_MS,
   asyncReviewTimeoutMs,
   llmReviewer,
+  REVIEW_JOB_START_ALLOWANCE_MS,
   reviewJobDeadline,
   sweepOverdueReviewerJobs,
 } from "../src/services/review-job";

@@ -9,9 +9,9 @@ import { privateSourceAuth } from "../github/private-source";
 import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import { isTargetDeleting } from "../storage/deletion";
 import {
-  type SubmoduleContentReport,
   cloneRepo,
   freshRepoToken,
+  type SubmoduleContentReport,
   scanForSubmoduleContent,
   submoduleUnsupportedError,
 } from "../storage/git-ops";
@@ -38,13 +38,14 @@ import type {
   GitProvider,
   ImportJobMessage,
   IssueImportJobMessage,
+  Message,
+  MessageBatch,
   ProjectEntry,
   SyncJobMessage,
 } from "../types";
-import type { Message, MessageBatch } from "../types";
 import { projectDefaultBranch } from "../types";
 import { escapeHtml } from "../utils/html";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { DEFAULT_CLONE_DEPTH, MAX_CLONE_DEPTH } from "../utils/validation";
 import { emitEvent } from "./events";
 

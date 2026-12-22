@@ -4,10 +4,10 @@ const tokenMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/github/app-auth", () => ({ resolveGitHubToken: tokenMock }));
 
 import {
-  MIN_GAP_MS,
-  WORKSHOP_DISPATCH_KEY,
   dispatchWorkshop,
   inWorkshopHours,
+  MIN_GAP_MS,
+  WORKSHOP_DISPATCH_KEY,
   workshopTarget,
 } from "../src/services/workshop-dispatch";
 import type { Env, ProjectEntry } from "../src/types";

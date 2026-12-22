@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 // the real file rather than only fixtures. Imported raw (not via node:fs) to keep
 // this suite type-checking under the Workers tsconfig.
 import REAL_CHANGELOG from "../CHANGELOG.md?raw";
-import REAL_LOCKFILE from "../package-lock.json?raw";
 import REAL_MANIFEST from "../package.json?raw";
+import REAL_LOCKFILE from "../package-lock.json?raw";
 import {
   compareVersions,
   cutRelease,

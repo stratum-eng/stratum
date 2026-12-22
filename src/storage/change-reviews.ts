@@ -2,7 +2,7 @@ import type { Change } from "../types";
 import { AppError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 export interface ChangeComment {
   id: string;

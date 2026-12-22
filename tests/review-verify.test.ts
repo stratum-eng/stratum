@@ -10,12 +10,12 @@ import type { ReviewFileSource } from "../src/evaluation/review-context";
 import type { ReviewFinding } from "../src/evaluation/review-findings";
 import { sanitizeReviewConfig } from "../src/evaluation/review-guidance";
 import {
-  VERIFY_BATCH_SIZE,
-  VERIFY_SYSTEM_PROMPT,
   buildVerifyMessages,
   diffSectionFor,
   excerptFor,
   parseVerifyAnswer,
+  VERIFY_BATCH_SIZE,
+  VERIFY_SYSTEM_PROMPT,
 } from "../src/evaluation/review-verify";
 import type { EvalPolicy } from "../src/evaluation/types";
 import { parseReview } from "../src/storage/eval-runs";

@@ -32,6 +32,7 @@ const OverrideList: FC<{ row: FlagRow }> = ({ row }) =>
   row.overrides.length === 0 ? (
     <span class="text-muted">None</span>
   ) : (
+    // biome-ignore lint/complexity/noUselessFragments: an FC returns one node, not the array map() gives
     <>
       {row.overrides.map((override) => (
         <div key={`${override.scope}:${override.target}`}>

@@ -56,12 +56,7 @@ export const INCOMPLETE_REVIEW_REASON_PREFIXES = [
  *   still to come.
  */
 export type ReviewOutcomeKind =
-  | "passed"
-  | "failed"
-  | "would_pass"
-  | "would_block"
-  | "incomplete"
-  | "pending";
+  "passed" | "failed" | "would_pass" | "would_block" | "incomplete" | "pending";
 
 export interface ReviewOutcome {
   kind: ReviewOutcomeKind;

@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  STALLED_THRESHOLD_MS,
   cancelImportJob,
   cleanupOldImports,
   createImportJob,
@@ -13,6 +12,7 @@ import {
   isImportCancelled,
   listActiveImports,
   recoverStalledImport,
+  STALLED_THRESHOLD_MS,
   updateImportProgress,
   updateImportProgressById,
   updateImportStatus,

@@ -1,6 +1,6 @@
 import {
-  type EnforcementSubject,
   checkMeter,
+  type EnforcementSubject,
   resolveEnforcementSubject,
   settleMeter,
 } from "../billing/enforcement";
@@ -15,65 +15,65 @@ import { AI_LIMIT_REACHED_REASON, AiLimitReachedError } from "./ai-limit";
 import { diffFilePaths, numberDiffLines } from "./diff-lines";
 import {
   LLM_REVIEW_CONCURRENCY,
-  MAX_LLM_REVIEW_PARTS,
   llmDiffWindowChars,
   llmMaxOutputTokens,
   llmReviewBudgetChars,
   llmReviewDeadlineMs,
   llmTimeoutMs,
+  MAX_LLM_REVIEW_PARTS,
 } from "./limits";
 import type { CallTicket, LlmProvider, LlmResponse, Message } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
 import {
   CHECKS_SYSTEM_RULE,
-  type ReviewCheckResult,
   checkBlocks,
   failedChecks,
   formatCheckIssue,
   neutralizeCheckLines,
+  type ReviewCheckResult,
   resolveCheckAnswers,
   schemaWithChecks,
 } from "./review-checks";
 import {
   CONTEXT_SYSTEM_RULE,
-  type ReviewContextMaterial,
-  type ReviewFileSource,
   gatherReviewContext,
   partContextBudget,
+  type ReviewContextMaterial,
+  type ReviewFileSource,
   renderReviewContext,
   reviewContextChars,
 } from "./review-context";
 import {
   DEFAULT_EXPLORE_LIMITS,
+  describeRequests,
   type ExploreRequest,
   ExploreSession,
-  describeRequests,
   embeddedVerdict,
   exploreSystemRule,
   parseExploreRequests,
 } from "./review-explore";
 import {
-  type FindingSeverity,
-  type ReviewFinding,
-  VERDICT_SCHEMA,
   blocks,
   dropCutFileClaims,
   dropRepeatedFindings,
   dropUndefinedNameClaims,
+  type FindingSeverity,
   formatFinding,
   parseVerdict,
+  type ReviewFinding,
   sortFindings,
   undefinedNameClaimPaths,
+  VERDICT_SCHEMA,
 } from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
-import { type CutFile, type ReviewPlan, planReview } from "./review-plan";
+import { type CutFile, planReview, type ReviewPlan } from "./review-plan";
 import {
+  buildVerifyMessages,
   type DroppedFinding,
+  parseVerifyAnswer,
   VERIFY_BATCH_SIZE,
   VERIFY_SCHEMA,
   type VerifyDecision,
-  buildVerifyMessages,
-  parseVerifyAnswer,
   verifyMaxOutputTokens,
 } from "./review-verify";
 import { sanitizePolicy } from "./sanitize-policy";
@@ -1255,7 +1255,7 @@ export class LLMEvaluator implements Evaluator {
     let conversation = messages;
     const transcript: string[] = [];
     let spent: CostSample | undefined;
-    for (;;) {
+    while (true) {
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) {
         logger.warn("LLM evaluation timed out while exploring, failing closed", {

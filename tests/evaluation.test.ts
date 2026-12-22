@@ -38,13 +38,12 @@ vi.mock("../src/utils/validation", async (importOriginal) => {
 import { readFileFromRepo } from "../src/storage/git-ops";
 import { validateWebhookUrl } from "../src/utils/validation";
 import { repoWithFiles } from "./helpers/repo-files";
+
 const mockReadFileFromRepo = vi.mocked(readFileFromRepo);
 const mockValidateWebhookUrl = vi.mocked(validateWebhookUrl);
 
 function makeDiff(
-  opts: {
-    files?: Array<{ path: string; addedLines?: number; removedLines?: number }>;
-  } = {},
+  opts: { files?: Array<{ path: string; addedLines?: number; removedLines?: number }> } = {},
 ): string {
   const files = opts.files ?? [{ path: "src/index.ts", addedLines: 3, removedLines: 1 }];
   return files

@@ -4,9 +4,9 @@ import { numberDiffLines } from "../src/evaluation/diff-lines";
 import {
   DEFAULT_LLM_DIFF_WINDOW_CHARS,
   LLM_REVIEW_CONCURRENCY,
+  llmReviewBudgetChars,
   MAX_LLM_REVIEW_CHARS,
   MAX_LLM_REVIEW_PARTS,
-  llmReviewBudgetChars,
 } from "../src/evaluation/limits";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import type { LlmProvider, LlmResponse, Message } from "../src/evaluation/llm-provider";
@@ -15,7 +15,7 @@ import { sanitizeLlmConfig } from "../src/evaluation/policy-loader";
 import type { EvalPolicy, LlmEvaluatorConfig } from "../src/evaluation/types";
 import { ExternalServiceError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
-import { type Result, err, ok } from "../src/utils/result";
+import { err, ok, type Result } from "../src/utils/result";
 
 const logger: Logger = {
   trace: vi.fn(),

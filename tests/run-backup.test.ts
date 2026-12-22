@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RepoSnapshot } from "../src/backup/repo-snapshot";
 import type { BackupDeps } from "../src/backup/run-backup";
 import { runBackup } from "../src/backup/run-backup";
-import { RUN_MANIFEST_KEY, getBlob } from "../src/storage/backup-store";
+import { getBlob, RUN_MANIFEST_KEY } from "../src/storage/backup-store";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
 import { ok } from "../src/utils/result";

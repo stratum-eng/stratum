@@ -12,7 +12,7 @@
  */
 import type { Context } from "hono";
 import type { Env } from "../types";
-import { type Logger, type LoggerContext, createLogger } from "./logger";
+import { createLogger, type Logger, type LoggerContext } from "./logger";
 
 /** Use this instead of `createLogger` in a route so its lines share the middleware's
  * request id and can be joined with the middleware's own warnings. `extra` narrows

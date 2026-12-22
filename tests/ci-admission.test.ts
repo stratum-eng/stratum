@@ -6,8 +6,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { CI_INSTANCE_USD_PER_MINUTE, ciPriceTable } from "../src/services/ci-executor";
 import {
-  CHECK_SUMMARY_SUPERSEDED,
   admitCiJob,
+  CHECK_SUMMARY_SUPERSEDED,
   ciMinutesByInstanceSince,
   ciMinutesUsedSince,
   createCheckRuns,

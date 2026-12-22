@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  dailyQueueWaitSummary,
   QUEUE_WAIT_ALERT_MS,
   QUEUE_WAIT_ALERT_TITLE,
   QUEUE_WAIT_CLEAR_MS,
   QUEUE_WAIT_MIN_RUNS,
   QUEUE_WAIT_RETENTION_DAYS,
-  dailyQueueWaitSummary,
   runQueueWaitCheck,
 } from "../src/services/evaluation-queue-health";
 import { queueWaitStatsSince, recordQueueWait } from "../src/storage/evaluation-queue-waits";

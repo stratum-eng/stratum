@@ -3,14 +3,13 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { captureAuthCompleted } from "../analytics/auth";
 import type { AuthKind, AuthProvider } from "../analytics/events";
 import { recordAudit } from "../storage/audit";
-import { type SessionSecondFactor, createSession, sessionCreatedAtMs } from "../storage/sessions";
-import { countPasskeys, replaceRecoveryCodes } from "../storage/webauthn";
-import { RECOVERY_CODE_COUNT } from "../storage/webauthn";
+import { createSession, type SessionSecondFactor, sessionCreatedAtMs } from "../storage/sessions";
+import { countPasskeys, RECOVERY_CODE_COUNT, replaceRecoveryCodes } from "../storage/webauthn";
 import type { Env } from "../types";
 import { hashToken } from "../utils/crypto";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * The browser sign-in funnel, and the second-factor gate inside it (#256).

@@ -6,7 +6,7 @@ import type { Env } from "../types";
 import { type Cidr, formatCidr, ipInRanges, parseCidr } from "../utils/cidr";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 declare module "hono" {
   interface ContextVariableMap {

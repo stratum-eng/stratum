@@ -15,7 +15,7 @@ import { ErrorPage } from "../ui/pages/error";
 import { SecurityPage, type SessionSummary } from "../ui/pages/security";
 import type { SettingsNotice, SettingsUser } from "../ui/pages/settings";
 import { hashToken } from "../utils/crypto";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 
 /**
  * `/settings/security` — the server-rendered passkey page (#256). Mounted

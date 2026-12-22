@@ -28,8 +28,8 @@
  */
 import {
   type FrozenMergeOutcome,
-  type MergeFreezeCode,
   frozenMergeOutcome,
+  type MergeFreezeCode,
 } from "../storage/merge-freezes";
 import type { Env } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";

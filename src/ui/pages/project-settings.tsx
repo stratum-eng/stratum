@@ -9,9 +9,9 @@ import type { PushMirrorView } from "../../routes/mirror";
 import type { ResyncNotice } from "../../routes/resync";
 import type { CiMinutesView } from "../../services/ci-executor";
 import {
-  REPO_SIZE_WARN_RATIO,
   artifactsRepoLimitBytes,
   formatRepoBytes,
+  REPO_SIZE_WARN_RATIO,
 } from "../../services/import-size-check";
 import type { IssueImportRun } from "../../storage/github-issue-import";
 import { MERGE_FREEZE_REASON_MAX, type MergeFreezeView } from "../../storage/merge-freezes";

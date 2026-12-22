@@ -36,16 +36,16 @@
  * Nothing about the person's address or the findings' text is logged.
  */
 import { getChangeNotificationEmail } from "../email/templates";
-import { REVIEW_FINISHED_EVENT_TYPE, nudgeEvent } from "../queue/events";
+import { nudgeEvent, REVIEW_FINISHED_EVENT_TYPE } from "../queue/events";
 import { getChange } from "../storage/changes";
 import { listEvalRuns } from "../storage/eval-runs";
 import { type EventRecord, insertEvent } from "../storage/events";
 import { projectForChange } from "../storage/project-for-change";
 import { getUser } from "../storage/users";
-import { type Change, type Env, type User, projectDisplayName } from "../types";
-import { UNBOUND, canReadProject } from "../utils/authz";
+import { type Change, type Env, projectDisplayName, type User } from "../types";
+import { canReadProject, UNBOUND } from "../utils/authz";
 import type { Logger } from "../utils/logger";
-import { type ChangeNotificationKind, buildUnsubscribeUrl } from "./unsubscribe-links";
+import { buildUnsubscribeUrl, type ChangeNotificationKind } from "./unsubscribe-links";
 
 export type { ChangeNotificationKind } from "./unsubscribe-links";
 

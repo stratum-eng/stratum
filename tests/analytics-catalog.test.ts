@@ -6,12 +6,12 @@ import FAQ from "../docs/user-guide/faq.md?raw";
 import {
   ALL_EVENT_NAMES,
   DOMAIN_EVENT_NAMES,
-  SURFACE_EVENT_NAMES,
-  WEB_EVENT_NAMES,
   domainEventName,
   domainEventProperties,
   importSourceProvider,
+  SURFACE_EVENT_NAMES,
   surfaceForRoute,
+  WEB_EVENT_NAMES,
 } from "../src/analytics/events";
 import { bootstrapScript } from "../src/analytics/web-snippet";
 import type { EventRecord } from "../src/storage/events";

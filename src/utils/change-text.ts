@@ -5,7 +5,7 @@
  * route, the edit route and the MCP tools behind both) and they must agree on
  * what is accepted.
  */
-import { type Result, err, ok } from "./result";
+import { err, ok, type Result } from "./result";
 
 export const MAX_CHANGE_TITLE_LENGTH = 200;
 /** Matches the cap on a change comment. */

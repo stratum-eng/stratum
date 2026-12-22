@@ -1,12 +1,12 @@
 import {
   FALLBACK_DEFAULT_BRANCH,
-  type ProviderAuthEnv,
-  type TreeFile,
-  type TreeSizes,
   getProvider,
   githubProvider,
+  type ProviderAuthEnv,
   parseRepoUrl,
   resolveAuthConfig,
+  type TreeFile,
+  type TreeSizes,
 } from "../storage/git-providers";
 /**
  * Checks a repository against Cloudflare Artifacts' limits before Stratum

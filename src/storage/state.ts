@@ -1,7 +1,7 @@
 import type { ProjectEntry, WorkspaceEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { artifactsRepoNameFromRemote } from "./git-ops";
 import { WORKSPACE_PREFIX, workspaceEntryKey } from "./workspace-key";
 
@@ -38,7 +38,7 @@ async function mapBounded<T, R>(
 async function listAllKeyNames(kv: KVNamespace, prefix: string): Promise<string[]> {
   const names: string[] = [];
   let cursor: string | undefined;
-  for (;;) {
+  while (true) {
     const page = await kv.list(cursor ? { prefix, cursor } : { prefix });
     for (const key of page.keys) names.push(key.name);
     if (page.list_complete) break;

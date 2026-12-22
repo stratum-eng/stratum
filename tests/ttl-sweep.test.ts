@@ -25,13 +25,13 @@ function setup(
   artifactsDelete?: (name: string) => Promise<void>,
 ) {
   const { db, raw } = makeSqliteD1();
-  changes.forEach((c, i) =>
+  changes.forEach((c, i) => {
     raw
       .prepare(
         "INSERT INTO changes (id, project, project_id, workspace, status) VALUES (?, '@acme/app', ?, ?, ?)",
       )
-      .run(`chg_${i}`, c.projectId === undefined ? PROJECT : c.projectId, c.workspace, c.status),
-  );
+      .run(`chg_${i}`, c.projectId === undefined ? PROJECT : c.projectId, c.workspace, c.status);
+  });
   const kv = makeFakeKV();
   if (onKvDelete) {
     const del = kv.delete.bind(kv);

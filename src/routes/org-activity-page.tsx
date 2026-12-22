@@ -24,7 +24,7 @@ import { OrgActivityPage, type OrgActivityProject } from "../ui/pages/org-activi
 import { canReadProject, canWriteProject, credentialBindingFrom } from "../utils/authz";
 import { NotFoundError } from "../utils/errors";
 import { createLogger } from "../utils/logger";
-import { WRITER_ONLY_EVENT_TYPES, eventsForViewer } from "../utils/reader-views";
+import { eventsForViewer, WRITER_ONLY_EVENT_TYPES } from "../utils/reader-views";
 import { changeTitlesById } from "./ui";
 
 type AppContext = Context<{ Bindings: Env }>;

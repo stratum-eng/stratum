@@ -43,13 +43,13 @@
 import { emitEvent } from "../queue/events";
 import { raiseOpsAlert, resolveOpsAlert } from "../services/ops-alerts";
 import { recordAudit } from "../storage/audit";
-import { type NodeFS, cloneRepo, fetchRemoteTag, resolveLocalTip } from "../storage/git-ops";
+import { cloneRepo, fetchRemoteTag, type NodeFS, resolveLocalTip } from "../storage/git-ops";
 import {
-  type PushMirror,
   claimPushLease,
   getPushMirror,
   hasPendingPush,
   listDuePushMirrors,
+  type PushMirror,
   recordPushDiverged,
   recordPushFailure,
   recordPushSuccess,

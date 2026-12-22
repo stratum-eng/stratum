@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  SessionExpiredError,
   assertSecureHost,
   discover,
   expiresAtFrom,
   listenForCallback,
   refreshTokens,
+  SessionExpiredError,
 } from "../src/oauth.js";
 
 afterEach(() => {

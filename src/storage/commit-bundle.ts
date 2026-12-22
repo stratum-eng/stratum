@@ -20,7 +20,7 @@ import { Inflate } from "pako";
 import { pathProblem } from "../utils/commit-paths";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
 
 /** The most a bundle's objects may hold once inflated, all together. */
@@ -172,7 +172,7 @@ function readDeltaVarint(bytes: Uint8Array, at: number): { value: number; next: 
   let value = 0;
   let scale = 1;
   let i = at;
-  for (;;) {
+  while (true) {
     if (i >= bytes.length) throw new BundleError("a delta's header is truncated");
     const byte = bytes[i++] as number;
     value += (byte & 0x7f) * scale;

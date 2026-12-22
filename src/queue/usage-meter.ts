@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { type CountKey, UNLIMITED } from "../billing/entitlements";
 import type { MeterKey } from "../storage/usage";
 import type { Env } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 
 /**
  * The monthly counters, all of them, under one key: `{ period, counts }`.

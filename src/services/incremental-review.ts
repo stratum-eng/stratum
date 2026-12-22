@@ -23,17 +23,17 @@ import { diffFilePaths } from "../evaluation/diff-lines";
  * only smaller.
  */
 import {
-  LLMEvaluator,
-  MAX_PRIOR_FINDINGS,
   intentBlock,
+  LLMEvaluator,
   llmThreshold,
+  MAX_PRIOR_FINDINGS,
 } from "../evaluation/llm-evaluator";
 import {
-  type ReviewCheck,
-  type ReviewCheckResult,
   checkBlocks,
   formatCheckIssue,
   parseCheckIssue,
+  type ReviewCheck,
+  type ReviewCheckResult,
 } from "../evaluation/review-checks";
 import { compilePathGlob } from "../evaluation/review-guidance";
 import type {
@@ -42,8 +42,8 @@ import type {
   EvalResult,
   IncrementalReviewInput,
 } from "../evaluation/types";
-import { listEvalRuns } from "../storage/eval-runs";
 import type { EvalRun } from "../storage/eval-runs";
+import { listEvalRuns } from "../storage/eval-runs";
 import { buildReviewDelta } from "../storage/review-delta";
 import type { ArtifactsNamespace } from "../types";
 import type { Logger } from "../utils/logger";

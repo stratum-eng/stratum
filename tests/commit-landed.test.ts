@@ -48,7 +48,7 @@ import {
   applyCommitPatches,
 } from "../src/storage/commit-edits";
 import { commitLanded } from "../src/storage/commit-landed";
-import { type NodeFS, commitAndPush } from "../src/storage/git-ops";
+import { commitAndPush, type NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { Env, ProjectEntry } from "../src/types";
 import { createLogger } from "../src/utils/logger";

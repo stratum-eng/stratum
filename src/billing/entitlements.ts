@@ -44,7 +44,7 @@ import { METER_KEYS, type MeterKey } from "../storage/usage";
 import type { Env } from "../types";
 import { type AppError, ValidationError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** A gauge counted on demand, not a monthly flow — there is no `private_projects` meter. */
 export type CountKey = "private_projects";

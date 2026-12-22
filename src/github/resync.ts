@@ -29,8 +29,8 @@
 import git from "isomorphic-git";
 import {
   type BranchFastForwardPush,
-  type NodeFS,
   cloneRepo,
+  type NodeFS,
   pushBranchFastForward,
   resolveLocalTip,
 } from "../storage/git-ops";
@@ -39,12 +39,12 @@ import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, fromPromise } from "../utils/result";
+import { fromPromise, type Result } from "../utils/result";
 import type { GitHubAuthEnv } from "./app-auth";
 import {
+  fetchGitHubBranch,
   type GitHubRemote,
   type GitHubRepoRef,
-  fetchGitHubBranch,
   listGitHubRefs,
   openGitHubRemote,
   parseGitHubRepo,

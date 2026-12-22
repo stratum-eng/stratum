@@ -6,13 +6,13 @@ import {
 import {
   CompositeEvaluator,
   DiffEvaluator,
+  diffTouchesProtectedConfig,
   LLMEvaluator,
+  loadPolicy,
   SandboxEvaluator,
   SecretScanEvaluator,
   WebhookEvaluator,
   WorkersAiProvider,
-  diffTouchesProtectedConfig,
-  loadPolicy,
 } from "../evaluation";
 import { ADVISORY_WOULD_FAIL, advisoryResult } from "../evaluation/advisory";
 import { diffFilePaths } from "../evaluation/diff-lines";
@@ -67,8 +67,8 @@ import { err, ok } from "../utils/result";
 import { cacheEvaluatedDiff } from "./change-diff";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
 import {
-  type PriorReview,
   incrementalReviewPolicy,
+  type PriorReview,
   planIncrementalReview,
   reusedReview,
   reviewIdentity,

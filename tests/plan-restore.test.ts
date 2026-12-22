@@ -3,7 +3,7 @@ import { planRestore } from "../src/backup/plan-restore";
 import type { RepoSnapshot } from "../src/backup/repo-snapshot";
 import type { BackupDeps } from "../src/backup/run-backup";
 import { runBackup } from "../src/backup/run-backup";
-import { RUN_MANIFEST_KEY, putBlob } from "../src/storage/backup-store";
+import { putBlob, RUN_MANIFEST_KEY } from "../src/storage/backup-store";
 import { setProject, setWorkspace } from "../src/storage/state";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../src/types";
 import { ok } from "../src/utils/result";

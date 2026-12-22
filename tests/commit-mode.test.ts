@@ -30,7 +30,7 @@ import {
   applyCommitModes,
   applyCommitPatches,
 } from "../src/storage/commit-edits";
-import { type NodeFS, commitAndPush } from "../src/storage/git-ops";
+import { commitAndPush, type NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { commitPathProblem } from "../src/utils/commit-paths";
 import { createLogger } from "../src/utils/logger";

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RepoView } from "../src/storage/git-ops";
 import {
-  REPO_VIEW_CACHE_MAX_BYTES,
   claimRepoViewRefresh,
+  REPO_VIEW_CACHE_MAX_BYTES,
   readRepoViewCache,
   releaseRepoViewRefresh,
   writeRepoViewCache,

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Entitlements,
+  entitlementsEnabled,
   RemoteEntitlements,
   UnlimitedEntitlements,
-  entitlementsEnabled,
   warmEntitlements,
 } from "../src/billing/entitlements";
 import type { Env } from "../src/types";

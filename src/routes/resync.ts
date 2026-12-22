@@ -42,7 +42,7 @@ import {
 import { emitEvent } from "../queue/events";
 import { recordAudit } from "../storage/audit";
 import { isTargetDeleting } from "../storage/deletion";
-import { type PushMirror, getPushMirror, resumePushMirror } from "../storage/push-mirrors";
+import { getPushMirror, type PushMirror, resumePushMirror } from "../storage/push-mirrors";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import type { Logger } from "../utils/logger";

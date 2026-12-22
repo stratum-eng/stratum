@@ -8,7 +8,7 @@ import { recordProvenance } from "../storage/provenance";
 import { getWorkspace } from "../storage/state";
 import type { Env } from "../types";
 import { projectDefaultBranch } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
 import { beginMergeLanding, finishMergeLanding } from "./merge-landing";
 

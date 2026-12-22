@@ -18,7 +18,7 @@ import { describeReviewCost, formatReviewUsd } from "../src/ui/format";
 import { ChangeDetailPage } from "../src/ui/pages/change-detail";
 import { AppError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
-import { type Result, err, ok } from "../src/utils/result";
+import { err, ok, type Result } from "../src/utils/result";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 

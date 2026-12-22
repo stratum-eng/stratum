@@ -6,12 +6,12 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   MAX_OPEN_UPLOADS,
-  MAX_UPLOAD_PARTS,
   MAX_UPLOAD_PART_BYTES,
-  UPLOAD_TTL_MS,
+  MAX_UPLOAD_PARTS,
   purgeExpiredUploads,
   putUploadPart,
   takeUpload,
+  UPLOAD_TTL_MS,
 } from "../src/storage/commit-uploads";
 import { createLogger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";

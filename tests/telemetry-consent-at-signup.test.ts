@@ -9,7 +9,7 @@
  * legacy one-field form, SSO just-in-time, SCIM and dev-login — and read the
  * `users.telemetry_opt_out` column the telemetry paths actually consult.
  */
-import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { createSession } from "../src/storage/sessions";
@@ -20,14 +20,13 @@ import {
   upsertSsoConnection,
 } from "../src/storage/sso";
 import type { Env } from "../src/types";
-import { SSO_SECRET_SALT, encryptToken } from "../src/utils/crypto";
+import { encryptToken, SSO_SECRET_SALT } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+// Raw import, as in tests/wrangler-telemetry-config.test.ts.
+import wranglerToml from "../wrangler.toml?raw";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeMagicLinkLimiters } from "./helpers/magic-link-limiter";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
-
-// Raw import, as in tests/wrangler-telemetry-config.test.ts.
-import wranglerToml from "../wrangler.toml?raw";
 
 const logger: Logger = {
   trace: vi.fn(),

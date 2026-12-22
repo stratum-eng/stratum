@@ -1,9 +1,9 @@
 import git from "isomorphic-git";
 import { type AppError, ExternalServiceError } from "../utils/errors";
-import { FLUSH_PKT, ZERO_OID, encodePktLine, parseReportStatus } from "../utils/git-protocol";
+import { encodePktLine, FLUSH_PKT, parseReportStatus, ZERO_OID } from "../utils/git-protocol";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
-import { type DeepenFetch, type NodeFS, createHttpClient, withTimeout } from "./git-ops";
+import { err, fromPromise, ok, type Result } from "../utils/result";
+import { createHttpClient, type DeepenFetch, type NodeFS, withTimeout } from "./git-ops";
 
 type HttpClient = ReturnType<typeof createHttpClient>;
 

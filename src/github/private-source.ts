@@ -19,18 +19,18 @@
 
 import git from "isomorphic-git";
 import { freshRepoToken, pushBranchFastForward } from "../storage/git-ops";
-import { projectPrincipal } from "../storage/github-installations";
 import type { GitHubPrincipal } from "../storage/github-installations";
+import { projectPrincipal } from "../storage/github-installations";
 import { MemoryFS } from "../storage/memory-fs";
 import type { ArtifactsNamespace, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
 import {
+  fetchGitHubBranch,
   type GitHubRemote,
   type GitHubRepoRef,
-  fetchGitHubBranch,
   openGitHubRemote,
   parseGitHubRepo,
 } from "./remote";

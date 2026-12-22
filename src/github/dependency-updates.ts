@@ -93,8 +93,7 @@ export const DEPENDENCY_UPDATE_PAGE_SIZE = 100;
 
 /** Whether a pull request qualifies, and if not, a short reason that names no PR text. */
 export type DependencyUpdateCheck =
-  | { qualifies: true; bot: DependencyBot }
-  | { qualifies: false; reason: string };
+  { qualifies: true; bot: DependencyBot } | { qualifies: false; reason: string };
 
 const no = (reason: string): DependencyUpdateCheck => ({ qualifies: false, reason });
 

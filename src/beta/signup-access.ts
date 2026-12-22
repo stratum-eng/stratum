@@ -30,11 +30,11 @@
 import { flags } from "../flags";
 import { recordAudit } from "../storage/audit";
 import {
-  type InviteJoinOutcome,
   claimOrgInvite,
   findOpenOrgInvite,
   findOpenOrgInviteForGithub,
   getOrgInvite,
+  type InviteJoinOutcome,
   isOrgInviteId,
   joinOrgOnInvite,
   markOrgInviteAccepted,
@@ -49,7 +49,7 @@ import {
   releaseSignupInvite,
 } from "../storage/signup-invites";
 import type { Env } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "./gate";
 
 /**

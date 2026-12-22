@@ -29,8 +29,8 @@ vi.mock("isomorphic-git", async (importOriginal) => {
 
 import type { StratumClient } from "../src/mcp/client";
 import { buildTools } from "../src/mcp/tools";
-import { type CommitEdits, applyCommitEdits } from "../src/storage/commit-edits";
-import { type NodeFS, commitAndPush } from "../src/storage/git-ops";
+import { applyCommitEdits, type CommitEdits } from "../src/storage/commit-edits";
+import { commitAndPush, type NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { commitPathProblem, isGitDirPath } from "../src/utils/commit-paths";
 import { createLogger } from "../src/utils/logger";

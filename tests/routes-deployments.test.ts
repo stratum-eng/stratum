@@ -72,8 +72,8 @@ import { applyDeployReport } from "../src/services/deploy-reports";
 import { getAgentByToken } from "../src/storage/agents";
 import { recordAudit } from "../src/storage/audit";
 import {
-  type Deployment,
   approveDeployment,
+  type Deployment,
   findDeploymentById,
   insertDeployment,
   listDeployments,

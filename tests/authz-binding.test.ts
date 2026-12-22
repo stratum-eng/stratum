@@ -15,7 +15,6 @@ vi.mock("../src/storage/orgs", async () =>
 
 import type { CredentialBinding, ProjectEntry, WorkspaceEntry } from "../src/types";
 import {
-  UNBOUND,
   bindingAllowsCreateIn,
   bindingCoversProject,
   canReadProject,
@@ -27,6 +26,7 @@ import {
   isBound,
   isDirectOwner,
   isProjectAdmin,
+  UNBOUND,
 } from "../src/utils/authz";
 
 const db = {} as D1Database;

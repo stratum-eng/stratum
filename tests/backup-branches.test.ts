@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { reconstructRepo, restoreProjectRepo } from "../src/backup/repo-restore";
 import {
   type BranchRefRecord,
-  type RepoManifest,
   buildSnapshot,
+  type RepoManifest,
   snapshotRepo,
   walkRepoObjects,
 } from "../src/backup/repo-snapshot";

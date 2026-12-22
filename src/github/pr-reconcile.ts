@@ -20,14 +20,14 @@ import type { KVNamespace } from "@cloudflare/workers-types";
 import { nudgeEvent } from "../queue/events";
 import {
   type ChangeProjectScope,
-  type PullRequestClosedEvent,
   closeChangeForPullRequest,
   listPromotedChanges,
+  type PullRequestClosedEvent,
   recordGithubPrLink,
 } from "../storage/changes";
 import { projectPrincipal } from "../storage/github-installations";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
-import { type Change, type Env, type ProjectEntry, type Queue, projectDisplayName } from "../types";
+import { type Change, type Env, type ProjectEntry, projectDisplayName, type Queue } from "../types";
 import type { Logger } from "../utils/logger";
 import { resolveGitHubToken } from "./app-auth";
 import { GitHubClient } from "./client";

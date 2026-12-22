@@ -7,7 +7,7 @@
  * each problem to a line and column so a person or an agent can fix it
  * before it lands. It reads nothing and writes nothing.
  */
-import YAML, { type Document, LineCounter, type Node, isMap, isScalar, isSeq } from "yaml";
+import YAML, { type Document, isMap, isScalar, isSeq, LineCounter, type Node } from "yaml";
 import type { LlmProviderCatalog } from "./llm-providers";
 import { evaluatorEntryRejections, parsePolicyContent } from "./policy-loader";
 

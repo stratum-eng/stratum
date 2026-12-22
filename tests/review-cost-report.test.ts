@@ -9,7 +9,7 @@ import {
   summarizeReviewCosts,
 } from "../src/billing/review-cost-report";
 import { listIssueComments } from "../src/storage/issue-comments";
-import { SYSTEM_AUTHOR_ID, createIssue, listIssues } from "../src/storage/issues";
+import { createIssue, listIssues, SYSTEM_AUTHOR_ID } from "../src/storage/issues";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";

@@ -79,10 +79,10 @@ import { addTeamMember, createTeam } from "../src/storage/teams";
 import type { Env, Message, MessageBatch } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import {
-  ZERO_OID,
   buildReportStatus,
   encodePktLine,
   parseReceivePackRequest,
+  ZERO_OID,
 } from "../src/utils/git-protocol";
 import type { Logger } from "../src/utils/logger";
 import { pemBlock } from "./helpers/fake-credential";

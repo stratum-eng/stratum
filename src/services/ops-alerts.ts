@@ -21,10 +21,10 @@
  */
 import { addIssueComment, listIssueComments } from "../storage/issue-comments";
 import {
-  type Issue,
-  SYSTEM_AUTHOR_ID,
   createIssue,
+  type Issue,
   listIssues,
+  SYSTEM_AUTHOR_ID,
   updateIssue,
 } from "../storage/issues";
 import { getProjectByPath } from "../storage/state";

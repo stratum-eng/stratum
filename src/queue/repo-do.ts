@@ -4,39 +4,39 @@ import { getChange, markChangeMerged, mergeTransitionOpts } from "../storage/cha
 import { isTargetDeleting } from "../storage/deletion";
 import { blobObject, commitObject, treeObject } from "../storage/git-objects";
 import {
-  type NodeFS,
-  type StagedItemResult,
-  type StagedTree,
-  type StagedTreeItem,
   batchMergeStagedTrees,
   cloneRepo,
   fastForwardMerge,
   freshRepoToken,
   loadStagedTree,
   mergeWorkspaceIntoProject,
+  type NodeFS,
+  type StagedItemResult,
+  type StagedTree,
+  type StagedTreeItem,
   stagedTreeKey,
   stagedTreeShaKey,
 } from "../storage/git-ops";
 import { frozenMergeOutcome } from "../storage/merge-freezes";
 import { type CommitOutcome, commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
-import { type MoveClaim, decideMoveClaim, releaseMoveClaim } from "../storage/move-claim";
+import { decideMoveClaim, type MoveClaim, releaseMoveClaim } from "../storage/move-claim";
 import { putObject } from "../storage/object-store";
 import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
 import { getWorkspace } from "../storage/state";
 import type { Change, Env, ProjectEntry } from "../types";
 import { isBehindProject, projectDefaultBranch } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
 import { GroupCommitCoordinator, type ItemOutcome } from "./group-commit";
 import {
   type BeginLandingOutcome,
+  finishMergeLanding,
   LANDING_KEY_PREFIX,
   LANDING_LEASE_TTL_MS,
   LANDING_POLL_MS,
   SETTLE_MAX_WAIT_MS,
   type SettleOutcome,
-  finishMergeLanding,
 } from "./merge-landing";
 import type { MergeOutcome } from "./merge-queue";
 
@@ -585,7 +585,7 @@ export class RepoDO extends DurableObject<Env> {
     const budget = Math.min(Math.max(0, maxWaitMs), SETTLE_MAX_WAIT_MS);
     const deadline = Date.now() + budget;
     let waitingFor = await this.liveLandings();
-    for (;;) {
+    while (true) {
       if (waitingFor.size === 0) return { settled: true, pending: 0 };
       if (Date.now() >= deadline) return { settled: false, pending: waitingFor.size };
       await new Promise((resolve) => setTimeout(resolve, LANDING_POLL_MS));

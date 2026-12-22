@@ -15,10 +15,10 @@ import { SETTLE_TIMEOUT_MS, settleAfterFreeze } from "../src/routes/merge-freeze
 import { createAgent } from "../src/storage/agents";
 import { BACKUP_TABLES } from "../src/storage/d1-backup";
 import {
-  MERGE_FREEZE_REASON_MAX,
   freezeMerges,
   frozenMergeOutcome,
   getMergeFreeze,
+  MERGE_FREEZE_REASON_MAX,
   normalizeFreezeReason,
   unfreezeMerges,
 } from "../src/storage/merge-freezes";

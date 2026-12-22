@@ -5,7 +5,7 @@
  * real. Only `globalThis.fetch` (token endpoint + JWKS) is mocked.
  */
 import { Hono } from "hono";
-import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ssoRouter } from "../src/routes/sso";
 import { upsertIdentity } from "../src/storage/identities";
@@ -19,7 +19,7 @@ import {
 } from "../src/storage/sso";
 import { createUser, disableUser } from "../src/storage/users";
 import type { Env } from "../src/types";
-import { SSO_SECRET_SALT, encryptToken } from "../src/utils/crypto";
+import { encryptToken, SSO_SECRET_SALT } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";

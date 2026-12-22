@@ -40,8 +40,8 @@ import { linkInstallation } from "../../src/storage/github-installations";
 import type { Env, Message, MessageBatch } from "../../src/types";
 import type { Logger } from "../../src/utils/logger";
 import {
-  type FakeArtifacts,
   commitFiles,
+  type FakeArtifacts,
   makeFakeArtifacts,
 } from "../helpers/fake-artifacts-namespace";
 import { fakeCredential, pemBlock } from "../helpers/fake-credential";

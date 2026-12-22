@@ -6,7 +6,7 @@
  */
 import { Hono } from "hono";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
-import { POLICY_CHECK_MAX_BYTES, checkPolicyContent } from "../evaluation/policy-check";
+import { checkPolicyContent, POLICY_CHECK_MAX_BYTES } from "../evaluation/policy-check";
 import { getProjectByPath } from "../storage/state";
 import type { Env } from "../types";
 import { canReadProject, credentialBindingFrom } from "../utils/authz";

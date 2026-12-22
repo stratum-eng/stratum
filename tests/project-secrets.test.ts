@@ -11,10 +11,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEPLOY_SECRET_KEY_MISSING,
-  MAX_SECRET_VALUE_BYTES,
   deleteSecret,
   listSecretNames,
   loadSecretValues,
+  MAX_SECRET_VALUE_BYTES,
   putSecret,
 } from "../src/storage/project-secrets";
 import { decryptSecret, deriveSecretKey, encryptSecret } from "../src/utils/crypto";

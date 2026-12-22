@@ -1,6 +1,6 @@
 import { type AppError, ExternalServiceError, ValidationError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * OIDC discovery (`/.well-known/openid-configuration`) with SSRF hardening.
@@ -114,7 +114,7 @@ export async function readBodyCapped(res: Response, maxBytes: number): Promise<s
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
+  while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;

@@ -43,8 +43,8 @@ import {
   MAX_CI_ALLOW_HOSTS,
   MAX_CI_JOB_TIMEOUT_MINUTES,
   MAX_CI_RUN_LENGTH,
-  MAX_CI_STEPS,
   MAX_CI_STEP_TIMEOUT_MINUTES,
+  MAX_CI_STEPS,
 } from "../evaluation/ci-config";
 import { CHECK_NAME_PATTERN, CHECK_NAME_RULE } from "../evaluation/limits";
 

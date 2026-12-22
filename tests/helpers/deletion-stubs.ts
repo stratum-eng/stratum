@@ -303,7 +303,7 @@ export function makeJobsD1(
     if (norm.startsWith("UPDATE deletion_jobs SET state = 'pending'")) {
       const id = bindings[0] as string;
       const job = jobs.get(id);
-      if (!job || job.state !== "incomplete") return { rows: [], changes: 0 };
+      if (job?.state !== "incomplete") return { rows: [], changes: 0 };
       job.state = "pending";
       job.finished_at = null;
       job.heartbeat_at = null;

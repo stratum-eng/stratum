@@ -8,11 +8,11 @@ import {
 } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import {
   type CredentialPolicy,
-  type MintFactors,
   credentialPolicyFromRow,
+  type MintFactors,
   mintFactorColumns,
   unmetPolicyOrgsSql,
 } from "./credential-factors";

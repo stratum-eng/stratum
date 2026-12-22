@@ -5,26 +5,26 @@
  * list, submodule scan, deploy tree).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_FILES, MAX_FILE_BYTES } from "../src/deploy/limits";
+import { MAX_FILE_BYTES, MAX_FILES } from "../src/deploy/limits";
 import { deployLimitFailure, readDeployTreeNative } from "../src/deploy/native-tree";
 import {
-  TREE_TOO_LARGE,
   listFilesInRepoPreferNative,
   readRepoViewNative,
+  TREE_TOO_LARGE,
 } from "../src/storage/artifacts-reads";
 import { listFilesInRepo } from "../src/storage/git-ops";
 import {
+  isSafeTreeName,
+  isSafeTreePath,
   LIST_TREE_MAX_DEPTH,
   LIST_TREE_PAGE_SIZE,
   type ListedTreeEntry,
+  listTreeNative,
   MAX_LIST_TREE_PAGES,
   MAX_TREE_ENTRIES,
+  resetTreeListingMethodLog,
   TreeTooLargeError,
   UnsafeTreePathError,
-  isSafeTreeName,
-  isSafeTreePath,
-  listTreeNative,
-  resetTreeListingMethodLog,
 } from "../src/storage/native-reads";
 import { scanForSubmoduleContentNative } from "../src/storage/native-repo-checks";
 import type {

@@ -39,7 +39,7 @@ import {
   refuseProjectAccess,
 } from "../utils/authz";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readTextWithLimit } from "../utils/request-body";
 import {
   badRequest,

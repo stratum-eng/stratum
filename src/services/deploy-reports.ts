@@ -20,14 +20,14 @@ import { MAX_LOG_TAIL } from "../deploy/limits";
 import { redactAndTruncate } from "../deploy/redact";
 import { hmacSha256Hex } from "../evaluation/signing-secret";
 import { sendDeployMessage } from "../queue/deploy-queue";
-import { type StratumEvent, emitEvent } from "../queue/events";
+import { emitEvent, type StratumEvent } from "../queue/events";
 import {
-  type Deployment,
-  PIPELINE_TARGET,
   completeDeployment,
+  type Deployment,
   findDeploymentById,
   getDeployment,
   listOverdueRunningDeployments,
+  PIPELINE_TARGET,
 } from "../storage/deployments";
 import type { Env } from "../types";
 import { constantTimeEqual } from "../utils/crypto";

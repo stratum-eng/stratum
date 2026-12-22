@@ -13,11 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePolicyContent } from "../src/evaluation/policy-loader";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import {
+  closeGitHubCheckBranch,
+  closeGitHubCheckBranchesForDeletion,
   GITHUB_ACTIONS_APP_ID,
   type GitHubCheckRunFacts,
   MAX_VERIFICATIONS_PER_NAME,
-  closeGitHubCheckBranch,
-  closeGitHubCheckBranchesForDeletion,
   outcomeOf,
   parseCheckRun,
   sweepGitHubChecks,

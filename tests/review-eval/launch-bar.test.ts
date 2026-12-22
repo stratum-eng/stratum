@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LAUNCH_BAR, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
+import { barSetTotals, LAUNCH_BAR, launchBarLines, launchBarVerdict } from "./launch-bar";
 import thresholdsFile from "./launch-bar.json";
 
 const thresholds = { minBarRecallPlaced: 0.83, maxMedianDollarsPerReview: 0.06 };

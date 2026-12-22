@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getOrgAccessLevel } from "../src/storage/orgs";
 import type { ProjectEntry, WorkspaceEntry } from "../src/types";
 import {
-  UNBOUND,
   canReadProject,
   canWriteProject,
   canWriteWorkspace,
   filterMemberProjects,
   filterReadableProjects,
   isProjectAdmin,
+  UNBOUND,
 } from "../src/utils/authz";
 import type { Logger } from "../src/utils/logger";
 

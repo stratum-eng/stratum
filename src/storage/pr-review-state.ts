@@ -35,12 +35,7 @@ export interface StoredPrReview {
 
 /** What the changes list says about a promoted change's pull request. */
 export type PrReviewState =
-  | "draft"
-  | "awaiting_review"
-  | "approved"
-  | "changes_requested"
-  | "merged"
-  | "closed";
+  "draft" | "awaiting_review" | "approved" | "changes_requested" | "merged" | "closed";
 
 /** Half a year: longer than any pull request should wait for a review. */
 export const PR_REVIEW_TTL_SECONDS = 180 * 24 * 60 * 60;

@@ -1,4 +1,4 @@
-import { type ProjectEntry, getArtifactsRepoName } from "../types";
+import { getArtifactsRepoName, type ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { artifactsRepoNameFromRemote } from "./artifacts-remote";
 import { getProjectById } from "./state";

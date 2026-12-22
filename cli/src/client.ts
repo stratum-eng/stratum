@@ -362,7 +362,7 @@ export class StratumClient {
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const now = opts.now ?? Date.now;
     const deadline = now() + timeoutMs;
-    for (;;) {
+    while (true) {
       const result = await this.getChange(id);
       if (result.change.status !== "evaluating") return result;
       if (now() >= deadline) {

@@ -18,17 +18,17 @@
  * deploy that would have published it fails with a reason, as it did before.
  */
 import {
-  type ListedTreeEntry,
-  TreeTooLargeError,
   isSafeTreePath,
+  type ListedTreeEntry,
   listTreeNative,
   readNatively,
+  TreeTooLargeError,
 } from "../storage/native-reads";
 import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
-import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "./limits";
+import { MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES } from "./limits";
 
 /**
  * A deploy tree: repo-relative path → raw bytes, holding only the files the

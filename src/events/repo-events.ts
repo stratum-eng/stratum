@@ -45,16 +45,16 @@ import {
   releaseChangeDiffRefresh,
 } from "../storage/change-diff-cache";
 import {
-  TERMINAL_CHANGE_STATUSES,
   beginEvaluationRun,
   newEvaluationRunId,
+  TERMINAL_CHANGE_STATUSES,
 } from "../storage/change-evaluation";
 import { listOpenChangesForWorkspace } from "../storage/changes";
 import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
 import {
-  STALLED_THRESHOLD_MS,
   getImportProgress,
   recoverStalledImport,
+  STALLED_THRESHOLD_MS,
   updateImportProgressById,
   updateImportStatus,
 } from "../storage/imports";

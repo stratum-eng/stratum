@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Admission, RELEASE_GRACE_MS, emptyAdmissionState } from "../src/admission";
+import { Admission, emptyAdmissionState, RELEASE_GRACE_MS } from "../src/admission";
 
 const T0 = 1_000_000;
 const MINUTE = 60_000;

@@ -29,7 +29,7 @@ import { getUserNamespace } from "../types";
 import { filterWritableProjects } from "../utils/authz";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, ok } from "../utils/result";
+import { ok, type Result } from "../utils/result";
 
 /**
  * The projects the dashboard could show this caller, before the membership

@@ -37,12 +37,12 @@
  * false` and asks the admin to check that `main` has stopped moving.
  */
 import { Hono } from "hono";
-import { SETTLE_MAX_WAIT_MS, type SettleStub, repoDoStub } from "../queue/merge-landing";
+import { repoDoStub, SETTLE_MAX_WAIT_MS, type SettleStub } from "../queue/merge-landing";
 import {
-  MERGE_FREEZE_REASON_MAX,
-  type MergeFreezeView,
   freezeMerges,
   getMergeFreeze,
+  MERGE_FREEZE_REASON_MAX,
+  type MergeFreezeView,
   normalizeFreezeReason,
   toMergeFreezeView,
   unfreezeMerges,

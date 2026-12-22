@@ -29,9 +29,9 @@
 import { REVIEWER_KINDS } from "../evaluation/reviewer";
 import { runAgentReview } from "../services/agent-review";
 import {
-  MAX_EVALUATION_DELIVERIES,
   evaluationFailureReason,
   failEvaluationJob,
+  MAX_EVALUATION_DELIVERIES,
   runEvaluationJob,
 } from "../services/evaluation-run";
 import { completeReviewerJob, runReviewJob } from "../services/review-job";
@@ -43,7 +43,7 @@ import type {
   MessageBatch,
   RunReviewMessage,
 } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 
 /** Seconds before a transient failure is redelivered. */
 const RETRY_DELAY_SECONDS = 30;

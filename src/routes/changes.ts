@@ -42,9 +42,9 @@ import { workspaceLockRefusal } from "../services/workspace-lock";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import {
-  TERMINAL_CHANGE_STATUSES,
   beginEvaluationRun,
   newEvaluationRunId,
+  TERMINAL_CHANGE_STATUSES,
 } from "../storage/change-evaluation";
 import { recordChangedPaths } from "../storage/change-overlap";
 import {
@@ -74,24 +74,24 @@ import {
   supersedeImportedChange,
 } from "../storage/external-pull-requests";
 import {
-  MergeConflictError,
-  type NodeFS,
-  type StagedTreeItem,
   batchMergeStagedTrees,
   cloneRepo,
   freshRepoToken,
+  MergeConflictError,
   mergeWorkspaceIntoProject,
+  type NodeFS,
   parseStagedTree,
   resolveLocalTip,
   rootEntryDiffers,
+  type StagedTreeItem,
   stagedTreeKey,
   stagedTreeShaKey,
 } from "../storage/git-ops";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import {
-  type MergeFreezeCode,
   getMergeFreeze,
+  type MergeFreezeCode,
   mergeFrozenMessage,
   toMergeFreezeView,
 } from "../storage/merge-freezes";
@@ -118,8 +118,8 @@ import { durableObjectNamespace } from "../utils/durable-objects";
 import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { newId } from "../utils/ids";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
 import {
   changeForViewer,
@@ -3444,7 +3444,7 @@ async function promoteToGitHub(
   const repoUrl = getProjectSourceUrl(project);
   if (!repoUrl) return badRequest("Project is not connected to GitHub");
   const parsedRepo = parseRepoUrl(repoUrl);
-  if (!parsedRepo || parsedRepo.provider !== "github") {
+  if (parsedRepo?.provider !== "github") {
     return badRequest("Project source is not a GitHub repository");
   }
   const repo = { owner: parsedRepo.info.owner, repo: parsedRepo.info.repo };

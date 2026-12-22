@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StratumConfig } from "../src/config.js";
-import { type SignupDeps, type SignupRequest, runSignup } from "../src/signup.js";
+import { runSignup, type SignupDeps, type SignupRequest } from "../src/signup.js";
 
 afterEach(() => {
   vi.restoreAllMocks();

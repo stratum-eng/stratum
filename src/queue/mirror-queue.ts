@@ -18,7 +18,7 @@
  */
 import { type MirrorQueueMessage, runPushMirror } from "../github/mirror";
 import type { Env, Message, MessageBatch } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 
 /** Whether a queue body is a mirror push request this consumer understands. */
 function isMirrorMessage(body: unknown): body is MirrorQueueMessage {

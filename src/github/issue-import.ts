@@ -15,11 +15,11 @@
 
 import { isTargetDeleting } from "../storage/deletion";
 import {
+  findUserByGitHubId,
+  getIssueImportRun,
   type IssueImportProgress,
   type IssueImportResume,
   type IssueImportRun,
-  findUserByGitHubId,
-  getIssueImportRun,
   loadCommentMap,
   loadIssueNumberMap,
   recordIssueImportProgress,
@@ -30,7 +30,7 @@ import { getProjectByPath } from "../storage/state";
 import type { Env, IssueImportJobMessage, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { GitHubClient, type GitHubPageResult } from "./client";
 import { resolveIssueReadToken } from "./issue-import-credential";
 import {

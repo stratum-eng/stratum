@@ -15,7 +15,7 @@
 import type { PromotionWaitReason } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { MAX_D1_BINDS } from "./issue-labels";
 
 /** The most rows one read returns; the page says so when there are more. */

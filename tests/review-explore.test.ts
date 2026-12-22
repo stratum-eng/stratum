@@ -14,9 +14,9 @@ import {
   EXPLORE_CLOSE,
   EXPLORE_OPEN,
   ExploreSession,
-  MAX_READ_LINES,
   embeddedVerdict,
   exploreSystemRule,
+  MAX_READ_LINES,
   normalizeRepoPath,
   parseExploreRequests,
 } from "../src/evaluation/review-explore";

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  MAX_RECORDED_PATHS,
   findOverlappingChanges,
+  MAX_RECORDED_PATHS,
   recordChangedPaths,
 } from "../src/storage/change-overlap";
 import { overlapLine, toChangeRowView } from "../src/ui/change-list-view";

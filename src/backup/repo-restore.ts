@@ -1,12 +1,12 @@
 import git from "isomorphic-git";
 import {
-  type NodeFS,
   artifactsRepoNameFromRemote,
+  isValidBranchName,
+  type NodeFS,
   pushBranches,
   pushMain,
   pushTags,
 } from "../storage/git-ops";
-import { isValidBranchName } from "../storage/git-ops";
 import { MemoryFS } from "../storage/memory-fs";
 import { placeLooseObject, unpackObjects } from "../storage/object-loader";
 import { readRepoRefs } from "../storage/repo-refs";
@@ -15,7 +15,7 @@ import type { ArtifactsNamespace, Env } from "../types";
 import { projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { isValidRefName } from "../utils/validation";
 import type { RepoManifest, RepoSnapshot } from "./repo-snapshot";
 

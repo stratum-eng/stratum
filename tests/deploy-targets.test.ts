@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_FILES, MAX_FILE_BYTES, MAX_LOG_TAIL, MAX_TOTAL_BYTES } from "../src/deploy/limits";
+import { MAX_FILE_BYTES, MAX_FILES, MAX_LOG_TAIL, MAX_TOTAL_BYTES } from "../src/deploy/limits";
 import { REDACTION_PLACEHOLDER, redactAndTruncate, redactSecrets } from "../src/deploy/redact";
 import {
   cloudflarePagesTarget,
@@ -15,7 +15,7 @@ import {
   type DeployTargetInput,
   getDeployTarget,
 } from "../src/deploy/targets/index";
-import { MAX_INLINE_BODY_BYTES, inlineBodyBytes, vercelTarget } from "../src/deploy/targets/vercel";
+import { inlineBodyBytes, MAX_INLINE_BODY_BYTES, vercelTarget } from "../src/deploy/targets/vercel";
 import type { DeployConfig, DeployTargetName } from "../src/evaluation/types";
 import type { Logger } from "../src/utils/logger";
 import type { Result } from "../src/utils/result";

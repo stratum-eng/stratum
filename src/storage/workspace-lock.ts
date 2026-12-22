@@ -7,7 +7,7 @@
  */
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import type { ChangeProjectScope } from "./changes";
 
 /**
@@ -34,7 +34,7 @@ export async function getWorkspaceLock(
       )
       .bind(workspace, scope.id, scope.id, scope.displayName)
       .first<{ id: string; status: string }>();
-    if (!row || row.status !== "rejected") return ok(null);
+    if (row?.status !== "rejected") return ok(null);
     return ok({ rejectedChangeId: row.id });
   } catch (error) {
     const appError = new AppError(

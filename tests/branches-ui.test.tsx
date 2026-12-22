@@ -12,7 +12,7 @@ import type { Env, ProjectEntry } from "../src/types";
 import { FileTree } from "../src/ui/components/file-tree";
 import { getFileContent } from "../src/ui/file-content";
 import { buildFileTree } from "../src/ui/file-tree";
-import { BRANCH_MENU_LIMIT, BranchSwitcher, BranchesPage } from "../src/ui/pages/branches";
+import { BRANCH_MENU_LIMIT, BranchesPage, BranchSwitcher } from "../src/ui/pages/branches";
 import { AppError } from "../src/utils/errors";
 import { err } from "../src/utils/result";
 

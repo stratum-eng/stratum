@@ -1,11 +1,11 @@
 import {
   type AuthenticationResponseJSON,
   type AuthenticatorTransport,
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
   type PublicKeyCredentialCreationOptionsJSON,
   type PublicKeyCredentialRequestOptionsJSON,
   type RegistrationResponseJSON,
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
@@ -189,10 +189,7 @@ export interface VerifiedRegistration {
 }
 
 export type CeremonyFailure =
-  | "challenge_invalid"
-  | "verification_failed"
-  | "unknown_credential"
-  | "counter_regression";
+  "challenge_invalid" | "verification_failed" | "unknown_credential" | "counter_regression";
 
 /**
  * Verify a registration ceremony. User verification (PIN/biometric) is not

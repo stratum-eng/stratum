@@ -33,11 +33,11 @@ import type { Logger } from "../utils/logger";
 import { DIFF_MAX_HISTORY_DEPTH } from "./fork-search";
 import { buildUnifiedDiff } from "./git-ops";
 import {
+  compareTrees,
   DiffReadBudget,
   MAX_DIFF_BLOB_READS,
   MAX_DIFF_COMMIT_READS,
   MAX_DIFF_TREE_READS,
-  compareTrees,
   nativeHistory,
   readTexts,
 } from "./native-diff";

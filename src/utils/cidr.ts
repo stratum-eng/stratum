@@ -1,4 +1,4 @@
-import { type Result, err, ok } from "./result";
+import { err, ok, type Result } from "./result";
 
 /**
  * IPv4/IPv6 address and CIDR parsing for the org IP allowlist (#399).
@@ -75,7 +75,7 @@ function parseIpv6(text: string): Uint8Array | null {
     groups = [...head, ...new Array<number>(missing).fill(0), ...tail];
   } else {
     const all = parseIpv6Groups(text);
-    if (!all || all.length !== 8) return null;
+    if (all?.length !== 8) return null;
     groups = all;
   }
   if (groups.length !== 8) return null;

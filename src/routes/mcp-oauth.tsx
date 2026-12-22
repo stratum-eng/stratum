@@ -9,16 +9,14 @@ import {
 import { createGrantAgent, getAgent, listAgents } from "../storage/agents";
 import { recordAudit } from "../storage/audit";
 import {
-  type GrantActor,
-  MAX_GRANT_AGENT_NAME_LENGTH,
-  SCOPE_WRITE,
-  SUPPORTED_SCOPES,
   claimAuthorizationCode,
+  type GrantActor,
   getClient,
   isAllowedRedirectUri,
-  isValidCodeChallenge,
   issueAuthorizationCode,
   issueTokens,
+  isValidCodeChallenge,
+  MAX_GRANT_AGENT_NAME_LENGTH,
   parseScope,
   readAuthorizationCode,
   redirectUriMatches,
@@ -26,6 +24,8 @@ import {
   revokeGrantsForClientUser,
   revokeToken,
   rotateRefreshToken,
+  SCOPE_WRITE,
+  SUPPORTED_SCOPES,
   verifyClientSecret,
   verifyPkce,
 } from "../storage/oauth";
@@ -59,7 +59,7 @@ import { mcpResourceIdentifier } from "../utils/oauth-challenge";
 import { rememberPostLoginRedirect } from "../utils/post-login-redirect";
 import { readJsonWithLimit, readTextWithLimit } from "../utils/request-body";
 import { requestLogger } from "../utils/request-logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 const app = new Hono<{ Bindings: Env }>();
 

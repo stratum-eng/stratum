@@ -44,7 +44,7 @@ export const BranchSwitcher: FC<BranchSwitcherProps> = ({
   defaultBranch,
   allBranchesHref,
 }) => {
-  if (branchNames.length === 0) return <></>;
+  if (branchNames.length === 0) return null;
 
   // The current ref can be missing from the listing when it was truncated at
   // MAX_BRANCHES; a menu that did not list the branch on screen would misreport

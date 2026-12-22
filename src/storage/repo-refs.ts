@@ -15,8 +15,8 @@ import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import {
   type AdvertisedRefs,
-  type HttpClient,
   freshRepoToken,
+  type HttpClient,
   readAdvertisedRefs,
 } from "./git-ops";
 import { type RepoToken, readRefsPreferNative } from "./native-reads";

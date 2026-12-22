@@ -49,7 +49,7 @@ import { type OpsAlertEnv, raiseOpsAlert } from "../services/ops-alerts";
 import type { Env } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** Decided Dec 6, 2026 for the launch cohort. Override per environment. */
 export const DEFAULT_MONTHLY_USD = 300;

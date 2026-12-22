@@ -2,10 +2,10 @@ import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
 import type { ChangeListState } from "../../storage/change-list";
 import {
+  authorLabel,
   type ChangeGroupView,
   type ChangeListFilters,
   type ChangeRowView,
-  authorLabel,
   changeListHref,
 } from "../change-list-view";
 import { toneBadgeClass } from "../change-status";
@@ -137,7 +137,7 @@ const ChangeRow: FC<{ row: ChangeRowView; now: Date }> = ({ row, now }) => (
       {row.pr !== undefined ? (
         <PrLink pr={row.pr} />
       ) : (
-        <span class="change-row-none" aria-label="No pull request">
+        <span class="change-row-none" role="img" aria-label="No pull request">
           —
         </span>
       )}

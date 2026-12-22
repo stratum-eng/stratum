@@ -7,18 +7,18 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  announceCrossings,
   BudgetedLlmProvider,
+  checkReviewBudget,
   DEFAULT_ALERT_PERCENT,
   DEFAULT_MONTHLY_USD,
   DEFAULT_PRICE_TABLE,
   DEFAULT_PROJECT_DAILY_USD,
   FALLBACK_PRICE,
-  type ReviewBudgetConfig,
-  type ReviewBudgetSubject,
-  announceCrossings,
-  checkReviewBudget,
   parsePriceTable,
   priceFor,
+  type ReviewBudgetConfig,
+  type ReviewBudgetSubject,
   recordReviewSpend,
   reviewBudgetConfig,
   usdForUsage,
@@ -37,7 +37,7 @@ import type { EvalPolicy } from "../src/evaluation/types";
 import type { OpsAlertEnv } from "../src/services/ops-alerts";
 import { ExternalServiceError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
-import { type Result, err, ok } from "../src/utils/result";
+import { err, ok, type Result } from "../src/utils/result";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1, makeThrowingD1 } from "./helpers/sqlite-d1";
 

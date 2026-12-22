@@ -30,17 +30,17 @@ import { bodyLimit } from "hono/body-limit";
 import {
   type FlagshipWriteResult,
   type FlagshipWriteWarning,
+  flagshipConfigUsable,
   setFlagshipFlagValue,
 } from "../flag-providers/flagship-api";
-import { flagshipConfigUsable } from "../flag-providers/flagship-api";
 import {
+  evaluateFlag,
   FLAG_NAMES,
   type FlagName,
   type FlagProviderKind,
   type FlagScope,
   type FlagSource,
   type FlagValue,
-  evaluateFlag,
   flagDefinition,
   flagProviderKind,
   isFlagName,
@@ -50,15 +50,15 @@ import {
 } from "../flags";
 import { recordAudit } from "../storage/audit";
 import {
-  type StoredFlagValue,
   listFlagOverrides,
   readFlagDocument,
+  type StoredFlagValue,
   writeFlagScope,
 } from "../storage/flag-store";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import { resolveAdminAuth } from "../utils/admin";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
 
 type AppContext = Context<{ Bindings: Env }>;
@@ -96,9 +96,7 @@ export async function flagAdminSession(
 
 /** How this instance takes a flip. */
 export type FlagWriteMode =
-  | { kind: "kv" }
-  | { kind: "flagship-api" }
-  | { kind: "read-only"; reason: "no-token" | "no-ids" };
+  { kind: "kv" } | { kind: "flagship-api" } | { kind: "read-only"; reason: "no-token" | "no-ids" };
 
 export function flagWriteMode(env: Env): FlagWriteMode {
   if (flagProviderKind(env) === "kv") return { kind: "kv" };

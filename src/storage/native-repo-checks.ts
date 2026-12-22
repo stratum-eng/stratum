@@ -15,13 +15,13 @@
 import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, ok } from "../utils/result";
+import { ok, type Result } from "../utils/result";
 import type { SubmoduleContentReport, TagDetails } from "./git-ops";
 import {
   type ListedTreeEntry,
-  TreeTooLargeError,
   listTreeNative,
   readNatively,
+  TreeTooLargeError,
 } from "./native-reads";
 
 /** What {@link rootEntryDiffersNative} reports, the same shape as `rootEntryDiffers`. */

@@ -11,13 +11,13 @@ import { logSigningInput } from "../src/logs";
 import { sendDeployReport, sendReport } from "../src/report";
 import { sign } from "../src/signature";
 import {
+  deployDispatchBody,
+  dispatchBody,
+  fakeCredential,
   HEAD_SHA,
   REPO_PASSWORD,
   SECRET,
   STRATUM,
-  deployDispatchBody,
-  dispatchBody,
-  fakeCredential,
 } from "./helpers/fixtures";
 
 const EXECUTOR = "https://ci-executor.internal";

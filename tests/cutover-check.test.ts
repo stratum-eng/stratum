@@ -1,27 +1,25 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   type CheckDeps,
   type CheckReport,
-  type GhRun,
-  type Options,
-  PLACEHOLDER_PROJECT,
-  PLACEHOLDER_REPO,
-  PRODUCTION_PROJECT,
-  PRODUCTION_REPO,
-  PRODUCTION_URL,
-  type Point,
-  STAGING_URL,
-  type Target,
   cutoverLogRows,
   exitCodeFor,
   fnmatchRegExp,
   formatReport,
+  type GhRun,
   ghEnvironment,
   guardClauses,
   needsToken,
+  type Options,
+  PLACEHOLDER_PROJECT,
+  PLACEHOLDER_REPO,
+  type Point,
+  PRODUCTION_PROJECT,
+  PRODUCTION_REPO,
+  PRODUCTION_URL,
   parseArgs,
   parseGhInclude,
   readToken,
@@ -29,10 +27,12 @@ import {
   resolveTarget,
   rulesetCoversMain,
   runChecks,
+  STAGING_URL,
   sameName,
   sameSet,
   scanWorkflowSecrets,
   scratchPolicyEntries,
+  type Target,
   updateRulesetIds,
 } from "../scripts/cutover-check";
 import { fakeCredential } from "./helpers/fake-credential";

@@ -12,15 +12,15 @@ import app from "../src/index";
 import {
   ARTIFACTS_FILE_LIMIT_BYTES,
   ARTIFACTS_REPO_LIMIT_BYTES,
-  MAX_NAMED_FILES,
   assessImportSize,
   describeImportSizeCheck,
   formatFileBytes,
   formatRepoBytes,
   inspectImportSource,
+  MAX_NAMED_FILES,
 } from "../src/services/import-size-check";
-import { githubProvider } from "../src/storage/git-providers";
 import type { TreeSizes } from "../src/storage/git-providers";
+import { githubProvider } from "../src/storage/git-providers";
 import { getProjectByPath } from "../src/storage/state";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";

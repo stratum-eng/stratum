@@ -4,9 +4,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   type AuthServerMetadata,
-  type OAuthTokens,
   discover,
   normalizeHost,
+  type OAuthTokens,
   refreshTokens,
 } from "./oauth.js";
 
@@ -250,7 +250,7 @@ export async function withConfigLock<T>(action: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   await mkdir(configDir(), { recursive: true, mode: 0o700 });
 
-  for (;;) {
+  while (true) {
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(path, "wx", 0o600);

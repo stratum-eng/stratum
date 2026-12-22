@@ -7,8 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DELETED_ORG_LABEL,
   DELETED_PROJECT_LABEL,
-  UNRESOLVED_BINDING_LABEL,
   describeTokenBindings,
+  UNRESOLVED_BINDING_LABEL,
 } from "../src/services/token-binding";
 import type { ApiTokenSummary } from "../src/storage/api-tokens";
 import type { Env } from "../src/types";

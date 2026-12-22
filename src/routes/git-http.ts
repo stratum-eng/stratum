@@ -34,23 +34,22 @@ import {
 import { deleteWorkspace, getProjectByPath, getWorkspace } from "../storage/state";
 import { getUser, getUserByToken } from "../storage/users";
 import {
-  WORKSPACE_GIT_TOKEN_PREFIX,
   resolveWorkspaceGitCredential,
+  WORKSPACE_GIT_TOKEN_PREFIX,
 } from "../storage/workspace-git-credentials";
 import type { ApiTokenScope, CredentialBinding, Env, ProjectEntry, WorkspaceEntry } from "../types";
 import { projectDefaultBranch } from "../types";
 import { type AuthFailure, recordAuthFailure } from "../utils/auth-audit";
 import {
-  UNBOUND,
   bindingCoversProject,
   canReadProject,
   canWriteProject,
   canWriteWorkspace,
+  UNBOUND,
 } from "../utils/authz";
 import { RejectedCredentialError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import {
-  ZERO_OID,
   buildReportStatus,
   checkWorkspacePushPolicy,
   encodeSideband,
@@ -58,6 +57,7 @@ import {
   parseReportStatus,
   sanitizeStatusText,
   wantsSideband,
+  ZERO_OID,
 } from "../utils/git-protocol";
 import { createLogger } from "../utils/logger";
 
@@ -203,7 +203,7 @@ function serverError(): Response {
  * prefix, preferring the password.
  */
 function parseBasicToken(header: string | undefined): string | null {
-  if (!header || !header.startsWith("Basic ")) return null;
+  if (!header?.startsWith("Basic ")) return null;
   let decoded: string;
   try {
     decoded = atob(header.slice("Basic ".length));

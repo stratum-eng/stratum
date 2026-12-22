@@ -3,9 +3,9 @@ import ALLOWLIST from "../.github/audit-allowlist.json";
 import {
   type Advisory,
   type AllowEntry,
-  MAX_ALLOW_DAYS,
   advisoriesFromReport,
   evaluateAudit,
+  MAX_ALLOW_DAYS,
   mergeAdvisories,
   validateEntry,
 } from "../scripts/security-audit";

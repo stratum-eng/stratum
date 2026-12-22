@@ -32,11 +32,11 @@
  */
 import { Hono } from "hono";
 import {
-  PROXY_PREFIX,
-  SDK_VERSION,
   browserAnalyticsEnabled,
   isSelfReferential,
+  PROXY_PREFIX,
   resolvePostHogRegion,
+  SDK_VERSION,
 } from "../analytics/web";
 import type { Env } from "../types";
 import { createLogger } from "../utils/logger";

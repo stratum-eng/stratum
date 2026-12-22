@@ -24,8 +24,8 @@ vi.mock("../src/github/client", async (importActual) => ({
 }));
 
 import {
-  RECONCILE_BATCH_LIMIT,
   applyPullRequestClosed,
+  RECONCILE_BATCH_LIMIT,
   reconcileOnView,
   reconcilePromotedChange,
   reconcilePromotedChanges,

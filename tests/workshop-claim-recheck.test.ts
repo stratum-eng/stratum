@@ -7,14 +7,32 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
+  BUILDER_CLAIMED_LABEL,
+  CHANGES_PAGE,
+  COOLING_OFF_MINUTES,
+  checkPlan,
+  coolingOff,
+  intake,
+  isWorkshopChange,
+  LIVE_CHANGE_STATUSES,
+  markedIssue,
+  namesIssue,
+  outsideWorkOn,
+  SKIPPED_MARKER,
+  STARTED_MARKER,
+  startedToday,
+  workshopIssueNumber,
+  // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
+} from "../scripts/workshop.mjs";
+import {
   CLAIM_GATED_TOOLS,
+  callsGatedTool,
+  outsideFacts,
   BUILDER_CLAIMED_LABEL as RELAY_BUILDER_CLAIMED_LABEL,
   CHANGES_PAGE as RELAY_CHANGES_PAGE,
   LIVE_CHANGE_STATUSES as RELAY_LIVE_CHANGE_STATUSES,
   SKIPPED_MARKER as RELAY_SKIPPED_MARKER,
   STARTED_MARKER as RELAY_STARTED_MARKER,
-  callsGatedTool,
-  outsideFacts,
   markedIssue as relayMarkedIssue,
   namesIssue as relayNamesIssue,
   restBase,
@@ -25,24 +43,6 @@ import {
   workshopLineIssue,
   // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
 } from "../scripts/workshop-mcp-proxy.mjs";
-import {
-  BUILDER_CLAIMED_LABEL,
-  CHANGES_PAGE,
-  COOLING_OFF_MINUTES,
-  LIVE_CHANGE_STATUSES,
-  SKIPPED_MARKER,
-  STARTED_MARKER,
-  checkPlan,
-  coolingOff,
-  intake,
-  isWorkshopChange,
-  markedIssue,
-  namesIssue,
-  outsideWorkOn,
-  startedToday,
-  workshopIssueNumber,
-  // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
-} from "../scripts/workshop.mjs";
 
 const NOW = new Date("2026-12-21T20:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString();

@@ -3,12 +3,12 @@
 // is a stub), and since PR #624 @types/node is in the program, so an import of
 // one of those under src/ now typechecks and would only fail at deploy or at
 // runtime (SI-111). biome.json closes that gap with a src/** override of
-// nursery/noRestrictedImports that refuses every Node built-in, bare or
-// node:-prefixed. These tests keep that list complete as Node adds modules and
+// style/noRestrictedImports (nursery/ before Biome 2) that refuses every Node
+// built-in, bare or node:-prefixed. These tests keep that list complete as Node adds modules and
 // prove the rule fires on a real file.
 //
-// Biome resolves the override's src/** against the directory it runs in, so it
-// also covers ci-executor/src (another Worker, rightly) and cli/src. The CLI
+// Biome resolves the override's globs against this config's directory, and
+// **/src/** covers ci-executor/src (another Worker, rightly) and cli/src. The CLI
 // runs on Node, so cli/biome.json extends this config and turns the rule off.
 //
 // To use a Node module in src/, first confirm workerd provides it under the
@@ -39,10 +39,10 @@ const PREFIX_ONLY = ["ffi", "quic", "sea", "sqlite", "test", "test/reporters"];
 
 interface BiomeConfig {
   overrides?: {
-    include?: string[];
+    includes?: string[];
     linter?: {
       rules?: {
-        nursery?: {
+        style?: {
           noRestrictedImports?: { level: string; options?: { paths?: Record<string, string> } };
         };
       };
@@ -55,8 +55,8 @@ function readConfig(): BiomeConfig {
 }
 
 function srcRule(config: BiomeConfig) {
-  const override = config.overrides?.find((o) => o.include?.includes("src/**"));
-  return override?.linter?.rules?.nursery?.noRestrictedImports;
+  const override = config.overrides?.find((o) => o.includes?.includes("**/src/**"));
+  return override?.linter?.rules?.style?.noRestrictedImports;
 }
 
 describe("Node built-ins are refused under src/ (SI-111)", () => {
@@ -115,7 +115,7 @@ describe("Node built-ins are refused under src/ (SI-111)", () => {
         [
           ...output.matchAll(
             new RegExp(
-              `${file}[\\\\/]fixture\\.ts:(\\d+):\\d+ lint/nursery/noRestrictedImports`,
+              `${file}[\\\\/]fixture\\.ts:(\\d+):\\d+ lint/style/noRestrictedImports`,
               "g",
             ),
           ),

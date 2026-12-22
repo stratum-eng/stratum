@@ -1,16 +1,16 @@
-import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
+import { Hono } from "hono";
 import {
-  type GaugeRelease,
-  SINGLE_CREATION_HOLD_TTL_MS,
   checkPrivateProjectGauge,
+  type GaugeRelease,
   gaugePath,
   releaseWhenSettled,
+  SINGLE_CREATION_HOLD_TTL_MS,
 } from "../billing/private-project-gauge";
 import {
+  checkPrivateSourceAccess,
   PRIVATE_SOURCE_MESSAGE,
   PRIVATE_SOURCE_REFUSED,
-  checkPrivateSourceAccess,
 } from "../github/private-source";
 import { parseGitHubRepo as parseGitHubRepoStrict } from "../github/remote";
 import {
@@ -24,12 +24,12 @@ import { projectMergeIn } from "../services/merge-target";
 import { moveProjectToOrg } from "../services/project-move";
 import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import {
-  MAX_NATIVE_LOG_DEPTH,
-  TREE_TOO_LARGE,
   getCommitLogPreferNative,
   kvTagDetailCache,
   kvTreeListingCache,
   listFilesInRepoPreferNative,
+  MAX_NATIVE_LOG_DEPTH,
+  TREE_TOO_LARGE,
 } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import { captureDeletionTarget, isTargetDeleting } from "../storage/deletion";
@@ -37,7 +37,6 @@ import { createDeletionJob } from "../storage/deletion-jobs";
 import { listProjectEvents } from "../storage/events";
 import { recordGaugeCharge } from "../storage/gauge-index";
 import {
-  type TagDetailResolver,
   createBranchRef,
   deleteBranchRef,
   freshRepoToken,
@@ -46,12 +45,12 @@ import {
   listRepoBranches,
   listRepoTags,
   resolveBranchRef,
+  type TagDetailResolver,
 } from "../storage/git-ops";
 import { buildAuthConfig, parseRepoUrl, resolveAuthConfig } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import { finalizeImportSnapshot } from "../storage/import-finalize";
 import {
-  STALLED_THRESHOLD_MS,
   cancelImportJob,
   createImportJob,
   deleteImportJob,
@@ -60,6 +59,7 @@ import {
   getLatestImportDepth,
   isImportCancelled,
   recoverStalledImport,
+  STALLED_THRESHOLD_MS,
   updateImportStatus,
 } from "../storage/imports";
 import { resolveTagDetailsNative, startPointOnBranchNative } from "../storage/native-repo-checks";
@@ -125,8 +125,8 @@ import {
 } from "../utils/authz";
 import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { eventsForViewer, importProgressForViewer } from "../utils/reader-views";
 import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import {
@@ -172,7 +172,7 @@ const MAX_PROJECT_DELETE_BODY_BYTES = 1024 * 1024;
 
 function parseGitHubRepo(url: string): { owner: string; repo: string } | null {
   const match = url.match(/^https?:\/\/github\.com\/([^/]+)\/([^/\s]+?)(?:\.git|\/)?$/i);
-  if (!match || !match[1] || !match[2]) return null;
+  if (!match?.[1] || !match[2]) return null;
   return { owner: match[1], repo: match[2] };
 }
 
@@ -1939,9 +1939,10 @@ function branchWriteFailureResponse(
  * owner's id, so the acting user is still recorded — the actor TYPE is what
  * distinguishes the two, and an audit trail that flattened them would lose the
  * distinction the provenance model exists to keep. */
-function auditActor(c: {
-  get: (key: "userId" | "agentOwnerId") => string | undefined;
-}): { actorType: "user" | "agent"; actorId?: string } {
+function auditActor(c: { get: (key: "userId" | "agentOwnerId") => string | undefined }): {
+  actorType: "user" | "agent";
+  actorId?: string;
+} {
   const agentOwnerId = c.get("agentOwnerId");
   const actorId = c.get("userId") ?? agentOwnerId;
   return {

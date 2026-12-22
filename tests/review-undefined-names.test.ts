@@ -3,9 +3,9 @@ import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import type { LlmProvider, Message } from "../src/evaluation/llm-provider";
 import type { ReviewFileSource } from "../src/evaluation/review-context";
 import {
-  type ReviewFinding,
   declaresName,
   dropUndefinedNameClaims,
+  type ReviewFinding,
   undefinedNameClaim,
   undefinedNameClaimPaths,
 } from "../src/evaluation/review-findings";

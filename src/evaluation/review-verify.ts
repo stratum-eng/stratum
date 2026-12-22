@@ -18,7 +18,7 @@
  * review.
  */
 import type { Message } from "./llm-provider";
-import { type ReviewFinding, formatFinding, unfence } from "./review-findings";
+import { formatFinding, type ReviewFinding, unfence } from "./review-findings";
 
 /** Findings one verify call checks. */
 export const VERIFY_BATCH_SIZE = 8;

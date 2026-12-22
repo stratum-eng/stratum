@@ -10,7 +10,7 @@
 import type { Change, PromotionWaitReason } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import type { ChangeOverlap } from "./change-overlap";
 import type { StoredPrReview } from "./pr-review-state";
 
@@ -18,9 +18,7 @@ export type ChangeListState = "open" | "merged" | "closed" | "all";
 
 /** `@handle` (a person's username), every agent-authored change, or every person-authored one. */
 export type ChangeAuthorFilter =
-  | { kind: "user"; username: string }
-  | { kind: "agents" }
-  | { kind: "people" };
+  { kind: "user"; username: string } | { kind: "agents" } | { kind: "people" };
 
 export interface ChangeListQuery {
   /** The project's UUID; legacy rows without one match on `projectName`. */

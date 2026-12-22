@@ -1,5 +1,5 @@
 import { AppError } from "../utils/errors";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 type FileEntry = { kind: "file"; data: Uint8Array; mode: number; mtimeMs: number };
 type SymlinkEntry = { kind: "symlink"; target: string; mtimeMs: number };

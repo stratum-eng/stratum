@@ -3,10 +3,10 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { GITHUB_APP_SETUP_PATH } from "../github/app-setup-refusal";
 import type { Env } from "../types";
 import {
-  ErrorPage,
-  type ErrorPageStatus,
   backPath,
   currentUser,
+  ErrorPage,
+  type ErrorPageStatus,
   isFormSubmission,
   wantsHtml,
 } from "../ui/pages/error";

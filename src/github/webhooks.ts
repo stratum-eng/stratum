@@ -13,8 +13,8 @@ import {
 } from "../storage/changes";
 import { getProjectByGitHubRepo } from "../storage/github-bridge";
 import {
-  type InstallationEventFacts,
   deleteInstallation,
+  type InstallationEventFacts,
   setInstallationSuspended,
   upsertInstallation,
 } from "../storage/github-installations";
@@ -26,7 +26,7 @@ import { getWorkspace } from "../storage/state";
 import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/sync";
 import { type Env, projectDefaultBranch } from "../types";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readTextWithLimit } from "../utils/request-body";
 import { payloadTooLarge } from "../utils/response";
 import { DEFAULT_CLONE_DEPTH } from "../utils/validation";
@@ -693,7 +693,7 @@ async function trackWebhookFailure(
 
   // Also increment failure counter for this event type
   const counterKey = `webhook_failures:${eventType}:${new Date().toISOString().slice(0, 10)}`; // Daily counter
-  const current = Number.parseInt((await kv.get(counterKey)) ?? "0");
+  const current = Number.parseInt((await kv.get(counterKey)) ?? "0", 10);
   await kv.put(counterKey, String(current + 1), { expirationTtl: 604800 });
 }
 

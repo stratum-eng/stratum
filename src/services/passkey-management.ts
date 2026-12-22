@@ -4,22 +4,22 @@ import { recordAudit } from "../storage/audit";
 import { markSessionSecondFactor } from "../storage/sessions";
 import { getUser } from "../storage/users";
 import {
-  MAX_PASSKEY_NAME_LENGTH,
-  type PasskeySummary,
   countPasskeys,
   countUnusedRecoveryCodes,
   deletePasskey,
   deleteRecoveryCodes,
   insertPasskey,
   listPasskeys,
+  MAX_PASSKEY_NAME_LENGTH,
+  type PasskeySummary,
   renamePasskey,
   toPasskeySummary,
 } from "../storage/webauthn";
 import type { Env } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
-import { SESSION_COOKIE, isFreshSession, issueRecoveryCodes } from "./second-factor";
+import { err, ok, type Result } from "../utils/result";
+import { isFreshSession, issueRecoveryCodes, SESSION_COOKIE } from "./second-factor";
 import {
   finishRegistration,
   isRegistrationResponse,

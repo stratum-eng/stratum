@@ -33,25 +33,25 @@ import { checkMeter, resolveEnforcementSubject, settleMeter } from "../billing/e
 import { type LlmProviderCatalog, llmProviderCatalog } from "../evaluation/llm-providers";
 import { parsePolicyContent } from "../evaluation/policy-loader";
 import type { DeployConfig, DeployRejection } from "../evaluation/types";
-import { type StratumEvent, emitEvent } from "../queue/events";
+import { emitEvent, type StratumEvent } from "../queue/events";
 import { getChange } from "../storage/changes";
 import { recordCosts, resolveBillingSubject } from "../storage/costs";
 import { isTargetDeleting } from "../storage/deletion";
 import {
+  claimDeployment,
+  completeDeployment,
   type Deployment,
   type DeploymentStatus,
   type DeploymentTarget,
-  PIPELINE_TARGET,
-  SUPERSEDED_REASON,
-  type TerminalDeploymentStatus,
-  UNRESOLVED_TARGET,
-  claimDeployment,
-  completeDeployment,
   findNewerSucceededDeployment,
   getDeployment,
   insertDeployment,
   isIsoTimestamp,
+  PIPELINE_TARGET,
+  SUPERSEDED_REASON,
   supersedeOlder,
+  type TerminalDeploymentStatus,
+  UNRESOLVED_TARGET,
 } from "../storage/deployments";
 import { freshRepoToken, readRepoFiles } from "../storage/git-ops";
 import { DEPLOY_SECRET_KEY_MISSING, loadSecretValues } from "../storage/project-secrets";
@@ -60,7 +60,7 @@ import type { Env, ProjectEntry } from "../types";
 import { projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { DEPLOY_ATTEMPT_DEADLINE_MS } from "./limits";
 import {
   DeployTree,
@@ -69,9 +69,9 @@ import {
   readDeployTreeNative,
 } from "./native-tree";
 import {
+  advancePipeline,
   PIPELINE_FILE,
   type PipelineHost,
-  advancePipeline,
   runPipelineDeployment,
   startPipelineForMerge,
 } from "./pipeline-runner";

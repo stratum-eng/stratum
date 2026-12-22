@@ -22,8 +22,9 @@
  * - Notes left on Wrong marks: each is a separate KV read, so the marks carry
  *   their verdict and time only.
  */
-import { getUserNamespace } from "../types";
+
 import type { Env } from "../types";
+import { getUserNamespace } from "../types";
 import type { Logger } from "../utils/logger";
 import { listFindingFeedbackSince } from "./review-feedback";
 import { listProjectsByNamespace } from "./state";

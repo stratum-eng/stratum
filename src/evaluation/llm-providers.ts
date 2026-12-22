@@ -39,8 +39,7 @@ export type LlmProviderCatalog = ReadonlyMap<string, ConfiguredLlmProvider>;
 
 /** Parsing either yields a catalog or says why the operator's config is unusable. */
 export type LlmProvidersParse =
-  | { status: "ok"; providers: LlmProviderCatalog }
-  | { status: "invalid"; reason: string };
+  { status: "ok"; providers: LlmProviderCatalog } | { status: "invalid"; reason: string };
 
 /** Fields an `LLM_PROVIDERS` entry may carry. */
 const ENTRY_KEYS = new Set(["name", "kind", "baseUrl"]);

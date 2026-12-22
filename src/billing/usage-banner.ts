@@ -43,7 +43,7 @@
  * alternative — re-reading entitlements and usage per page — is the cost this
  * design exists to avoid.
  */
-import { type MeterKey, isMeterKey } from "../storage/usage";
+import { isMeterKey, type MeterKey } from "../storage/usage";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 import { enforcementBinding } from "./enforcement";

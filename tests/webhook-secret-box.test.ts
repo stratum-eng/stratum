@@ -12,8 +12,8 @@ import {
   isSealed,
   needsSealing,
   openWebhookSecret,
-  sealWebhookSecret,
   sealedKeyId,
+  sealWebhookSecret,
 } from "../src/utils/webhook-secret-box";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 

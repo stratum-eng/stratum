@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_LLM_TIMEOUT_MS,
   DEFAULT_MODEL_LLM_TIMEOUT_MS,
+  llmTimeoutMs,
   MAX_LLM_TIMEOUT_MS,
   MIN_LLM_TIMEOUT_MS,
-  llmTimeoutMs,
 } from "../src/evaluation/limits";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import {

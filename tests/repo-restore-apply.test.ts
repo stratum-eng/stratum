@@ -2,7 +2,7 @@ import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyRepoRestore } from "../src/backup/apply-repo-restore";
 import { type BranchRefRecord, buildSnapshot, walkRepoObjects } from "../src/backup/repo-snapshot";
-import { RUN_MANIFEST_KEY, putBlob } from "../src/storage/backup-store";
+import { putBlob, RUN_MANIFEST_KEY } from "../src/storage/backup-store";
 import type { NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { Env, ProjectEntry } from "../src/types";

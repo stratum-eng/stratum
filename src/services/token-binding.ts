@@ -5,7 +5,7 @@ import type { BoundCredentialBinding, CredentialBinding, Env } from "../types";
 import { canReadProject } from "../utils/authz";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 /**
  * Turning a requested token binding into a stored one, and a stored one back
  * into something a person can read (#323).
@@ -16,9 +16,7 @@ import { type Result, err, ok } from "../utils/result";
 
 /** What a caller asked to bind a new token to, before it is checked. */
 export type BindingRequest =
-  | { kind: "none" }
-  | { kind: "project"; path: string }
-  | { kind: "org"; slug: string };
+  { kind: "none" } | { kind: "project"; path: string } | { kind: "org"; slug: string };
 
 /**
  * Reads the two optional request fields. Both set is refused rather than one

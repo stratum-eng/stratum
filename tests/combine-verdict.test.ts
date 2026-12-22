@@ -9,8 +9,8 @@ import { ADVISORY_WOULD_FAIL } from "../src/evaluation/advisory";
 import type { EvalPolicy, EvalResult, Evaluator } from "../src/evaluation/types";
 import {
   type BuiltEvaluator,
-  type EvaluationRun,
   combineVerdict,
+  type EvaluationRun,
   runEvaluation,
   runEvaluators,
 } from "../src/services/change-flow";

@@ -1,9 +1,9 @@
 import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  buildSplitRows,
   type DiffFile,
   DiffView,
-  buildSplitRows,
   parseUnifiedDiff,
 } from "../src/ui/components/diff-view";
 

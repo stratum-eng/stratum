@@ -8,8 +8,8 @@
  */
 import git from "isomorphic-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type DeepenFetch, cloneRepo, createHttpClient } from "../src/storage/git-ops";
-import { MAX_REMOTE_CHECKS, type RemoteHas, pushMissingToGitHub } from "../src/storage/github-push";
+import { cloneRepo, createHttpClient, type DeepenFetch } from "../src/storage/git-ops";
+import { MAX_REMOTE_CHECKS, pushMissingToGitHub, type RemoteHas } from "../src/storage/github-push";
 import type { Logger } from "../src/utils/logger";
 import { ok } from "../src/utils/result";
 import { FakeGitRemote } from "./helpers/fake-git-server";

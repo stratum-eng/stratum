@@ -1,7 +1,7 @@
 import {
   type FinishedWorkspaceSkip,
-  type ReadWorkspaceTip,
   finishedWorkspaceVerdict,
+  type ReadWorkspaceTip,
 } from "../services/workspace-cleanup";
 import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
 import { updateChangeStatus } from "../storage/changes";
@@ -9,10 +9,10 @@ import { deleteStagedTrees } from "../storage/git-ops";
 import { forgetHotIndexTree } from "../storage/staged-tree-fence";
 import { listProjects } from "../storage/state";
 import {
-  WORKSPACE_DELETION_WINDOW_MS,
   clearWorkspaceDeleting,
   markWorkspaceDeleting,
   purgeOldWorkspaceDeletions,
+  WORKSPACE_DELETION_WINDOW_MS,
 } from "../storage/workspace-deletions";
 import { WORKSPACE_PREFIX } from "../storage/workspace-key";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../types";

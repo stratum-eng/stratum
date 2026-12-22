@@ -68,9 +68,10 @@ function jsonResult(value: unknown): ToolResult {
 /**
  * An org member named by `username` or by `user_id`, exactly one (SI-240).
  */
-function memberRef(a: { username?: string | undefined; user_id?: string | undefined }):
-  | { username: string }
-  | { userId: string } {
+function memberRef(a: {
+  username?: string | undefined;
+  user_id?: string | undefined;
+}): { username: string } | { userId: string } {
   const hasName = a.username !== undefined && a.username.trim() !== "";
   const hasId = a.user_id !== undefined && a.user_id.trim() !== "";
   if (hasName === hasId) {
@@ -279,9 +280,7 @@ export function buildTools(
         client.me(),
         // Identity is the point of this tool: a failed read of what the
         // server runs must not turn it into an error.
-        client
-          .deployedBuild()
-          .catch(() => null),
+        client.deployedBuild().catch(() => null),
       ]);
       // The tool list this server serves now, to compare with the version in
       // this tool's description, which the client fixed when it fetched its list.

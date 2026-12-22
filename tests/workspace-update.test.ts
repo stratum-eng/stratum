@@ -28,10 +28,10 @@ import { createAgent } from "../src/storage/agents";
 import { commitLanded } from "../src/storage/commit-landed";
 import {
   type DeepenFetch,
-  type NodeFS,
-  type WorkspaceUpdate,
   mergeProjectTipIntoWorkspace,
+  type NodeFS,
   updateWorkspaceFromProject,
+  type WorkspaceUpdate,
 } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../src/types";

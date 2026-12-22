@@ -15,9 +15,6 @@ import {
   releaseSignupInvite,
 } from "../storage/signup-invites";
 import {
-  OIDC_STATE_TTL_SECONDS,
-  type OidcLoginState,
-  type SsoConnection,
   consumeOidcLoginState,
   createOidcLoginState,
   ensureScimMember,
@@ -25,16 +22,19 @@ import {
   getSsoConnectionById,
   getSsoConnectionByOrgSlug,
   getSsoConnectionByVerifiedDomain,
+  OIDC_STATE_TTL_SECONDS,
+  type OidcLoginState,
   purgeExpiredOidcStates,
+  type SsoConnection,
 } from "../storage/sso";
 import { createUser, getUser, getUserByEmail } from "../storage/users";
 import type { Env, User } from "../types";
 import { SourceFooter } from "../ui/components/source-footer";
 import { StylesheetLinks } from "../ui/stylesheet";
 import { auditAuthFailure } from "../utils/auth-audit";
-import { SSO_SECRET_SALT, constantTimeEqual, decryptToken } from "../utils/crypto";
+import { constantTimeEqual, decryptToken, SSO_SECRET_SALT } from "../utils/crypto";
 import { NotFoundError } from "../utils/errors";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 
 /**
  * OIDC single sign-on login flow (#253 Task 5), mounted at /auth/sso.
@@ -127,7 +127,7 @@ async function codeChallengeS256(verifier: string): Promise<string> {
  * Anything else is treated as absent.
  */
 function validateRedirectTo(raw: string | undefined | null): string | null {
-  if (!raw || !raw.startsWith("/")) return null;
+  if (!raw?.startsWith("/")) return null;
   if (raw.startsWith("//") || raw.startsWith("/\\")) return null;
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
@@ -156,7 +156,7 @@ async function checkSsoStartRateLimit(
   const key = `sso_start_ip_rate:${ip}:${hour}`;
   let count = 0;
   try {
-    count = Number.parseInt((await c.env.STATE.get(key)) ?? "0");
+    count = Number.parseInt((await c.env.STATE.get(key)) ?? "0", 10);
   } catch (err) {
     count = 0;
     logger.warn("Failed to read SSO start rate limit, allowing request", { error: err });

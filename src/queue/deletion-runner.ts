@@ -19,7 +19,7 @@ import type { Env } from "../types";
 import type { AppError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 // Lease outlives the stale-heartbeat threshold so an actively-progressing driver
 // (which refreshes the lease on every heartbeat) is never stolen while healthy;
@@ -294,7 +294,7 @@ export async function redriveDeletionJob(
   const log = logger.child({ component: "deletion-redrive", jobId });
   const jobResult = await getDeletionJob(env.DB, log, jobId);
   if (!jobResult.success) return err(jobResult.error);
-  if (!jobResult.data || jobResult.data.state !== "incomplete") {
+  if (jobResult.data?.state !== "incomplete") {
     return ok({ reopened: false });
   }
   const reopened = await reopenIncompleteJob(env.DB, log, jobId, { resetAttempts: true });

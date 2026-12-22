@@ -22,10 +22,6 @@
  * editing one side of them.
  */
 import { describe, expect, it } from "vitest";
-// Loaded via Vite's raw import (not node:fs) so this type-checks under the
-// Workers tsconfig, matching tests/wrangler-telemetry-config.test.ts.
-import wranglerToml from "../wrangler.toml?raw";
-
 import {
   DEPLOY_ATTEMPT_DEADLINE_MS,
   ISOLATE_MEMORY_BYTES,
@@ -34,6 +30,9 @@ import {
 } from "../src/deploy/limits";
 import { MAX_PEAK_DEPLOY_BYTES } from "../src/deploy/targets/vercel";
 import { DEFAULT_DEPLOY_LEASE_MS } from "../src/storage/deployments";
+// Loaded via Vite's raw import (not node:fs) so this type-checks under the
+// Workers tsconfig, matching tests/wrangler-telemetry-config.test.ts.
+import wranglerToml from "../wrangler.toml?raw";
 
 interface TomlSection {
   name: string;

@@ -5,11 +5,11 @@ import type { LlmEvaluatorConfig } from "../src/evaluation/types";
 import {
   CANARY_MODEL,
   CANARY_UNSOUND_DIFF,
+  canaryExtraModels,
+  canaryPath,
   EVALUATION_HEALTH_ALERT_TITLE,
   MAX_CANARY_ATTEMPT_MS,
   MAX_CANARY_MODELS,
-  canaryExtraModels,
-  canaryPath,
   parseCanaryExtraModels,
   runEvaluationCanary,
   runEvaluationHealthCheck,

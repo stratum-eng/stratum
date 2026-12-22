@@ -18,15 +18,15 @@ import { Hono } from "hono";
 import type { AnalyticsTracker } from "../analytics/tracker";
 import { trackerForRequest } from "../analytics/tracker";
 import { BUILD_COMMIT } from "../generated/build-commit";
-import { StratumClient, parseProjectRef } from "../mcp/client";
+import { parseProjectRef, StratumClient } from "../mcp/client";
 import { dispatchApiRequest } from "../mcp/dispatch";
 import { describeMcpAnalytics, describeMcpOutcome } from "../mcp/outcome";
 import {
+  handleMessage,
   JSON_RPC,
   LATEST_PROTOCOL_VERSION,
-  SUPPORTED_PROTOCOL_VERSIONS,
-  handleMessage,
   rpcError,
+  SUPPORTED_PROTOCOL_VERSIONS,
 } from "../mcp/protocol";
 import { buildTools } from "../mcp/tools";
 import { clientIpOf } from "../services/org-ip-allowlist";

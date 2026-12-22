@@ -1,6 +1,6 @@
 import { type AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * DNS TXT domain verification via DNS-over-HTTPS (Cloudflare's JSON API).

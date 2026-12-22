@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  type ReviewJobDispatch,
   ciExecutorConfig,
   connectionNeverMade,
+  type ReviewJobDispatch,
   submitReviewJob,
 } from "../src/services/ci-executor";
 import { fakeCredential } from "./helpers/fake-credential";

@@ -2,7 +2,7 @@ import { constantTimeEqual, hashToken } from "../utils/crypto";
 import { AppError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * How long a request waits for the human, and how long an approved request

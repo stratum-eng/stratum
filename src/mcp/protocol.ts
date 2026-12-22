@@ -14,9 +14,9 @@
  * `prompts` (SI-230), so a well-behaved client never asks for the rest.
  */
 import type { MergeIn } from "../services/merge-target";
-import { PROJECT_REF, PromptRequestError, getPrompt, promptListing } from "./prompts";
+import { getPrompt, PROJECT_REF, PromptRequestError, promptListing } from "./prompts";
 import type { ToolDef } from "./tools";
-import { staleToolListHint, toolListVersion, toolListing } from "./tools";
+import { staleToolListHint, toolListing, toolListVersion } from "./tools";
 
 /** Protocol revisions this server speaks, newest first.
  *

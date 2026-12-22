@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { MAX_LLM_TIMEOUT_MS, llmTimeoutMs } from "../../src/evaluation/limits";
+import { llmTimeoutMs, MAX_LLM_TIMEOUT_MS } from "../../src/evaluation/limits";
 import { EVALUATOR_DEADLINE_GRACE_MS } from "../../src/services/change-flow";
 import {
-  DEFAULT_JOB_BUDGET_MS,
   budgetMode,
+  DEFAULT_JOB_BUDGET_MS,
   describeBudget,
   productionJobTimeoutMs,
   reviewBudget,

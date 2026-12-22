@@ -2,7 +2,7 @@ import { hashToken } from "../utils/crypto";
 import { AppError, NotFoundError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { parseSecondFactor, parseUnmetOrgs, unmetPolicyOrgsSql } from "./credential-factors";
 
 // Sessions are stored HASHED at rest: the `id` column holds hashToken(rawId), and
