@@ -117,8 +117,25 @@ export const TOKEN_OPTIONS: ReadonlySet<string> = new Set([
   "bearer",
 ]);
 
-/** Parse the command line. Never echoes a value it refuses, in case it is a token. */
-export function parseArgs(argv: readonly string[]): Parsed<Options> {
+/** What `parseFlags` found on a command line. */
+export interface Flags {
+  values: Map<string, string>;
+  positional: string[];
+  production: boolean;
+}
+
+/**
+ * The flags of a command line: `--name value` or `--name=value` for the names
+ * in `valueOptions`, the bare `--production` switch, and positional words. A
+ * name in `tokenOptions` is refused by name, with `tokenHint` saying where the
+ * token goes instead. Never echoes a value it refuses, in case it is a token.
+ */
+export function parseFlags(
+  argv: readonly string[],
+  valueOptions: ReadonlySet<string>,
+  tokenOptions: ReadonlySet<string>,
+  tokenHint: string,
+): Parsed<Flags> {
   const values = new Map<string, string>();
   const positional: string[] = [];
   let production = false;
@@ -131,10 +148,10 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
     }
     const eq = arg.indexOf("=");
     const name = arg.slice(2, eq === -1 ? undefined : eq);
-    if (TOKEN_OPTIONS.has(name)) {
+    if (tokenOptions.has(name)) {
       return {
         ok: false,
-        message: `--${name} is not accepted: a token on the command line shows in the process list and shell history. Use --token-file PATH or the STRATUM_TOKEN environment variable.`,
+        message: `--${name} is not accepted: a token on the command line shows in the process list and shell history. ${tokenHint}`,
       };
     }
     if (name === "production") {
@@ -142,7 +159,7 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
       production = true;
       continue;
     }
-    if (!VALUE_OPTIONS.has(name)) return { ok: false, message: `unknown option --${name}` };
+    if (!valueOptions.has(name)) return { ok: false, message: `unknown option --${name}` };
     const value = eq === -1 ? args[++i] : arg.slice(eq + 1);
     if (value === undefined || value === "" || value.startsWith("--")) {
       return { ok: false, message: `--${name} needs a value` };
@@ -150,6 +167,19 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
     if (values.has(name)) return { ok: false, message: `--${name} given twice` };
     values.set(name, value);
   }
+  return { ok: true, value: { values, positional, production } };
+}
+
+/** Parse the command line. Never echoes a value it refuses, in case it is a token. */
+export function parseArgs(argv: readonly string[]): Parsed<Options> {
+  const flags = parseFlags(
+    argv,
+    VALUE_OPTIONS,
+    TOKEN_OPTIONS,
+    "Use --token-file PATH or the STRATUM_TOKEN environment variable.",
+  );
+  if (!flags.ok) return flags;
+  const { values, positional, production } = flags.value;
   if (positional.length !== 1) {
     return { ok: false, message: `give exactly one of: ${POINTS.join(", ")}` };
   }
@@ -197,7 +227,11 @@ export interface Target {
  * only with `--production`; staging is staging's instance with neither of
  * production's names. Anything else is refused.
  */
-export function resolveTarget(options: Options): Parsed<Target> {
+/** The parts of the options that name the target; another command's options can carry more. */
+export type TargetOptions = Pick<Options, "project" | "repo" | "stratumUrl" | "production"> &
+  Partial<Options>;
+
+export function resolveTarget(options: TargetOptions): Parsed<Target> {
   const stratumUrl = options.stratumUrl.replace(/\/+$/, "");
   // GitHub owner and repository names ignore case, so `Stratum-Eng/Stratum`
   // is production's repository too; project names are compared the same way.
@@ -480,8 +514,23 @@ export function ghGet(deps: Pick<CheckDeps, "gh">, path: string): Reply {
   return { status: 0, body: null, error: `gh gave no HTTP answer: ${reason}` };
 }
 
-async function stratumGet(
-  deps: CheckDeps,
+/** A `fetch` answer as a `Reply`: its status, and its body as JSON where it parses. */
+export async function replyFromResponse(response: Response): Promise<Reply> {
+  const text = await response.text();
+  let body: unknown = null;
+  if (text !== "") {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+  return { status: response.status, body };
+}
+
+/** A GET of the Stratum API, always: the token, if any, goes in the header only. */
+export async function stratumGet(
+  deps: Pick<CheckDeps, "fetch" | "token">,
   target: Target,
   path: string,
   options: { auth?: boolean } = {},
@@ -503,19 +552,10 @@ async function stratumGet(
     const reason = error instanceof Error ? error.message : String(error);
     return { status: 0, body: null, error: `request failed: ${reason}` };
   }
-  const text = await response.text();
-  let body: unknown = null;
-  if (text !== "") {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
-  }
-  return { status: response.status, body };
+  return replyFromResponse(response);
 }
 
-function projectPath(target: Target, suffix: string): string {
+export function projectPath(target: Target, suffix: string): string {
   return `/api/projects/${target.namespace}/${target.slug}${suffix}`;
 }
 
@@ -1550,10 +1590,19 @@ async function checkFreeze(ctx: Context, expectFrozen: boolean, source: string):
 async function readMirror(
   ctx: Context,
 ): Promise<{ mirror?: Record<string, unknown> | null; error?: string }> {
-  const reply = await ctx.read.stratum("/mirror");
+  return mirrorFromReply(await ctx.read.stratum("/mirror"));
+}
+
+/**
+ * A `GET .../mirror` answer: the mirror object, `null` for no mirror, or why
+ * it can't be read. Only `null` or an object with a boolean `enabled` is an
+ * answer; anything else is not read as "disabled".
+ */
+export function mirrorFromReply(reply: Reply): {
+  mirror?: Record<string, unknown> | null;
+  error?: string;
+} {
   if (reply.status !== 200) return { error: describeFailure(reply, "the project's mirror") };
-  // Only `null` (no mirror) or an object with a boolean `enabled` is an
-  // answer; anything else is not read as "disabled".
   const body = asObject(reply.body);
   const mirror = body?.mirror;
   if (body && mirror === null) return { mirror: null };

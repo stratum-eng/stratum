@@ -23,6 +23,7 @@
     "coverage:changed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/changed-lines-coverage-check.ts",
     "cutover:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/cutover-check-run.ts",
     "cutover:dry-run-setup": "vite-node --config vitest.config.ts scripts/cutover-dry-run-setup-run.ts --",
+    "break-glass:check": "vite-node --config vitest.config.ts scripts/break-glass-check-run.ts --",
     "test:watch": "vitest",
     "test:integration": "vitest run tests/integration/",
     "test:smoke": "vitest run tests/smoke/ --reporter=verbose",
