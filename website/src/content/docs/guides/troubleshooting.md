@@ -362,14 +362,19 @@ Once a day an instance checks its own evaluation in three ways:
   reported. When they are set but the counts can't be read, the log says why
   and an alert already open stays open.
 - **Artifacts operations (a report, never an alert).** Each Artifacts call the
-  instance makes (repository create and fork, token mint and revoke, content
-  reads, logs, clones, fetches and pushes) is counted in the same dataset by
-  kind, with the weight Artifacts bills it at. The check logs a section headed
-  *Artifacts operations (last 24 hours)*: calls and billed operations per kind,
-  the total, and a 30-day projection in dollars (10,000 operations a month
-  included, then $0.15 per 1,000; content reads count 1/100, token create and
-  revoke 5, ref and tree listings 0). It needs the same two settings as the
-  native read counts, and says *skipped* without them.
+  instance makes (repository create, fork and delete, token mint and revoke,
+  reads of files, trees, commits and logs, ref listings, clones, fetches and
+  pushes) is counted in the same dataset by kind, with the weight Artifacts
+  bills it at. The check logs a section headed *Artifacts operations (last 24
+  hours)*: calls and billed operations per kind, the total, and a 30-day
+  projection in dollars (10,000 operations a month included, then $0.15 per
+  1,000; reads of files, trees, commits and logs count 1/100, token create and
+  revoke 1/5, ref listings 0, since the pricing page does not list them;
+  creates, forks, deletes, clones, fetches and pushes count 1). It needs the
+  same two settings as the native read counts, plus `STRATUM_ENVIRONMENT`
+  (set in `wrangler.toml` for each environment), since staging and production
+  write to the same dataset and the check reads only its own environment's
+  points. Without any of the three it says *skipped* and names the ones unset.
 - **The AI Gateway spend limit.** When the gateway refuses a model call for its
   spend limit (a `402`, or a `403` or `429` whose body names a spend limit, a
   budget or a balance), the review is recorded as not run with the reason

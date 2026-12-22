@@ -3,9 +3,10 @@
  * their cost can be read without a billing token.
  *
  * Artifacts bills per operation: 10,000 a month are included, then $0.15 per
- * 1,000. Not every call weighs the same: a content read counts as 1/100 of an
- * operation, minting or revoking a token as 5, and listing refs or a
- * recursive tree listing as nothing. {@link ARTIFACTS_OP_WEIGHTS} keeps those
+ * 1,000. Not every call weighs the same: a read of repo content (files, trees,
+ * commits, logs) counts as 1/100 of an operation, minting or revoking a token
+ * as 1/5, and listing refs as nothing, since the pricing page does not list
+ * it. {@link ARTIFACTS_OP_WEIGHTS} keeps those
  * figures in one table; nothing else here prices anything.
  *
  * Where the calls are counted:
@@ -14,8 +15,8 @@
  *   environment enters the Worker (the `fetch`, `scheduled` and `queue`
  *   handlers in `src/index.ts`, and the constructors of the Durable Objects
  *   and the Workflow that read Artifacts: `RepoDO`, `MergeQueue`,
- *   `RepoEventsWorkflow`). The wrapped namespace counts `create` and
- *   `import`, and every repo handle `get` returns counts its own calls.
+ *   `RepoEventsWorkflow`). The wrapped namespace counts `create`,
+ *   `import` and `delete`, and every repo handle `get` returns counts its own calls.
  * - Git over HTTP: {@link fetchArtifactsGit} is the fetch every git request
  *   to an Artifacts remote goes through (the isomorphic-git client in
  *   `git-ops.ts` and the smart-HTTP proxy in `routes/git-http.ts`). It counts
@@ -38,6 +39,7 @@ type AnalyticsEngineDataset = NonNullable<Env["ANALYTICS"]>;
 /** The Artifacts operations Stratum counts. */
 export type ArtifactsOpKind =
   | "repo-create"
+  | "repo-delete"
   | "fork"
   | "token-mint"
   | "token-revoke"
@@ -51,23 +53,25 @@ export type ArtifactsOpKind =
 export type ArtifactsOpOutcome = "ok" | "error";
 
 /**
- * Billed operations per call, from Cloudflare's Artifacts pricing as SI-357
- * gives it: content reads (`readBlob`, `readCommit`, `readFile`, and
- * `readTree` of one tree by hash) count 100 to 1; minting or revoking a token
- * 5 to 1; `listRefs` and the path-and-ref tree listing (`readTree` with
- * options, or `readTreeAtPath`) are not billed; everything else counts 1.
+ * Billed operations per call, from Cloudflare's Artifacts pricing page
+ * (developers.cloudflare.com/artifacts/platform/pricing/): reads of repo
+ * content (`readBlob`, `readCommit`, `readFile`, `readTree` in either form,
+ * `readTreeAtPath` and `log`) count 100 to 1; minting or revoking a token 5 to
+ * 1, so 1/5 each; creates, forks, deletes, pulls and pushes 1. `listRefs` is
+ * not on the page, so it is counted at 0 and reported apart.
  */
 export const ARTIFACTS_OP_WEIGHTS: Readonly<Record<ArtifactsOpKind, number>> = {
   "repo-create": 1,
+  "repo-delete": 1,
   fork: 1,
-  "token-mint": 5,
-  "token-revoke": 5,
+  "token-mint": 0.2,
+  "token-revoke": 0.2,
   "content-read": 0.01,
   "upload-pack": 1,
   "receive-pack": 1,
   "list-refs": 0,
-  "tree-listing": 0,
-  log: 1,
+  "tree-listing": 0.01,
+  log: 0.01,
 };
 
 /** Operations included in a month before any is charged. */
@@ -126,11 +130,12 @@ const always =
   () =>
     kind;
 
-/** The namespace's counted methods. `get`, `list` and `delete` are not counted. */
+/** The namespace's counted methods. `get` and `list` are not counted. */
 const NAMESPACE_OPS: Record<string, Classifier> = {
   create: always("repo-create"),
   // An import creates the repository it fills.
   import: always("repo-create"),
+  delete: always("repo-delete"),
 };
 
 /** A repo handle's counted methods. `info` is not counted. */
@@ -142,8 +147,8 @@ const REPO_OPS: Record<string, Classifier> = {
   readBlob: always("content-read"),
   readCommit: always("content-read"),
   readFile: always("content-read"),
-  // One tree by hash is a content read; the options form is the path-and-ref
-  // listing (SI-349), which is not billed.
+  // One tree by hash and the path-and-ref listing (SI-349) are both tree
+  // reads, billed alike; the kinds stay apart so the report shows which.
   readTree: (args) => (typeof args[0] === "string" ? "content-read" : "tree-listing"),
   readTreeAtPath: always("tree-listing"),
   listRefs: always("list-refs"),

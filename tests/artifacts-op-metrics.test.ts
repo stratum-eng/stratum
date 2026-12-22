@@ -82,8 +82,10 @@ describe("counting Artifacts binding calls (SI-357)", () => {
     await artifacts.create("a");
     await artifacts.import({ source: { url: "https://github.com/o/r" }, target: { name: "b" } });
     const repo = await artifacts.get("secret-project");
-    // `get` itself is not billed.
+    // `get` and `list` are not billed; `delete` is.
     expect(dataset.writeDataPoint).toHaveBeenCalledTimes(2);
+    await artifacts.delete("gone");
+    expect(raw.delete).toHaveBeenCalledWith("gone");
 
     await repo.createToken("read", 3600);
     await (repo as unknown as { revokeToken(id: string): Promise<boolean> }).revokeToken("id");
@@ -101,16 +103,17 @@ describe("counting Artifacts binding calls (SI-357)", () => {
     expect(points(dataset)).toEqual([
       ["repo-create", "ok", 1],
       ["repo-create", "ok", 1],
-      ["token-mint", "ok", 5],
-      ["token-revoke", "ok", 5],
+      ["repo-delete", "ok", 1],
+      ["token-mint", "ok", 0.2],
+      ["token-revoke", "ok", 0.2],
       ["fork", "ok", 1],
-      ["log", "ok", 1],
+      ["log", "ok", 0.01],
       ["content-read", "ok", 0.01],
       ["content-read", "ok", 0.01],
       ["content-read", "ok", 0.01],
       ["content-read", "ok", 0.01],
-      ["tree-listing", "ok", 0],
-      ["tree-listing", "ok", 0],
+      ["tree-listing", "ok", 0.01],
+      ["tree-listing", "ok", 0.01],
       ["list-refs", "ok", 0],
     ]);
   });
@@ -144,8 +147,8 @@ describe("counting Artifacts binding calls (SI-357)", () => {
     expect(raw.createToken).toHaveBeenCalledWith("write", 60);
     expect(await repo.createToken("read")).toEqual({ plaintext: "tok", expiresAt: 0 });
     expect(points(dataset)).toEqual([
-      ["token-mint", "error", 5],
-      ["token-mint", "ok", 5],
+      ["token-mint", "error", 0.2],
+      ["token-mint", "ok", 0.2],
     ]);
   });
 
@@ -162,7 +165,7 @@ describe("counting Artifacts binding calls (SI-357)", () => {
       "x",
     );
     expect(() => repo.log()).toThrow("not a function");
-    expect(points(dataset)).toEqual([["log", "error", 1]]);
+    expect(points(dataset)).toEqual([["log", "error", 0.01]]);
   });
 
   it("never fails the call when the Analytics write throws", async () => {
@@ -279,7 +282,7 @@ describe("meteredEnv (SI-357)", () => {
     const queue = new MergeQueue({} as DurableObjectState, env);
     const repo = await (queue as unknown as { env: Env }).env.ARTIFACTS.get("x");
     await repo.createToken("read");
-    expect(points(dataset)).toEqual([["token-mint", "ok", 5]]);
+    expect(points(dataset)).toEqual([["token-mint", "ok", 0.2]]);
   });
 });
 
@@ -339,21 +342,23 @@ describe("counting git requests to Artifacts (SI-357)", () => {
 });
 
 /**
- * A fixture day. Billed: 600 + 40 + 300 x 5 + 10 + 50 + 5,000 / 100 + 150 =
- * 2,400 (refs and tree listings are free). A month: 72,000; less the 10,000
- * included, 62,000 at $0.15 per 1,000 = $9.30.
+ * A fixture day. Billed: 600 pulls + 40 pushes + 500 tokens / 5 + 10 creates
+ * + 7 deletes + 50 forks + (5,000 content reads + 100 tree listings + 200
+ * logs) / 100 = 860 (refs are free). A month: 25,800; less the 10,000
+ * included, 15,800 at $0.15 per 1,000 = $2.37.
  */
 const FIXTURE_ROWS = [
   { kind: "upload-pack", outcome: "ok", n: 590 },
   { kind: "upload-pack", outcome: "error", n: 10 },
   { kind: "receive-pack", outcome: "ok", n: 40 },
-  { kind: "token-mint", outcome: "ok", n: 300 },
+  { kind: "token-mint", outcome: "ok", n: 500 },
   { kind: "repo-create", outcome: "ok", n: 10 },
+  { kind: "repo-delete", outcome: "ok", n: 7 },
   { kind: "fork", outcome: "ok", n: 50 },
   { kind: "content-read", outcome: "ok", n: 5000 },
   { kind: "list-refs", outcome: "ok", n: 900 },
-  { kind: "tree-listing", outcome: "ok", n: 120 },
-  { kind: "log", outcome: "ok", n: 150 },
+  { kind: "tree-listing", outcome: "ok", n: 100 },
+  { kind: "log", outcome: "ok", n: 200 },
   // Rows the reader drops: an unknown kind and a bad count.
   { kind: "secret-project", outcome: "ok", n: 5 },
   { kind: "log", outcome: "ok", n: "x" },
@@ -367,7 +372,7 @@ function sqlFetcher(rows: unknown[] = FIXTURE_ROWS) {
 
 describe("the daily Artifacts operations report (SI-357)", () => {
   it("projects a month from the day's billed operations", () => {
-    expect(projectArtifactsMonthlyUsd(2400)).toBeCloseTo(9.3, 10);
+    expect(projectArtifactsMonthlyUsd(860)).toBeCloseTo(2.37, 10);
     // Under the included 10,000 a month: nothing.
     expect(projectArtifactsMonthlyUsd(300)).toBe(0);
     expect(projectArtifactsMonthlyUsd(-5)).toBe(0);
@@ -388,8 +393,8 @@ describe("the daily Artifacts operations report (SI-357)", () => {
       errors: 10,
       billed: 600,
     });
-    expect(counts.find((c) => c.kind === "token-mint")?.billed).toBe(1500);
-    expect(counts.reduce((sum, c) => sum + c.billed, 0)).toBeCloseTo(2400, 6);
+    expect(counts.find((c) => c.kind === "token-mint")?.billed).toBeCloseTo(100, 6);
+    expect(counts.reduce((sum, c) => sum + c.billed, 0)).toBeCloseTo(860, 6);
     const [url, init] = fetcher.mock.calls[0] ?? [];
     expect(url).toContain("/accounts/acct/analytics_engine/sql");
     expect(String(init?.body)).toContain(`FROM ${ARTIFACTS_OP_DATASET}`);
@@ -413,15 +418,16 @@ describe("the daily Artifacts operations report (SI-357)", () => {
         "- content-read: 5,000 calls, 50 billed",
         "- fork: 50 calls, 50 billed",
         "- list-refs: 900 calls, 0 billed",
-        "- log: 150 calls, 150 billed",
+        "- log: 200 calls, 2 billed",
         "- receive-pack: 40 calls, 40 billed",
         "- repo-create: 10 calls, 10 billed",
-        "- token-mint: 300 calls, 1,500 billed",
-        "- tree-listing: 120 calls, 0 billed",
+        "- repo-delete: 7 calls, 7 billed",
+        "- token-mint: 500 calls, 100 billed",
+        "- tree-listing: 100 calls, 1 billed",
         "- upload-pack: 600 calls (10 failed), 600 billed",
-        "- Total: 7,170 calls, 2,400 billed operations",
-        "- 30-day projection: $9.30 (2,400 x 30 = 72,000 billed operations a month)",
-        "- Assumptions: 10,000 operations included per month; then $0.15 per 1,000; content reads count 1/100; token create and revoke count 5; listRefs and tree listing count 0; everything else counts 1; failed calls are counted as billed",
+        "- Total: 7,407 calls, 860 billed operations",
+        "- 30-day projection: $2.37 (860 x 30 = 25,800 billed operations a month)",
+        "- Assumptions: 10,000 operations included per month; then $0.15 per 1,000; reads of files, trees, commits and logs count 1/100; token create and revoke count 1/5; listRefs counts 0 (not on the pricing page); creates, forks, deletes, pulls and pushes count 1; failed calls are counted as billed",
       ].join("\n"),
     );
   });

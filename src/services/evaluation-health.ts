@@ -775,10 +775,10 @@ export function artifactsPricingAssumptions(): string {
   return [
     `${formatOps(ARTIFACTS_INCLUDED_OPS_PER_MONTH)} operations included per month`,
     `then $${ARTIFACTS_USD_PER_1000_OPS.toFixed(2)} per 1,000`,
-    `content reads count 1/${Math.round(1 / w["content-read"])}`,
-    `token create and revoke count ${w["token-mint"]}`,
-    `listRefs and tree listing count ${w["list-refs"]}`,
-    "everything else counts 1",
+    `reads of files, trees, commits and logs count 1/${Math.round(1 / w["content-read"])}`,
+    `token create and revoke count 1/${Math.round(1 / w["token-mint"])}`,
+    `listRefs counts ${w["list-refs"]} (not on the pricing page)`,
+    "creates, forks, deletes, pulls and pushes count 1",
     "failed calls are counted as billed",
   ].join("; ");
 }
