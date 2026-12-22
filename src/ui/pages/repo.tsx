@@ -98,6 +98,13 @@ interface RepoProps {
   importedFromGitHub?: boolean;
 }
 
+/** Drops a trailing "<email>" by string search, not a pattern, so no tag-like text survives. */
+function authorName(author: string): string {
+  const open = author.indexOf("<");
+  const close = open === -1 ? -1 : author.indexOf(">", open);
+  return (close === -1 ? author : author.slice(0, open) + author.slice(close + 1)).trim();
+}
+
 function truncateCommit(sha?: string): string {
   if (!sha) return "Unknown";
   return sha.slice(0, 7);
@@ -394,7 +401,7 @@ export const RepoPage: FC<RepoProps> = ({
                       <tr key={commit.sha}>
                         <td class="mono commit-sha">{commit.sha.slice(0, 7)}</td>
                         <td class="commit-message cell-primary">{commit.message.split("\n")[0]}</td>
-                        <td class="commit-author">{commit.author.replace(/<[^>]+>/, "").trim()}</td>
+                        <td class="commit-author">{authorName(commit.author)}</td>
                         <td class="commit-date">
                           {Number.isFinite(commit.timestamp) && (
                             <Timestamp iso={new Date(commit.timestamp * 1000).toISOString()} />
