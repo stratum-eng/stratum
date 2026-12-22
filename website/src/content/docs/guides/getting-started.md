@@ -417,10 +417,13 @@ card in project settings, and the answer of the policy check API and
   rest is read most important first: `.stratum/`, `.github/`, migrations and
   security-sensitive code, then `src/`, other code, tests, config and docs.
   Each part is sized to fit one call with its line numbers, so every line the
-  reviewer reads carries its number in the new file. A docs file (Markdown, a
-  changelog entry, an OpenAPI file) goes in the part with the code it names or
-  shares path words with, when that leaves no file unread and takes no extra
-  call, so a doc that disagrees with its code is seen beside it. A
+  reviewer reads carries its number in the new file. The one exception is a
+  file whose header alone leaves too little room in a call: that piece goes in
+  a call of its own without numbers. A docs file (Markdown, a changelog entry,
+  an OpenAPI file) goes in the part with the code it names or shares path
+  words with, when that part has room and the plan leaves no file unread and
+  takes no extra call, so a doc that disagrees with its code is seen beside
+  it. When the code's part is full, the doc goes in the first part with room. A
   file larger than one call is split at hunk boundaries, and each part that
   holds only some of it is told so: a finding that calls such a file
   truncated, unterminated or invalid JSON at the line where its part stopped
