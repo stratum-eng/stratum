@@ -1868,7 +1868,13 @@ paths:
               type: object
               required: [url]
               properties:
-                url: { type: string, format: uri }
+                url:
+                  type: string
+                  format: uri
+                  description: |
+                    A public `https://` address, at most 2,048 characters.
+                    `http://`, private, loopback and link-local addresses are
+                    refused with 400.
                 events:
                   type: string
                   description: |

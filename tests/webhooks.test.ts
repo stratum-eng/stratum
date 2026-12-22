@@ -31,7 +31,7 @@ import {
 } from "../src/storage/webhooks";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
-import { validateWebhookUrl } from "../src/utils/validation";
+import { validateNewWebhookUrl, validateWebhookUrl } from "../src/utils/validation";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 import { makeWebhooksD1 } from "./helpers/webhooks-d1";
@@ -419,6 +419,30 @@ describe("deliverEventToWebhooks", () => {
     if (!result.success) return;
     expect(result.data).toHaveLength(1);
     expect(result.data[0]?.eventType).toBe("change.merged");
+  });
+});
+
+describe("validateNewWebhookUrl (SI-390)", () => {
+  it("takes a public https URL", () => {
+    expect(validateNewWebhookUrl("https://hooks.example.com/x")).toEqual({
+      success: true,
+      data: "https://hooks.example.com/x",
+    });
+  });
+
+  it("refuses http for a new webhook, though delivery still accepts it", () => {
+    const result = validateNewWebhookUrl("http://hooks.example.com/x");
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error[0]?.message).toBe("Must use https");
+    // Delivery checks with validateWebhookUrl, so a webhook saved with http
+    // before the rule keeps delivering.
+    expect(validateWebhookUrl("http://hooks.example.com/x").success).toBe(true);
+  });
+
+  it("keeps every other refusal of validateWebhookUrl", () => {
+    expect(validateNewWebhookUrl("https://127.0.0.1/hook").success).toBe(false);
+    expect(validateNewWebhookUrl("ftp://hooks.example.com/x").success).toBe(false);
+    expect(validateNewWebhookUrl(42).success).toBe(false);
   });
 });
 

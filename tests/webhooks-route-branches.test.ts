@@ -262,12 +262,21 @@ describe("POST /webhooks — create", () => {
     ["a non-URL string", "not a url"],
     ["a non-http scheme", "ftp://hooks.example.com/x"],
     ["a private address", "http://10.0.0.5/hook"],
+    ["a public http address (SI-390)", "http://hooks.example.com/x"],
     ["a number", 42],
   ])("refuses %s as the URL over JSON", async (_label, url) => {
     const res = await postJson(PATH, { url });
 
     expect(res.status).toBe(400);
     expect(res.headers.get("content-type")).toContain("application/json");
+    expect(createWebhook).not.toHaveBeenCalled();
+  });
+
+  it("says why a public http URL is refused (SI-390)", async () => {
+    const res = await postJson(PATH, { url: "http://hooks.example.com/x" });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("Must use https");
     expect(createWebhook).not.toHaveBeenCalled();
   });
 

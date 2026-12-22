@@ -473,6 +473,22 @@ export function validateWebhookUrl(value: unknown, logger?: Logger): ValidationR
 }
 
 /**
+ * The URL for a new project webhook (SI-390): everything
+ * {@link validateWebhookUrl} checks, and https only, so a delivery's payload
+ * and signature never cross the network in the clear. Deliveries keep using
+ * `validateWebhookUrl`, so a webhook saved with an http URL before this rule
+ * keeps delivering until its owner replaces it.
+ */
+export function validateNewWebhookUrl(value: unknown, logger?: Logger): ValidationResult<string> {
+  const result = validateWebhookUrl(value, logger);
+  if (!result.success) return result;
+  if (new URL(result.data).protocol !== "https:") {
+    return err([{ field: "url", message: "Must use https" }]);
+  }
+  return result;
+}
+
+/**
  * Converts a string to a URL-safe slug.
  * - Lowercases the string
  * - Replaces spaces with hyphens

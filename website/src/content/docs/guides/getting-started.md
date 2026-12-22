@@ -926,9 +926,11 @@ change whose id is streamed back in the push output. Otherwise, push to a
 A project webhook POSTs a JSON payload to your URL for each event it subscribes
 to (a change merged, an issue opened, a deployment failed, and so on). Project
 writers add them on the project's **Webhooks** page (`/@you/my-project/webhooks`)
-or through the [API](/reference/openapi/). The URL must be a public `http://` or
-`https://` address; private, loopback and link-local addresses are refused, and
-are checked again before every delivery.
+or through the [API](/reference/openapi/). The URL must be a public `https://`
+address; private, loopback and link-local addresses are refused, and are checked
+again before every delivery. A webhook added with an `http://` URL before
+December 22, 2026 keeps delivering; to move it to `https://`, add a new webhook
+and delete the old one.
 
 Each delivery carries these headers:
 
