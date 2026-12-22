@@ -9485,28 +9485,35 @@ webhooks:
         subscribes to. Signed with `X-Stratum-Signature` (`sha256=` and the
         HMAC-SHA256 of the body, keyed with the webhook's secret). A webhook
         whose URL is a Slack or Discord incoming webhook gets a one-line chat
-        message instead, unsigned, and only for change.created,
+        message instead, in that service's own body, with none of the
+        `X-Stratum-*` headers below, and only for change.created,
         change.evaluated, change.promoted, review.findings_posted and
-        change.merged.
+        change.merged. The headers are marked optional for that reason; every
+        JSON delivery carries all four.
       parameters:
         - name: X-Stratum-Event
           in: header
-          required: true
+          required: false
           schema: { type: string }
-          description: The event type, such as `change.promoted`
+          description: The event type, such as `change.promoted`. Omitted for Slack and Discord.
         - name: X-Stratum-Delivery-Event
           in: header
-          required: true
+          required: false
           schema: { type: string }
-          description: The event's id, the same on every attempt
+          description: The event's id, the same on every attempt. Omitted for Slack and Discord.
         - name: X-Stratum-Delivery-Attempt
           in: header
-          required: true
+          required: false
           schema: { type: integer, minimum: 1, maximum: 5 }
+          description: 1 for the first attempt, up to 5. Omitted for Slack and Discord.
         - name: X-Stratum-Signature
           in: header
-          required: true
+          required: false
           schema: { type: string }
+          description: |
+            `sha256=` and the HMAC-SHA256 of the raw body, keyed with the
+            webhook's secret. On every JSON delivery; omitted for Slack and
+            Discord, which are unsigned.
       requestBody:
         required: true
         content:
