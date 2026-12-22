@@ -281,6 +281,14 @@ applications**, and by the client itself at `POST /oauth/revoke`
 immediate and covers both halves of the pair — revoking either the access token
 or the refresh token ends the grant.
 
+## Browser sessions
+
+`POST /auth/sessions/refresh` extends the session named by the
+`stratum_session` cookie: by 30 days, or by one day with `?rememberMe=false`.
+The session must belong to the user the request is authenticated as. A cookie
+that names another user's session gets the same `401 {"error": "Session not
+found"}` as one that names no session, and that session is left unchanged.
+
 ## Second factor (passkeys)
 
 Browser sign-in can require a passkey after the first step (magic link, GitHub,

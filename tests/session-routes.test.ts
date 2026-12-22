@@ -471,6 +471,35 @@ describe("POST /auth/sessions/refresh", () => {
     expect(clearsCookie(res)).toBe(true);
   });
 
+  it("answers another user's session cookie as a missing session and leaves it unchanged (SI-375)", async () => {
+    const before = sessionRows();
+    const res = await call("/auth/sessions/refresh", {
+      method: "POST",
+      bearer: ALICE_KEY,
+      cookie: fx.bob,
+    });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Session not found" });
+    expect(clearsCookie(res)).toBe(true);
+    expect(sessionRows()).toEqual(before);
+  });
+
+  it("answers another user's expired session as a missing one, not as expired", async () => {
+    const stored = await storedId(fx.bob);
+    const past = new Date(Date.now() - 1000).toISOString();
+    fx.raw.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(past, stored);
+    const before = sessionRows();
+
+    const res = await call("/auth/sessions/refresh", {
+      method: "POST",
+      bearer: ALICE_KEY,
+      cookie: fx.bob,
+    });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Session not found" });
+    expect(sessionRows()).toEqual(before);
+  });
+
   it("does not extend an expired session", async () => {
     const stored = await storedId(fx.alice[2]);
     const past = new Date(Date.now() - 1000).toISOString();

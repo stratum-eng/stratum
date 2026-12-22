@@ -108,9 +108,9 @@ describe("Session Storage Functions", () => {
       expect(typeof refreshSession).toBe("function");
     });
 
-    it("should accept rememberMe parameter", () => {
+    it("takes the caller's user id and the rememberMe flag", () => {
       const fn = refreshSession;
-      expect(fn.length).toBe(4);
+      expect(fn.length).toBe(5);
     });
   });
 
@@ -476,7 +476,7 @@ describe("refreshSession (SQLite)", () => {
     const { db, raw } = await seededD1();
     const id = await mustCreate(db, "usr_alice", false);
 
-    const long = await refreshSession(db, id, true, log);
+    const long = await refreshSession(db, id, "usr_alice", true, log);
     if (!long.success) throw new Error("refresh failed");
     expect(long.data.id).toBe(id);
     expect(Date.parse(long.data.expiresAt) - Date.now()).toBeGreaterThan(29 * DAY_MS);
@@ -485,7 +485,7 @@ describe("refreshSession (SQLite)", () => {
       .get(await hashToken(id)) as { expires_at: string };
     expect(stored.expires_at).toBe(long.data.expiresAt);
 
-    const short = await refreshSession(db, id, false, log);
+    const short = await refreshSession(db, id, "usr_alice", false, log);
     if (!short.success) throw new Error("refresh failed");
     const shortLeft = Date.parse(short.data.expiresAt) - Date.now();
     expect(shortLeft).toBeGreaterThan(DAY_MS - 60_000);
@@ -498,7 +498,7 @@ describe("refreshSession (SQLite)", () => {
     const past = new Date(Date.now() - 1000).toISOString();
     raw.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(past, await hashToken(id));
 
-    const result = await refreshSession(db, id, true, log);
+    const result = await refreshSession(db, id, "usr_alice", true, log);
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.code).toBe("SESSION_EXPIRED");
     const stored = raw
@@ -509,13 +509,78 @@ describe("refreshSession (SQLite)", () => {
 
   it("answers not found for an unknown session", async () => {
     const { db } = await seededD1();
-    const result = await refreshSession(db, "sess_unknown", true, log);
+    const result = await refreshSession(db, "sess_unknown", "usr_alice", true, log);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
+  });
+
+  it("answers not found for another user's session and leaves it unchanged (SI-375)", async () => {
+    const { db, raw } = await seededD1();
+    const bob = await mustCreate(db, "usr_bob", false);
+    const before = raw
+      .prepare("SELECT expires_at FROM sessions WHERE id = ?")
+      .get(await hashToken(bob)) as { expires_at: string };
+
+    const result = await refreshSession(db, bob, "usr_alice", true, log);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
+    const after = raw
+      .prepare("SELECT expires_at FROM sessions WHERE id = ?")
+      .get(await hashToken(bob)) as { expires_at: string };
+    expect(after.expires_at).toBe(before.expires_at);
+  });
+
+  it("answers not found, not expired, for another user's expired session", async () => {
+    const { db, raw } = await seededD1();
+    const bob = await mustCreate(db, "usr_bob");
+    const past = new Date(Date.now() - 1000).toISOString();
+    raw.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(past, await hashToken(bob));
+
+    const result = await refreshSession(db, bob, "usr_alice", true, log);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
+  });
+
+  it("answers not found when the session goes away before the write", async () => {
+    const { db, raw } = await seededD1();
+    const id = await mustCreate(db, "usr_alice");
+    const stored = await hashToken(id);
+    const racing = {
+      prepare: (sql: string) => {
+        if (/^UPDATE sessions SET expires_at/.test(sql)) {
+          raw.prepare("DELETE FROM sessions WHERE id = ?").run(stored);
+        }
+        return db.prepare(sql);
+      },
+    } as unknown as D1Database;
+
+    const result = await refreshSession(racing, id, "usr_alice", true, log);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
+  });
+
+  it("reads a missing change count from the write as not found", async () => {
+    const { db } = await seededD1();
+    const id = await mustCreate(db, "usr_alice");
+    const sparseWrite = {
+      prepare: (sql: string) => {
+        if (!/^UPDATE sessions SET expires_at/.test(sql)) return db.prepare(sql);
+        const stmt = (): D1PreparedStatement =>
+          ({
+            bind: () => stmt(),
+            run: async () => ({ success: true }),
+          }) as unknown as D1PreparedStatement;
+        return stmt();
+      },
+    } as unknown as D1Database;
+
+    const result = await refreshSession(sparseWrite, id, "usr_alice", true, log);
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
   });
 
   it("returns a storage error when the session cannot be read", async () => {
-    const result = await refreshSession(brokenD1(), "sess_any", true, log);
+    const result = await refreshSession(brokenD1(), "sess_any", "usr_alice", true, log);
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.code).toBe("STORAGE_ERROR");
   });
@@ -528,7 +593,7 @@ describe("refreshSession (SQLite)", () => {
     async (_label, error) => {
       const { db } = await seededD1();
       const id = await mustCreate(db, "usr_alice");
-      const result = await refreshSession(updatesFail(db, error), id, true, log);
+      const result = await refreshSession(updatesFail(db, error), id, "usr_alice", true, log);
       expect(result.success).toBe(false);
       if (!result.success) expect(result.error.code).toBe("STORAGE_ERROR");
     },

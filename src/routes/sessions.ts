@@ -20,8 +20,10 @@ export { prefersHtml };
 app.use("*", authMiddleware);
 
 /**
- * POST /auth/session/refresh
- * Refresh the current session, extending its expiration.
+ * POST /auth/sessions/refresh
+ * Refresh the current session, extending its expiration. The session named by
+ * the cookie must belong to the authenticated caller; any other answers as a
+ * missing session (SI-375).
  * Query param: rememberMe=true/false (default: true for 30 days)
  */
 app.post("/refresh", async (c) => {
@@ -48,7 +50,7 @@ app.post("/refresh", async (c) => {
 
   logger.debug("Refreshing session", { rememberMe });
 
-  const result = await refreshSession(c.env.DB, sessionId, rememberMe, logger);
+  const result = await refreshSession(c.env.DB, sessionId, userId, rememberMe, logger);
 
   if (!result.success) {
     if (result.error.name === "NotFoundError") {
@@ -86,7 +88,7 @@ app.post("/refresh", async (c) => {
 });
 
 /**
- * DELETE /auth/session/all
+ * DELETE /auth/sessions/all
  * Logout from all devices by deleting all sessions for the user.
  */
 app.delete("/all", async (c) => {

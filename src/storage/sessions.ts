@@ -271,11 +271,15 @@ export async function deleteSessionByStoredId(
 
 /**
  * Refresh a session by extending its expiration time.
- * Only extends if the session is still valid.
+ * Only extends if the session is still valid and belongs to `userId`, the
+ * authenticated caller. A session of another user answers exactly as an unknown
+ * one (NotFoundError), so the caller learns nothing about whether it exists or
+ * has expired (SI-375).
  */
 export async function refreshSession(
   db: D1Database,
   id: string,
+  userId: string,
   rememberMe: boolean,
   logger: Logger,
 ): Promise<Result<Session, AppError | NotFoundError>> {
@@ -289,6 +293,14 @@ export async function refreshSession(
   }
 
   const session = sessionResult.data;
+
+  // Checked before expiry, so another user's expired session is not told apart
+  // from a missing one either.
+  if (session.userId !== userId) {
+    logger.warn("Attempted to refresh another user's session", { userId });
+    return err(new NotFoundError("Session", "(hashed)"));
+  }
+
   const now = new Date();
   const expiresAt = new Date(session.expiresAt);
 
@@ -305,10 +317,15 @@ export async function refreshSession(
     const extensionDays = rememberMe ? 30 : 1;
     const newExpiresAt = new Date(Date.now() + extensionDays * 24 * 60 * 60 * 1000).toISOString();
 
-    await db
-      .prepare("UPDATE sessions SET expires_at = ? WHERE id = ?")
-      .bind(newExpiresAt, await hashToken(id))
+    // The owner is matched in the write too, so the row changed is always the
+    // caller's own, even if the session went away between the read and here.
+    const result = await db
+      .prepare("UPDATE sessions SET expires_at = ? WHERE id = ? AND user_id = ?")
+      .bind(newExpiresAt, await hashToken(id), userId)
       .run();
+    if ((result.meta?.changes ?? 0) === 0) {
+      return err(new NotFoundError("Session", "(hashed)"));
+    }
 
     logger.info("Session refreshed", { newExpiresAt, rememberMe });
     return ok({ ...session, expiresAt: newExpiresAt });
