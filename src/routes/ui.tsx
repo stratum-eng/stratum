@@ -3377,7 +3377,7 @@ app.get("/:namespace/:slug/sync", async (c) => {
   const syncHistory = (
     await getSyncHistory(c.env.DB, namespace, slug, SYNC_PAGE_HISTORY_LIMIT, 0, logger)
   ).map((row) => ({
-    id: String(row.id),
+    id: row.id,
     startedAt: row.startedAt,
     ...(row.completedAt !== undefined ? { completedAt: row.completedAt } : {}),
     status: row.status,

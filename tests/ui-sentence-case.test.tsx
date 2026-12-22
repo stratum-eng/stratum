@@ -40,13 +40,13 @@ function renderSync(overrides: Partial<typeof syncStatus> & Record<string, unkno
       syncStatus={{ ...syncStatus, ...overrides }}
       syncHistory={[
         {
-          id: "s1",
+          id: 1,
           startedAt: "2026-01-02T03:04:05.000Z",
           completedAt: "2026-01-02T03:04:41.000Z",
           status: "success",
           commitsSynced: 3,
         },
-        { id: "s2", startedAt: "2026-01-01T00:00:00.000Z", status: "failed", commitsSynced: 0 },
+        { id: 2, startedAt: "2026-01-01T00:00:00.000Z", status: "failed", commitsSynced: 0 },
       ]}
       user={user}
       nonce="n"

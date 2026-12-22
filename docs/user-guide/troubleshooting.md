@@ -212,6 +212,13 @@ If the hourly check doesn't pick it up:
   gives the check its own allowance.
 - **A sync was already running.** The check leaves it be and looks again the
   next hour.
+- **GitHub's branch is not ahead of what Stratum last synced.** After a
+  force-push or reset the branch is behind or has diverged, or the commit
+  Stratum last synced is gone from GitHub. That is not a missed push, so the
+  check starts nothing. Use **Check for updates** or `POST …/sync` to sync it
+  yourself.
+- **GitHub was slow.** A run stops starting checks four minutes in; the
+  projects it didn't reach are checked first the next hour.
 
 Many recurring "missed webhook" runs for one project point at its webhook:
 check the deliveries in the repository's or the App's webhook settings on

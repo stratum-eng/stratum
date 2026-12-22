@@ -15,6 +15,7 @@ import { resolveGitHubToken } from "../src/github/app-auth";
 import {
   CATCH_UP_CHECKED_KEY,
   CATCH_UP_PROJECT_LIMIT,
+  CATCH_UP_RUN_DEADLINE_MS,
   type CatchUpEnv,
   catchUpMissedPushes,
   MISSED_WEBHOOK_REASON,
@@ -102,13 +103,34 @@ function enableMirror(entry: ProjectEntry): void {
     .run(entry.id, entry.namespace, entry.slug, entry.slug);
 }
 
-/** A GitHub that answers every branch-head read with `sha`. */
-function githubAt(sha: string | ((url: string) => Response | Promise<Response>)) {
+type Answer = (url: string) => Response | Promise<Response>;
+
+/** A compare answer with `status`, shaped like GitHub's. */
+function compareSays(status: string): Answer {
+  return () =>
+    new Response(
+      JSON.stringify({ status, ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+}
+
+const COMPARE_URL = `https://api.github.com/repos/acme/widgets/compare/${SYNCED}...${AHEAD}?per_page=1`;
+
+/**
+ * A GitHub that answers every branch-head read with `sha` (or what the
+ * function returns), and every compare read with `compare`, by default "ahead".
+ */
+function githubAt(sha: string | Answer, compare: Answer = compareSays("ahead")) {
   return vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
+    if (url.includes("/compare/")) return compare(url);
     if (typeof sha === "function") return sha(url);
     return new Response(sha, { status: 200 });
   });
+}
+
+function calledUrls(fetchImpl: ReturnType<typeof githubAt>): string[] {
+  return fetchImpl.mock.calls.map((call) => String(call[0]));
 }
 
 function sentMessages(): SyncJobMessage[] {
@@ -207,10 +229,14 @@ describe("a project GitHub is ahead of", () => {
 
     const result = await catchUpMissedPushes(env, logger, { nowMs: NOW, fetchImpl });
 
-    expect(String(fetchImpl.mock.calls[0]?.[0])).toBe(
+    expect(calledUrls(fetchImpl)).toEqual([
       "https://api.github.com/repos/acme/widgets/commits/release/2.x",
-    );
-    expect(result).toMatchObject({ checked: 1, upToDate: 0, queued: 1 });
+      COMPARE_URL,
+    ]);
+    const compareHeaders = fetchImpl.mock.calls[1]?.[1]?.headers as Record<string, string>;
+    expect(compareHeaders.Accept).toBe("application/vnd.github+json");
+    expect(fetchImpl.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(result).toMatchObject({ checked: 1, upToDate: 0, queued: 1, notAhead: 0 });
     const messages = sentMessages();
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
@@ -335,9 +361,12 @@ describe("which projects are checked", () => {
 
     const result = await catchUpMissedPushes(env, logger, { nowMs: NOW, fetchImpl });
 
-    expect(fetchImpl).toHaveBeenCalledOnce();
-    const headers = fetchImpl.mock.calls[0]?.[1]?.headers as Record<string, string>;
-    expect(headers.Authorization).toBe(`Bearer ${APP_TOKEN}`);
+    // The head read, then the compare, both with the App's token.
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    for (const call of fetchImpl.mock.calls) {
+      const headers = call[1]?.headers as Record<string, string>;
+      expect(headers.Authorization).toBe(`Bearer ${APP_TOKEN}`);
+    }
     // Narrowed to the one repository, read-only, so the PAT is never used.
     expect(resolveGitHubToken).toHaveBeenCalledWith(
       env,
@@ -405,7 +434,7 @@ describe("which projects are checked", () => {
 
     const result = await catchUpMissedPushes(env, spy, { nowMs: NOW, fetchImpl });
 
-    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(result.queued).toBe(1);
     expect(spy.lines.join("\n")).not.toContain(APP_TOKEN);
   });
@@ -471,7 +500,8 @@ describe("a GitHub read that fails", () => {
 
     const result = await catchUpMissedPushes(env, logger, { nowMs: NOW, fetchImpl });
 
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    // alpha's head, beta's head, beta's compare.
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject({ errors: 1, checked: 1, queued: 1, rateLimited: false });
     expect(sentMessages().map((message) => message.slug)).toEqual(["beta"]);
   });
@@ -654,5 +684,188 @@ describe("the cap", () => {
     });
 
     expect(result).toMatchObject({ checked: 1, upToDate: 1 });
+  });
+});
+
+describe("a head that moved, asked of GitHub's compare", () => {
+  it.each([
+    ["behind", "behind"],
+    ["diverged (a force-push)", "diverged"],
+  ])("starts no sync when GitHub is %s", async (_label, status) => {
+    await seed(project("widgets"));
+    const fetchImpl = githubAt(AHEAD, compareSays(status));
+    const spy = spyLogger();
+
+    const result = await catchUpMissedPushes(env, spy, { nowMs: NOW, fetchImpl });
+
+    expect(calledUrls(fetchImpl)).toEqual([
+      "https://api.github.com/repos/acme/widgets/commits/main",
+      COMPARE_URL,
+    ]);
+    expect(result).toMatchObject({ checked: 1, notAhead: 1, queued: 0, upToDate: 0, errors: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect(claims()).toEqual([]);
+    expect(importJobs()).toEqual([]);
+    expect(await checkedTimes()).toEqual({ prj_widgets: NOW });
+    const line = spy.lines.find((entry) => entry.includes("not ahead of the last synced commit"));
+    expect(line).toContain("prj_widgets");
+    expect(line).toContain(status);
+    expect(line?.startsWith("info ")).toBe(true);
+  });
+
+  it("starts no sync when GitHub no longer has the last synced commit (404)", async () => {
+    await seed(project("widgets"));
+    const fetchImpl = githubAt(AHEAD, () => new Response("secret body text", { status: 404 }));
+    const spy = spyLogger();
+
+    const result = await catchUpMissedPushes(env, spy, { nowMs: NOW, fetchImpl });
+
+    expect(result).toMatchObject({ checked: 1, notAhead: 1, queued: 0, errors: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect(await checkedTimes()).toEqual({ prj_widgets: NOW });
+    expect(spy.lines.join("\n")).toContain("base not found");
+    expect(spy.lines.join("\n")).not.toContain("secret body text");
+  });
+
+  it("counts an identical answer as up to date", async () => {
+    await seed(project("widgets"));
+    const fetchImpl = githubAt(AHEAD, compareSays("identical"));
+
+    const result = await catchUpMissedPushes(env, logger, { nowMs: NOW, fetchImpl });
+
+    expect(result).toMatchObject({ checked: 1, upToDate: 1, notAhead: 0, queued: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect(await checkedTimes()).toEqual({ prj_widgets: NOW });
+  });
+
+  it.each([
+    ["429", () => new Response("slow down", { status: 429 })],
+    [
+      "403 with no requests left",
+      () =>
+        new Response("rate limit", {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0" },
+        }),
+    ],
+  ])("stops the run when the compare is rate-limited (%s)", async (_label, answer) => {
+    await seed(project("alpha"), project("beta"));
+    const fetchImpl = githubAt(AHEAD, answer);
+
+    const result = await catchUpMissedPushes(env, logger, { nowMs: NOW, fetchImpl });
+
+    // alpha's head and alpha's compare; beta is not read.
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      rateLimited: true,
+      rateLimitedSkipped: 2,
+      checked: 1,
+      queued: 0,
+      notAhead: 0,
+    });
+    expect(send).not.toHaveBeenCalled();
+    // Not stamped, so alpha is first next hour.
+    expect(await checkedTimes()).toEqual({});
+  });
+
+  it.each([
+    ["a server error", () => new Response("secret body text", { status: 500 })],
+    ["an unprocessable answer", () => new Response("secret body text", { status: 422 })],
+    ["a refusal that is not a rate limit", () => new Response("secret body text", { status: 403 })],
+    ["an answer that is not JSON", () => new Response("secret body text", { status: 200 })],
+    ["JSON that is not an object", () => new Response("null", { status: 200 })],
+    [
+      "a status GitHub does not give",
+      () => new Response(JSON.stringify({ status: "secret body text" }), { status: 200 }),
+    ],
+    [
+      "a read that throws",
+      () => {
+        throw new Error("network down");
+      },
+    ],
+  ])("skips that project on %s and checks the rest", async (_label, answer) => {
+    await seed(project("alpha"), project("beta"));
+    const fetchImpl = githubAt(AHEAD, (url) =>
+      url.includes("/alpha/") ? answer() : compareSays("ahead")(url),
+    );
+    const spy = spyLogger();
+
+    const result = await catchUpMissedPushes(env, spy, { nowMs: NOW, fetchImpl });
+
+    expect(result).toMatchObject({ checked: 2, errors: 1, queued: 1, notAhead: 0 });
+    expect(sentMessages().map((message) => message.slug)).toEqual(["beta"]);
+    expect(await checkedTimes()).toEqual({ prj_alpha: NOW, prj_beta: NOW });
+    expect(spy.lines.join("\n")).not.toContain("secret body text");
+  });
+});
+
+describe("the run deadline", () => {
+  it("is four minutes by default, well inside a scheduled run's limit", () => {
+    expect(CATCH_UP_RUN_DEADLINE_MS).toBe(240_000);
+  });
+
+  it("starts no check after the deadline, leaves the rest unstamped, and still records the run", async () => {
+    await seed(project("alpha"), project("beta"), project("gamma"));
+    let clock = 5_000;
+    // Each GitHub read takes 600 ms of the run's clock.
+    const fetchImpl = githubAt(() => {
+      clock += 600;
+      return new Response(SYNCED, { status: 200 });
+    });
+    const spy = spyLogger();
+
+    const result = await catchUpMissedPushes(env, spy, {
+      nowMs: NOW,
+      fetchImpl,
+      deadlineMs: 1_000,
+      now: () => clock,
+    });
+
+    // alpha at 0 ms, beta at 600 ms, gamma would start at 1,200 ms.
+    expect(calledUrls(fetchImpl)).toEqual([
+      "https://api.github.com/repos/acme/alpha/commits/main",
+      "https://api.github.com/repos/acme/beta/commits/main",
+    ]);
+    expect(result).toMatchObject({ checked: 2, upToDate: 2, deadlineSkipped: 1, overCap: 0 });
+    expect(await checkedTimes()).toEqual({ prj_alpha: NOW, prj_beta: NOW });
+    const text = spy.lines.join("\n");
+    expect(text).toContain("reached its run deadline");
+    expect(text).toContain("left projects for the next run");
+
+    // The next run starts with the one the deadline left out.
+    const next = githubAt(SYNCED);
+    await catchUpMissedPushes(env, logger, { nowMs: NOW + 1, fetchImpl: next, limit: 1 });
+    expect(calledUrls(next)).toEqual(["https://api.github.com/repos/acme/gamma/commits/main"]);
+  });
+
+  it("uses the default deadline when none is given", async () => {
+    await seed(project("alpha"), project("beta"));
+    let clock = 0;
+    const fetchImpl = githubAt(() => {
+      clock += CATCH_UP_RUN_DEADLINE_MS;
+      return new Response(SYNCED, { status: 200 });
+    });
+
+    const result = await catchUpMissedPushes(env, logger, {
+      nowMs: NOW,
+      fetchImpl,
+      now: () => clock,
+    });
+
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ checked: 1, deadlineSkipped: 1 });
+  });
+
+  it("checks every project when the run is quick", async () => {
+    await seed(project("alpha"), project("beta"));
+
+    const result = await catchUpMissedPushes(env, logger, {
+      nowMs: NOW,
+      fetchImpl: githubAt(SYNCED),
+      now: () => 0,
+    });
+
+    expect(result).toMatchObject({ checked: 2, deadlineSkipped: 0 });
   });
 });

@@ -252,15 +252,20 @@ When syncs run:
   webhook that was lost. Once an hour Stratum reads the head of each following
   project's default branch on GitHub (one GitHub API read per project) and
   compares it with the commit it last synced. When they match, nothing else
-  happens. When GitHub is ahead, the same sync a push would start runs, and the
+  happens. When they differ, a second read asks GitHub how the two compare.
+  When GitHub is ahead, the same sync a push would start runs, and the
   project's sync history records it as `auto` with the reason
-  `missed webhook`, so a lost delivery is visible. A project is checked when it
+  `missed webhook`, so a lost delivery is visible. When the branch is behind or
+  has diverged (it was force-pushed or reset), or GitHub no longer has the
+  commit Stratum last synced, that is not a missed push, so nothing is started;
+  sync it yourself if you want Stratum to follow. A project is checked when it
   follows a GitHub repository (no push mirror) and either has auto-sync on or
   is linked to the Stratum GitHub App. The read uses the App's token for that
   one repository where the App is linked, and is anonymous otherwise; a private
   repository is never read anonymously. At most 200 projects are checked an
-  hour, the ones checked longest ago first, and a GitHub rate limit ends that
-  hour's check early. A project that has never finished a sync has no commit to
+  hour, the ones checked longest ago first. A GitHub rate limit ends that hour's
+  check early, and so does a slow GitHub: no project's check starts more than
+  four minutes into the run. Projects left out come first the next hour. A project that has never finished a sync has no commit to
   compare against, so it waits for its next push or the daily sync.
 - **Auto-sync runs a full sync daily** (06:00 UTC on the hosted instance) for
   every project with `autoSyncEnabled`.

@@ -476,7 +476,7 @@ export function renderAllPages(): RenderedPage[] {
           }}
           syncHistory={[
             {
-              id: "s1",
+              id: 1,
               startedAt: "2026-12-06T10:00:00.000Z",
               completedAt: "2026-12-06T10:00:10.000Z",
               status: "success",

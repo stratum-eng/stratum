@@ -45,7 +45,7 @@ describe("the sync page (SI-380)", () => {
   it("shows a missed-push catch-up as Auto (missed webhook)", () => {
     const html = render([
       {
-        id: "1",
+        id: 1,
         startedAt: "2026-12-22T10:30:00.000Z",
         completedAt: "2026-12-22T10:30:09.000Z",
         status: "success",
@@ -54,7 +54,7 @@ describe("the sync page (SI-380)", () => {
         reason: "missed webhook",
       },
       {
-        id: "2",
+        id: 2,
         startedAt: "2026-12-21T09:00:00.000Z",
         status: "skipped",
         commitsSynced: 0,

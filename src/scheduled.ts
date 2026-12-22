@@ -177,11 +177,11 @@ const IMPORT_RETENTION_DAYS = 30;
  *
  * `missed-push-check` (SI-380) rides the hourly trigger: for each layer-mode
  * project that follows a GitHub repository, one GitHub read of the default
- * branch head compared with the commit Stratum last synced, and the normal
- * queued sync only when GitHub is ahead, recorded in the sync history as a
- * missed webhook. No Artifacts operation when they match. At most
- * `CATCH_UP_PROJECT_LIMIT` projects a run, oldest check first; a GitHub rate
- * limit ends the run early.
+ * branch head compared with the commit Stratum last synced, a second read (the
+ * compare) only when they differ, and the normal queued sync only when GitHub
+ * is ahead, recorded in the sync history as a missed webhook. No Artifacts
+ * operation. At most `CATCH_UP_PROJECT_LIMIT` projects a run, oldest check
+ * first; a GitHub rate limit or `CATCH_UP_RUN_DEADLINE_MS` ends the run early.
  */
 export function jobsForCron(cron: string): ScheduledJob[] {
   switch (cron) {

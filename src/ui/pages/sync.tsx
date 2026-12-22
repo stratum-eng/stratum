@@ -87,7 +87,8 @@ interface SyncPageProps {
   };
   syncStatus: SyncStatus;
   syncHistory: Array<{
-    id: string;
+    /** The sync history row's id, an integer as the API returns it. */
+    id: number;
     startedAt: string;
     completedAt?: string;
     status: "success" | "failed" | "cancelled" | "skipped";

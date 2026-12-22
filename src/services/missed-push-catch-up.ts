@@ -6,14 +6,21 @@
  * webhook was lost stayed behind until the daily auto-sync at 06:00 UTC, and
  * only if auto-sync was on. Once an hour this compares each following
  * project's GitHub default-branch head with the commit Stratum last synced from
- * it, and starts the normal queued sync only when they differ.
+ * it. When they differ it asks GitHub how the two compare, and starts the
+ * normal queued sync only when GitHub is ahead: the last synced commit is an
+ * ancestor of the head. A head that is behind or has diverged (the upstream was
+ * force-pushed or reset), or a last synced commit GitHub no longer has (history
+ * was rewritten), is not a missed push, so nothing is started; it is counted
+ * and logged, and left to a person or the next push.
  *
  * Cost, per project checked:
  * - one GitHub API read (the branch head, as a bare sha);
- * - no Artifacts operation when the heads match: Stratum's side is the
- *   `lastSyncedCommit` already stored on the project entry in KV, which every
- *   sync writes when it finishes, not a read of the Artifacts repository;
- * - one queued sync, as a push webhook would start, only when GitHub moved.
+ * - a second GitHub read, the compare of the last synced commit with the head,
+ *   only when the two differ;
+ * - no Artifacts operation: Stratum's side is the `lastSyncedCommit` already
+ *   stored on the project entry in KV, which every sync writes when it
+ *   finishes, not a read of the Artifacts repository;
+ * - one queued sync, as a push webhook would start, only when GitHub is ahead.
  *
  * Which projects: those that follow a GitHub repository (a parseable GitHub
  * upstream, an Artifacts repository, and no enabled push mirror) and either
@@ -26,12 +33,16 @@
  * Credentials: a GitHub App installation token narrowed to the one repository
  * with `contents: read` where the project's owner is linked to the App,
  * otherwise anonymous, and never anonymous for a private source. The token is
- * never logged. A rate limit (429, or 403 with no requests left) stops the run;
- * any other GitHub error skips that project and the run goes on.
+ * never logged, and neither is the body of a GitHub error. A rate limit (429,
+ * or 403 with no requests left) on either read stops the run; any other GitHub
+ * error skips that project and the run goes on.
  *
  * At most {@link CATCH_UP_PROJECT_LIMIT} projects are checked a run, the ones
- * checked longest ago first; the rest are logged as skipped and come first
- * next hour.
+ * checked longest ago first, and no project's check starts after
+ * {@link CATCH_UP_RUN_DEADLINE_MS} into the run, well inside a scheduled
+ * Worker's limit, so the run always gets to record what it checked. Projects
+ * left by the cap or the deadline are logged as skipped, stay unstamped, and
+ * come first next hour.
  */
 
 import { resolveGitHubToken } from "../github/app-auth";
@@ -51,6 +62,13 @@ import { DEFAULT_CLONE_DEPTH } from "../utils/validation";
 
 /** The most projects one hourly run checks against GitHub. */
 export const CATCH_UP_PROJECT_LIMIT = 200;
+
+/**
+ * How long into a run a project's check may still start. Each project costs
+ * at most two GitHub reads of {@link GITHUB_READ_TIMEOUT_MS} each, so a run
+ * ends a little after this, far inside a scheduled invocation's 15 minutes.
+ */
+export const CATCH_UP_RUN_DEADLINE_MS = 240_000;
 
 /** What the sync history records for a sync this check starts. */
 export const MISSED_WEBHOOK_REASON = "missed webhook" as const;
@@ -88,19 +106,31 @@ export type CatchUpEnv = Pick<
 export interface CatchUpOptions {
   /** Most projects to check; defaults to {@link CATCH_UP_PROJECT_LIMIT}. */
   limit?: number;
-  /** The current time; a parameter so tests can move it. */
+  /** The current time, stamped on each project checked; a parameter so tests can move it. */
   nowMs?: number;
+  /** How long into the run a check may start; defaults to {@link CATCH_UP_RUN_DEADLINE_MS}. */
+  deadlineMs?: number;
+  /** The clock the deadline is measured with; defaults to `Date.now`. */
+  now?: () => number;
   /** The fetch used for GitHub reads; a parameter so tests can answer it. */
   fetchImpl?: typeof fetch;
 }
 
 export interface CatchUpResult {
-  /** Projects whose GitHub head was read. */
+  /**
+   * Projects whose GitHub head was read. One whose compare read was then
+   * rate-limited counts here and in `rateLimitedSkipped`.
+   */
   checked: number;
-  /** Of those, the ones already at GitHub's head. */
+  /** Of those, the ones already at GitHub's head (or identical to it). */
   upToDate: number;
   /** Syncs started because GitHub was ahead. */
   queued: number;
+  /**
+   * Heads that differ but are not ahead: behind or diverged (a force-push or
+   * reset), or a last synced commit GitHub no longer has. Nothing is started.
+   */
+  notAhead: number;
   /** GitHub was ahead but a sync was already running. */
   alreadySyncing: number;
   /** Reads or queue sends that failed; each skips only its project. */
@@ -114,6 +144,8 @@ export interface CatchUpResult {
   rateLimitedSkipped: number;
   /** Whether a rate limit stopped the run early. */
   rateLimited: boolean;
+  /** Candidates not looked at because the run reached its deadline, counted the same way. */
+  deadlineSkipped: number;
 }
 
 /** A project that follows a GitHub repository, with what the check needs. */
@@ -129,6 +161,23 @@ interface Candidate {
 
 type HeadRead =
   { kind: "ok"; sha: string } | { kind: "rate-limited" } | { kind: "error"; status?: number };
+
+/** The `status` GitHub's compare API gives for base...head. */
+type CompareStatus = "ahead" | "behind" | "diverged" | "identical";
+
+const COMPARE_STATUSES: ReadonlySet<string> = new Set<CompareStatus>([
+  "ahead",
+  "behind",
+  "diverged",
+  "identical",
+]);
+
+type CompareRead =
+  | { kind: "ok"; status: CompareStatus }
+  /** A 404: the base commit is gone from GitHub, so history was rewritten. */
+  | { kind: "gone" }
+  | { kind: "rate-limited" }
+  | { kind: "error"; status?: number };
 
 /**
  * The project as a catch-up candidate, or null when it does not follow a
@@ -216,6 +265,38 @@ function isRateLimit(response: Response): boolean {
   );
 }
 
+/** The repository's API path, owner and name escaped. */
+function repoApiPath(candidate: Candidate): string {
+  return `${GITHUB_API_BASE}/repos/${encodeURIComponent(candidate.owner)}/${encodeURIComponent(candidate.repo)}`;
+}
+
+/**
+ * One GET to the GitHub API with the check's headers, credential and timeout.
+ * Resolves to null when the request itself failed (network, timeout).
+ */
+async function getGitHub(
+  url: string,
+  accept: string,
+  credential: { token: string } | null,
+  fetchImpl: typeof fetch,
+): Promise<Response | null> {
+  const headers: Record<string, string> = {
+    Accept: accept,
+    "User-Agent": "stratum",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (credential) headers.Authorization = `Bearer ${credential.token}`;
+  try {
+    return await fetchImpl(url, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(GITHUB_READ_TIMEOUT_MS),
+    });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One GitHub read: the sha at the head of `branch`, asked for as a bare sha so
  * the answer is 40 bytes, not a commit object. The body of an error is never
@@ -227,27 +308,54 @@ async function readGitHubHead(
   fetchImpl: typeof fetch,
 ): Promise<HeadRead> {
   const branchPath = candidate.branch.split("/").map(encodeURIComponent).join("/");
-  const url = `${GITHUB_API_BASE}/repos/${encodeURIComponent(candidate.owner)}/${encodeURIComponent(candidate.repo)}/commits/${branchPath}`;
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github.sha",
-    "User-Agent": "stratum",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  if (credential) headers.Authorization = `Bearer ${credential.token}`;
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method: "GET",
-      headers,
-      signal: AbortSignal.timeout(GITHUB_READ_TIMEOUT_MS),
-    });
-  } catch {
-    return { kind: "error" };
-  }
+  const response = await getGitHub(
+    `${repoApiPath(candidate)}/commits/${branchPath}`,
+    "application/vnd.github.sha",
+    credential,
+    fetchImpl,
+  );
+  if (!response) return { kind: "error" };
   if (isRateLimit(response)) return { kind: "rate-limited" };
   if (!response.ok) return { kind: "error", status: response.status };
   const sha = (await response.text().catch(() => "")).trim();
   return COMMIT_SHA.test(sha) ? { kind: "ok", sha: sha.toLowerCase() } : { kind: "error" };
+}
+
+/**
+ * The second GitHub read, made only when the heads differ: how the last
+ * synced commit compares with GitHub's head. `per_page=1` keeps the commit
+ * list in the answer to one entry; only its `status` field is used. Both shas
+ * were checked as full object ids, so they go into the path as they are. The
+ * body of an error is never read or logged.
+ */
+async function readGitHubCompare(
+  candidate: Candidate,
+  headSha: string,
+  credential: { token: string } | null,
+  fetchImpl: typeof fetch,
+): Promise<CompareRead> {
+  const base = candidate.lastSyncedCommit.toLowerCase();
+  const response = await getGitHub(
+    `${repoApiPath(candidate)}/compare/${base}...${headSha}?per_page=1`,
+    "application/vnd.github+json",
+    credential,
+    fetchImpl,
+  );
+  if (!response) return { kind: "error" };
+  if (isRateLimit(response)) return { kind: "rate-limited" };
+  if (response.status === 404) return { kind: "gone" };
+  if (!response.ok) return { kind: "error", status: response.status };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { kind: "error" };
+  }
+  const status =
+    typeof body === "object" && body !== null ? (body as { status?: unknown }).status : undefined;
+  return typeof status === "string" && COMPARE_STATUSES.has(status)
+    ? { kind: "ok", status: status as CompareStatus }
+    : { kind: "error" };
 }
 
 /**
@@ -322,16 +430,21 @@ export async function catchUpMissedPushes(
 ): Promise<CatchUpResult> {
   const limit = options.limit ?? CATCH_UP_PROJECT_LIMIT;
   const nowMs = options.nowMs ?? Date.now();
+  const clock = options.now ?? Date.now;
+  const deadlineMs = options.deadlineMs ?? CATCH_UP_RUN_DEADLINE_MS;
+  const startedAt = clock();
   const fetchImpl: typeof fetch = options.fetchImpl ?? ((input, init) => fetch(input, init));
   const result: CatchUpResult = {
     checked: 0,
     upToDate: 0,
     queued: 0,
+    notAhead: 0,
     alreadySyncing: 0,
     errors: 0,
     overCap: 0,
     rateLimitedSkipped: 0,
     rateLimited: false,
+    deadlineSkipped: 0,
   };
 
   if (!env.IMPORT_QUEUE) {
@@ -366,6 +479,18 @@ export async function catchUpMissedPushes(
   let examined = 0;
   for (const [index, candidate] of candidates.entries()) {
     const { project } = candidate;
+
+    // A slow GitHub must not run the invocation past its limit before the
+    // checked times are written. The rest stay unstamped, so they go first
+    // next hour.
+    if (clock() - startedAt >= deadlineMs) {
+      result.deadlineSkipped = candidates.length - index;
+      logger.warn("Missed-push check reached its run deadline; stopping this run", {
+        deadlineMs,
+        deadlineSkipped: result.deadlineSkipped,
+      });
+      break;
+    }
 
     // Forge mode (#417): a project that mirrors to GitHub doesn't follow it. A
     // mode that couldn't be read is skipped too, as the webhook does.
@@ -407,8 +532,8 @@ export async function catchUpMissedPushes(
       });
       break;
     }
-    nextCheckedAt[project.id] = nowMs;
     if (head.kind === "error") {
+      nextCheckedAt[project.id] = nowMs;
       result.errors++;
       logger.warn("Missed-push check could not read the GitHub branch head", {
         projectId: project.id,
@@ -419,7 +544,46 @@ export async function catchUpMissedPushes(
 
     result.checked++;
     if (head.sha === candidate.lastSyncedCommit.toLowerCase()) {
+      nextCheckedAt[project.id] = nowMs;
       result.upToDate++;
+      continue;
+    }
+
+    // A different head is a missed push only when GitHub is ahead: a
+    // force-push or reset moves the head too.
+    const compare = await readGitHubCompare(candidate, head.sha, credential, fetchImpl);
+    if (compare.kind === "rate-limited") {
+      // Not stamped, so this project is first next hour.
+      result.rateLimited = true;
+      result.rateLimitedSkipped = candidates.length - index;
+      logger.warn("GitHub rate-limited the missed-push check; stopping this run", {
+        projectId: project.id,
+        authenticated: credential !== null,
+      });
+      break;
+    }
+    nextCheckedAt[project.id] = nowMs;
+    if (compare.kind === "error") {
+      result.errors++;
+      logger.warn("Missed-push check could not compare the last synced commit with GitHub", {
+        projectId: project.id,
+        ...(compare.status !== undefined ? { status: compare.status } : {}),
+      });
+      continue;
+    }
+    if (compare.kind === "ok" && compare.status === "identical") {
+      result.upToDate++;
+      continue;
+    }
+    if (compare.kind === "gone" || compare.status !== "ahead") {
+      result.notAhead++;
+      logger.info(
+        "GitHub's head moved but is not ahead of the last synced commit; no sync started",
+        {
+          projectId: project.id,
+          status: compare.kind === "gone" ? "base not found" : compare.status,
+        },
+      );
       continue;
     }
 
@@ -445,10 +609,11 @@ export async function catchUpMissedPushes(
     });
   }
 
-  if (result.overCap > 0 || result.rateLimitedSkipped > 0) {
+  if (result.overCap > 0 || result.rateLimitedSkipped > 0 || result.deadlineSkipped > 0) {
     logger.warn("Missed-push check left projects for the next run", {
       overCap: result.overCap,
       rateLimitedSkipped: result.rateLimitedSkipped,
+      deadlineSkipped: result.deadlineSkipped,
       limit,
     });
   }
