@@ -8117,6 +8117,74 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/restore/drill:
+    get:
+      operationId: adminRestoreDrill
+      tags: [admin]
+      summary: Latest results of the weekly restore drill
+      description: >-
+        The last 12 passes of the weekly restore drill, newest first. Staging
+        runs the drill on Mondays after the 04:00 UTC backup: it restores each
+        project in `BACKUP_PINNED_PROJECTS` to a scratch repository, checks its
+        refs against the backup and deletes the scratch repository. A pass is
+        `failed` when a pinned repository fails, or when a pinned entry names
+        no project. On any other environment `runsHere` is false and the list
+        stays empty. Read-only.
+      security:
+        - bearerAuth: []
+        - adminApiKey: []
+      responses:
+        "200":
+          description: Drill results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  drill:
+                    type: object
+                    properties:
+                      runsHere:
+                        type: boolean
+                        description: True where STRATUM_ENVIRONMENT is staging
+                      schedule: { type: string }
+                      passes:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            date: { type: string, format: date-time }
+                            runTs: { type: string, nullable: true }
+                            status:
+                              type: string
+                              enum: [passed, failed, nothing-to-drill, no-backup]
+                            reason: { type: string }
+                            planRestorable: { type: boolean }
+                            pinnedMissing:
+                              type: array
+                              items: { type: string }
+                            alert: { type: string }
+                            repos:
+                              type: array
+                              items:
+                                type: object
+                                properties:
+                                  projectId: { type: string }
+                                  path: { type: string }
+                                  outcome:
+                                    type: string
+                                    enum: [verified, failed, skipped]
+                                  verificationOk: { type: boolean }
+                                  refsChecked: { type: integer }
+                                  mismatches: { type: integer }
+                                  scratchDeleted: { type: boolean }
+                                  scratchRepo: { type: string }
+                                  reason: { type: string }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/restore/{runTs}/repos/{projectId}:
     parameters:
       - name: runTs

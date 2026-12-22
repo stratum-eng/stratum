@@ -331,8 +331,9 @@ its `outcome` (`verified`, `failed` or `skipped`), `verificationOk`,
 `refsChecked`, `mismatches`, `scratchDeleted` and, on a failure, a `reason`. A
 `passed` drill is the evidence the cutover's backup box asks for.
 
-**When it fails.** A failed verification, a restore that errors, or a scratch
-repo the drill could not delete opens one issue titled "The weekly restore
+**When it fails.** A failed verification, a restore that errors, a scratch
+repo the drill could not delete, or a `BACKUP_PINNED_PROJECTS` entry that names
+no project (listed in `pinnedMissing`) opens one issue titled "The weekly restore
 drill on staging failed" in `OPS_ALERT_PROJECT` (or only logs it, when that is
 unset), mailed to `OPS_ALERT_EMAIL` if set. A scratch repo left behind is named
 in the issue as `scratchRepo`: delete it from Artifacts by hand. The next

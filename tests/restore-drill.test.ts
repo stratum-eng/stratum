@@ -292,6 +292,24 @@ describe("alerts", () => {
     expect((await storedPasses(kv)).map((p) => p.status)).toEqual(["passed", "failed", "failed"]);
   });
 
+  it("fails a drill that verified its repos while a pinned entry named no project", async () => {
+    const { env } = makeEnv();
+    const { deps } = makeDeps();
+    const summary = backupSummary({ pinnedMissing: ["@stratum/gone"] });
+
+    const outcome = await runWeeklyRestoreDrill(env, logger, summary, MONDAY, deps);
+
+    if (outcome.status !== "ran") throw new Error("expected a drill");
+    expect(outcome.pass.repos.every((r) => r.outcome === "verified")).toBe(true);
+    expect(outcome.pass).toMatchObject({
+      status: "failed",
+      reason: "Pinned entries that name no project, so were not drilled: @stratum/gone",
+      alert: "opened",
+    });
+    const [alert] = await openAlerts(env);
+    expect(alert?.body).toContain("@stratum/gone");
+  });
+
   it("reports a scratch repo it could not delete, and alerts with its name", async () => {
     const { env, kv } = makeEnv();
     const { deps } = makeDeps({
@@ -373,7 +391,7 @@ describe("when there is nothing to drill", () => {
     expect(await openAlerts(env)).toHaveLength(0);
   });
 
-  it("names a pinned entry that matched no project", async () => {
+  it("fails and alerts when every pinned entry matched no project", async () => {
     const { env } = makeEnv({ BACKUP_PINNED_PROJECTS: "@stratum/gone" });
     const { deps } = makeDeps();
     const summary = backupSummary({ pinned: [], pinnedMissing: ["@stratum/gone"] });
@@ -381,8 +399,33 @@ describe("when there is nothing to drill", () => {
     const outcome = await runWeeklyRestoreDrill(env, logger, summary, MONDAY, deps);
 
     if (outcome.status !== "ran") throw new Error("expected a drill");
-    expect(outcome.pass.status).toBe("nothing-to-drill");
-    expect(outcome.pass.pinnedMissing).toEqual(["@stratum/gone"]);
+    expect(outcome.pass).toMatchObject({
+      status: "failed",
+      reason: "No BACKUP_PINNED_PROJECTS entry names a project on this instance: @stratum/gone",
+      pinnedMissing: ["@stratum/gone"],
+      alert: "opened",
+    });
+    expect(deps.planRestore).not.toHaveBeenCalled();
+    const [alert] = await openAlerts(env);
+    expect(alert?.body).toContain("@stratum/gone");
+  });
+
+  it("fails and alerts when pins are set but the backup resolved none of them", async () => {
+    const { env } = makeEnv({ BACKUP_PINNED_PROJECTS: "@stratum/a" });
+    const { deps } = makeDeps();
+    // What the backup reports when it could not list projects at all.
+    const summary = backupSummary({ pinned: [], pinnedMissing: [] });
+
+    const outcome = await runWeeklyRestoreDrill(env, logger, summary, MONDAY, deps);
+
+    if (outcome.status !== "ran") throw new Error("expected a drill");
+    expect(outcome.pass).toMatchObject({
+      status: "failed",
+      reason:
+        "BACKUP_PINNED_PROJECTS is set, but the backup resolved none of its entries to a project",
+      alert: "opened",
+    });
+    expect(await openAlerts(env)).toHaveLength(1);
   });
 
   it("records that the backup did not run, and drills nothing", async () => {
@@ -660,7 +703,7 @@ describe("failure paths", () => {
 
 describe("storing the pass", () => {
   it("does not store it, and says so, when there is no STATE namespace", async () => {
-    const { env } = makeEnv({ STATE: undefined });
+    const { env } = makeEnv({ STATE: undefined, BACKUP_PINNED_PROJECTS: undefined });
     const { deps } = makeDeps();
     const summary = backupSummary({ pinned: [] });
 

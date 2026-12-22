@@ -202,12 +202,23 @@ async function drill(
   const runTs = backup.runTs;
   const pinned = backup.repos.pinned ?? [];
   if (pinned.length === 0) {
-    const reason = env.BACKUP_PINNED_PROJECTS?.trim()
-      ? "No BACKUP_PINNED_PROJECTS entry names a project on this instance"
-      : "BACKUP_PINNED_PROJECTS is not set, so there is no repo to drill";
-    // A choice the operator has not made yet, not a failure: logged, no alert.
-    logger.warn("Restore drill has nothing to drill", { reason, pinnedMissing });
-    return { ...base, runTs, status: "nothing-to-drill", reason, repos: [] };
+    if (!env.BACKUP_PINNED_PROJECTS?.trim()) {
+      // A choice the operator has not made yet, not a failure: logged, no alert.
+      const reason = "BACKUP_PINNED_PROJECTS is not set, so there is no repo to drill";
+      logger.warn("Restore drill has nothing to drill", { reason, pinnedMissing });
+      return { ...base, runTs, status: "nothing-to-drill", reason, repos: [] };
+    }
+    // Pins are set but none resolved: the entries name no project here, or the
+    // backup could not list projects. Either way nothing the operator asked to
+    // drill was drilled, so it fails and alerts rather than reading as empty.
+    const reason =
+      pinnedMissing.length > 0
+        ? `No BACKUP_PINNED_PROJECTS entry names a project on this instance: ${pinnedMissing.join(", ")}`
+        : "BACKUP_PINNED_PROJECTS is set, but the backup resolved none of its entries to a project";
+    logger.warn("Restore drill found none of its pinned projects", { reason, pinnedMissing });
+    const pass: RestoreDrillPass = { ...base, runTs, status: "failed", reason, repos: [] };
+    pass.alert = await raiseDrillAlert(env, logger, pass);
+    return pass;
   }
 
   const plan = await deps.planRestore(env, runTs, logger);
@@ -251,13 +262,21 @@ async function drill(
     repos.push(await drillRepo(env, logger, runTs, projectId, path, deps));
   }
 
-  const failed = repos.some((r) => r.outcome === "failed");
+  // A pinned entry that names no project was not drilled, so a pass that
+  // verified the others still fails: the pins on file are not what was proved.
+  const missingReason =
+    pinnedMissing.length > 0
+      ? `Pinned entries that name no project, so were not drilled: ${pinnedMissing.join(", ")}`
+      : undefined;
+  const failed = repos.some((r) => r.outcome === "failed") || missingReason !== undefined;
   const verified = repos.some((r) => r.outcome === "verified");
+  const reason =
+    missingReason ?? (failed || verified ? undefined : "The backup skipped every pinned repo");
   const pass: RestoreDrillPass = {
     ...base,
     runTs,
     status: failed ? "failed" : verified ? "passed" : "nothing-to-drill",
-    ...(failed || verified ? {} : { reason: "The backup skipped every pinned repo" }),
+    ...(reason !== undefined ? { reason } : {}),
     ...(plan.success ? { planRestorable: plan.data.restorable } : {}),
     repos,
   };
