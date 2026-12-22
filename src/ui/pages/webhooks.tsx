@@ -1,4 +1,8 @@
 import type { FC } from "hono/jsx";
+import {
+  WEBHOOK_MAX_ATTEMPTS,
+  WEBHOOK_PAUSE_AFTER_FAILED_EVENTS,
+} from "../../storage/webhook-health";
 import type { Webhook, WebhookDelivery } from "../../storage/webhooks";
 import { FieldError, fieldAttrs, fieldErrorId } from "../components/field-error";
 import { ProjectHeader } from "../components/project-header";
@@ -12,7 +16,12 @@ interface WebhooksPageProps {
     slug: string;
     visibility?: string;
   };
-  webhooks: Array<{ webhook: Omit<Webhook, "secret">; deliveries: WebhookDelivery[] }>;
+  webhooks: Array<{
+    webhook: Omit<Webhook, "secret">;
+    deliveries: WebhookDelivery[];
+    /** Set when Stratum paused this webhook after repeated failures (SI-384). */
+    pausedAt?: string;
+  }>;
   subscribableEvents: string[];
   /** A refused "Add webhook" submission, set by the POST that refused it. */
   formError?: WebhookFormError | undefined;
@@ -65,6 +74,7 @@ const DeliveryRow: FC<{ delivery: WebhookDelivery }> = ({ delivery }) => (
     <span class="webhook-delivery-meta">
       {delivery.statusCode !== undefined ? `HTTP ${delivery.statusCode}` : (delivery.error ?? "")}
       {delivery.durationMs !== undefined ? ` · ${delivery.durationMs}ms` : ""}
+      {delivery.attempt > 1 ? ` · attempt ${delivery.attempt} of ${WEBHOOK_MAX_ATTEMPTS}` : ""}
     </span>
     <span class="webhook-delivery-time">
       <Timestamp iso={delivery.createdAt} />
@@ -152,53 +162,77 @@ export const WebhooksPage: FC<WebhooksPageProps> = ({
           <p>No webhooks configured.</p>
         </div>
       ) : (
-        webhooks.map(({ webhook, deliveries }) => (
-          <div class="card webhook-card" key={webhook.id}>
-            <div class="webhook-card-header">
-              <div>
-                <code class="webhook-url">{webhook.url}</code>
-                <span class={`badge ${webhook.active ? "badge-merged" : "badge-rejected"}`}>
-                  {webhook.active ? "Active" : "Disabled"}
-                </span>
+        webhooks.map(({ webhook, deliveries, pausedAt }) => {
+          const paused = !webhook.active && pausedAt !== undefined;
+          return (
+            <div class="card webhook-card" key={webhook.id}>
+              <div class="webhook-card-header">
+                <div>
+                  <code class="webhook-url">{webhook.url}</code>
+                  <span
+                    class={`badge ${webhook.active ? "badge-merged" : paused ? "badge-warning" : "badge-rejected"}`}
+                  >
+                    {webhook.active
+                      ? "Active"
+                      : paused
+                        ? "Paused after repeated failures"
+                        : "Disabled"}
+                  </span>
+                </div>
+                <div class="webhook-actions">
+                  {paused ? (
+                    <form method="post" action={`${base}/${webhook.id}/resume`}>
+                      <button type="submit" class="btn btn-small btn-primary">
+                        Resume
+                      </button>
+                    </form>
+                  ) : (
+                    <form method="post" action={`${base}/${webhook.id}/toggle`}>
+                      <button type="submit" class="btn btn-small">
+                        {webhook.active ? "Disable" : "Enable"}
+                      </button>
+                    </form>
+                  )}
+                  <form
+                    method="post"
+                    action={`${base}/${webhook.id}/regenerate-secret`}
+                    class="webhook-regenerate-form"
+                  >
+                    <button type="submit" class="btn btn-small">
+                      Regenerate secret
+                    </button>
+                  </form>
+                  <form method="post" action={`${base}/${webhook.id}/delete`}>
+                    <button type="submit" class="btn btn-small btn-danger">
+                      Delete
+                    </button>
+                  </form>
+                </div>
               </div>
-              <div class="webhook-actions">
-                <form method="post" action={`${base}/${webhook.id}/toggle`}>
-                  <button type="submit" class="btn btn-small">
-                    {webhook.active ? "Disable" : "Enable"}
-                  </button>
-                </form>
-                <form
-                  method="post"
-                  action={`${base}/${webhook.id}/regenerate-secret`}
-                  class="webhook-regenerate-form"
-                >
-                  <button type="submit" class="btn btn-small">
-                    Regenerate secret
-                  </button>
-                </form>
-                <form method="post" action={`${base}/${webhook.id}/delete`}>
-                  <button type="submit" class="btn btn-small btn-danger">
-                    Delete
-                  </button>
-                </form>
-              </div>
+              {paused && (
+                <p class="webhook-paused-note" role="status">
+                  Stratum stopped delivering to this webhook <Timestamp iso={pausedAt} /> after{" "}
+                  {WEBHOOK_PAUSE_AFTER_FAILED_EVENTS} events in a row failed, retries included.
+                  Check the receiver, then resume it.
+                </p>
+              )}
+              <p class="webhook-meta">
+                Events: <code>{webhook.events}</code> · Secret:{" "}
+                <code>shown once on creation or regeneration</code>
+              </p>
+              {deliveries.length > 0 && (
+                <details class="webhook-deliveries">
+                  <summary>Recent deliveries ({deliveries.length})</summary>
+                  <ul>
+                    {deliveries.map((delivery) => (
+                      <DeliveryRow delivery={delivery} key={delivery.id} />
+                    ))}
+                  </ul>
+                </details>
+              )}
             </div>
-            <p class="webhook-meta">
-              Events: <code>{webhook.events}</code> · Secret:{" "}
-              <code>shown once on creation or regeneration</code>
-            </p>
-            {deliveries.length > 0 && (
-              <details class="webhook-deliveries">
-                <summary>Recent deliveries ({deliveries.length})</summary>
-                <ul>
-                  {deliveries.map((delivery) => (
-                    <DeliveryRow delivery={delivery} key={delivery.id} />
-                  ))}
-                </ul>
-              </details>
-            )}
-          </div>
-        ))
+          );
+        })
       )}
       {webhooks.length > 0 && (
         <script

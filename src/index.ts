@@ -22,7 +22,7 @@ import { webAnalyticsMiddleware } from "./middleware/web-analytics";
 import { handleDeployQueue } from "./queue/deploy-queue";
 import { handleEvaluationQueue } from "./queue/evaluation-queue";
 import { handleEventQueue } from "./queue/event-consumer";
-import type { EventQueueMessage } from "./queue/events";
+import type { EventsQueueBody } from "./queue/events";
 import { handleImportQueue } from "./queue/import-queue";
 import { handleMirrorQueue } from "./queue/mirror-queue";
 import { handleReviewQueue } from "./queue/review-queue";
@@ -501,7 +501,7 @@ export default {
         env,
       );
     } else if (queueName.startsWith("stratum-events")) {
-      await handleEventQueue(batch as MessageBatch<EventQueueMessage>, env);
+      await handleEventQueue(batch as MessageBatch<EventsQueueBody>, env);
     } else if (queueName.startsWith("stratum-deploys")) {
       await handleDeployQueue(batch, env);
     } else if (queueName.startsWith("stratum-mirrors")) {

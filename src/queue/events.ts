@@ -120,6 +120,42 @@ export interface EventQueueMessage {
   eventId: string;
 }
 
+/**
+ * A webhook delivery to try again (SI-384), sent on the same `stratum-events`
+ * queue with the queue's own delay. Ids and the attempt number only: the
+ * payload is rebuilt from the outbox row and the signature from the webhook's
+ * secret as stored when the retry runs, so no secret or payload ever sits in
+ * a queue message. A consumer from before SI-384 reads `eventId`, finds the
+ * event already processed, and acks it, so a retry queued across a deploy is
+ * dropped rather than mistaken for a new event.
+ */
+export interface WebhookRetryMessage {
+  kind: "webhook.retry";
+  webhookId: string;
+  eventId: string;
+  /** The attempt this message is for: 2 to the last attempt. */
+  attempt: number;
+}
+
+/** Anything on the events queue: an event nudge or a webhook retry. */
+export type EventsQueueBody = EventQueueMessage | WebhookRetryMessage;
+
+/** Whether a queue message body is a well-formed webhook retry. */
+export function isWebhookRetryMessage(body: unknown): body is WebhookRetryMessage {
+  if (typeof body !== "object" || body === null) return false;
+  const value = body as Record<string, unknown>;
+  return (
+    value.kind === "webhook.retry" &&
+    typeof value.webhookId === "string" &&
+    value.webhookId.length > 0 &&
+    typeof value.eventId === "string" &&
+    value.eventId.length > 0 &&
+    typeof value.attempt === "number" &&
+    Number.isInteger(value.attempt) &&
+    value.attempt >= 2
+  );
+}
+
 const fallbackLogger = createLogger({ component: "Events" });
 
 /**

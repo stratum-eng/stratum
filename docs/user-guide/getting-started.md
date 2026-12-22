@@ -867,6 +867,45 @@ lands your commits on a server-managed workspace and opens an eval-gated
 change whose id is streamed back in the push output. Otherwise, push to a
 **workspace** remote and open a change as usual.
 
+### Project webhooks
+
+A project webhook POSTs a JSON payload to your URL for each event it subscribes
+to (a change merged, an issue opened, a deployment failed, and so on). Project
+writers add them on the project's **Webhooks** page (`/@you/my-project/webhooks`)
+or through the [API](../api/openapi.yml). The URL must be a public `http://` or
+`https://` address; private, loopback and link-local addresses are refused, and
+are checked again before every delivery.
+
+Each delivery carries these headers:
+
+| Header | What it is |
+|---|---|
+| `X-Stratum-Event` | The event type, such as `change.merged` |
+| `X-Stratum-Delivery-Event` | The event's id. The same on every attempt, so use it to drop a repeat |
+| `X-Stratum-Delivery-Attempt` | `1` for the first attempt, up to `5` for the last retry |
+| `X-Stratum-Signature` | `sha256=` and the HMAC-SHA256 of the body, keyed with the webhook's signing secret |
+
+The signing secret is shown once, when you create the webhook or regenerate the
+secret. Every attempt, retries included, is signed with the secret the webhook
+has at that moment.
+
+**Retries.** A delivery that fails with a network error, the 10-second timeout,
+a `5xx`, `408` or `429` answer is tried again for that webhook alone: after about
+1 minute, 5 minutes, 30 minutes and 2 hours, so 5 attempts in all. Any other
+`4xx`, and a redirect (redirects are never followed), is not retried. A webhook
+deleted or turned off before a retry is due is not called again. Each attempt
+is its own row in the webhook's **Recent deliveries**, marked with its attempt
+number.
+
+**Pausing.** When 20 events in a row fail to reach a webhook (an event counts
+once, after its last attempt), Stratum turns the webhook off, records why in the
+audit log, and the Webhooks page shows it as **Paused after repeated failures**.
+A delivery that gets through in between starts the count again. If you created
+the webhook and have change emails turned on in Settings, you also get one
+email about it; it names the receiver's host, not its full URL. Fix the
+receiver, then press **Resume**: the webhook is active again and its count
+starts from zero. Events that happened while it was paused are not sent.
+
 ## Where to go next
 
 - [Code Review](code-review.md) — comment threads, line anchors, and verdicts
