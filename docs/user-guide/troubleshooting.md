@@ -194,8 +194,11 @@ Stratum checks once an hour for this: when GitHub's default branch is ahead of
 the commit Stratum last synced, it starts the sync the push would have started,
 and the project's sync history shows that run as "Auto (missed webhook)" (in
 `GET …/sync/history`, `trigger: "auto"` with `reason: "missed webhook"`). So a
-missed push catches up within about an hour, without auto-sync. To catch up at
-once, use **Check for updates** on the sync page or `POST …/sync`.
+missed push usually catches up within about an hour, without auto-sync. It can
+take longer when more than 200 projects are due, or when a run stops early at a
+rate limit or its four-minute limit: projects left out go first the next hour.
+To catch up at once, use **Check for updates** on the sync page or
+`POST …/sync`.
 
 If the hourly check doesn't pick it up:
 
@@ -206,7 +209,8 @@ If the hourly check doesn't pick it up:
   App.** Only projects with one of the two are checked. Turn on auto-sync, or
   link the App installation.
 - **The project has never finished a sync.** There is no synced commit to
-  compare against yet; it catches up on its next push or the daily sync.
+  compare against yet; it catches up on its next push, or the daily sync if
+  auto-sync is on.
 - **GitHub rate-limited the check.** Anonymous reads share a small hourly
   allowance. The project is checked first the next hour. Linking the GitHub App
   gives the check its own allowance.

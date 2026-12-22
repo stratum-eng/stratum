@@ -270,7 +270,8 @@ When syncs run:
   hour, the ones checked longest ago first. A GitHub rate limit ends that hour's
   check early, and so does a slow GitHub: no project's check starts more than
   four minutes into the run. Projects left out come first the next hour. A project that has never finished a sync has no commit to
-  compare against, so it waits for its next push or the daily sync.
+  compare against, so it waits for its next push, or the daily sync if
+  auto-sync is on.
 - **Auto-sync runs a full sync daily** (06:00 UTC on the hosted instance) for
   every project with `autoSyncEnabled`.
 
