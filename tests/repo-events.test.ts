@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  type RepoEventDeps,
   comparableSourceUrl,
   handleRepoEvent,
   parseRepoImportedEvent,
   parseRepoPushedEvent,
+  type RepoEventDeps,
   startPushEvaluation,
 } from "../src/events/repo-events";
 import { cacheEvaluatedDiff } from "../src/services/change-diff";

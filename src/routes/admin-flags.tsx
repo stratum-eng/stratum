@@ -16,12 +16,12 @@ import { flagDefinition, flagProviderKind, isFlagName } from "../flags";
 import type { Env } from "../types";
 import { type AdminFlagsNotice, AdminFlagsPage } from "../ui/pages/admin-flags";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import {
-  type FlagAdminUser,
-  type FlagWriteInput,
   applyFlagWrite,
   describeFlags,
+  type FlagAdminUser,
+  type FlagWriteInput,
   flagAdminSession,
   flagWriteMode,
   parseFlagWrite,

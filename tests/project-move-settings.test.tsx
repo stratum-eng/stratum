@@ -2,8 +2,8 @@ import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import {
   MOVE_ERROR_MESSAGES,
-  ProjectSettingsPage,
   moveErrorMessage,
+  ProjectSettingsPage,
 } from "../src/ui/pages/project-settings";
 
 const render = (props: {

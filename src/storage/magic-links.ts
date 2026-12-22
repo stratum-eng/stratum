@@ -1,7 +1,7 @@
 import { hashToken } from "../utils/crypto";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** The data carried by a magic link, opaque to this module. */
 export interface MagicLinkPayload {

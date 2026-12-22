@@ -57,7 +57,9 @@ describe("GitHubClient.createPR", () => {
     });
 
     expect(result.success).toBe(true);
-    const payload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const payload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(payload.draft).toBe(true);
   });
 });
@@ -105,7 +107,9 @@ describe("GitHubClient.createOrReusePR", () => {
       pr: { number: 7, html_url: "https://github.com/acme/widgets/pull/7", state: "open" },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const payload = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const payload = JSON.parse(
+      (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body as string,
+    );
     expect(payload.draft).toBe(true);
   });
 

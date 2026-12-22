@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  MAX_TIP_READS,
-  type TipDateStore,
-  type TipDates,
   kvTipDateStore,
+  MAX_TIP_READS,
   nativeTipDateReader,
   orderBranchesByRecency,
   sortByTipDate,
+  type TipDateStore,
+  type TipDates,
 } from "../src/storage/branch-recency";
 import type { ArtifactsNamespace } from "../src/types";
 import type { Logger } from "../src/utils/logger";

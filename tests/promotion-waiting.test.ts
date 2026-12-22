@@ -6,9 +6,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getPromotionWaitingEmail, promotionWaitReasonText } from "../src/email/templates";
 import {
+  changePageUrl,
   PROMOTION_NOTICE_RETRY_AFTER_MS,
   PROMOTION_REMINDER_AFTER_MS,
-  changePageUrl,
   recordPromotionWaiting,
   sweepPromotionReminders,
 } from "../src/services/promotion-waiting";

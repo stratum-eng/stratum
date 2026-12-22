@@ -5,8 +5,8 @@
 import { describe, expect, it } from "vitest";
 import type { GitHubClient, GitHubPageResult } from "../src/github/client";
 import {
-  DEPENDENCY_FILE_NAMES,
   checkAuthorAndBranch,
+  DEPENDENCY_FILE_NAMES,
   isDependencyBot,
   isDependencyFile,
   verifyDependencyUpdate,

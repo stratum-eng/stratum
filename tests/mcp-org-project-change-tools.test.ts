@@ -15,7 +15,7 @@ import { buildTools } from "../src/mcp/tools";
  * happened", which a mis-wired path would also satisfy.
  */
 import { issueTokens, registerClient } from "../src/storage/oauth";
-import { ORG_INVITE_TTL_MS, createOrgInvite, getOrgInvite } from "../src/storage/org-invites";
+import { createOrgInvite, getOrgInvite, ORG_INVITE_TTL_MS } from "../src/storage/org-invites";
 import { getProjectByPath, setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";

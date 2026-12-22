@@ -2,14 +2,14 @@ import { type Context, Hono } from "hono";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { type EventActor, emitEvent } from "../queue/events";
 import {
+  addComment,
   type ChangeComment,
   type ChangeReview,
   type CommentAnchor,
-  type ReviewVerdict,
-  addComment,
   getComment,
   listComments,
   listReviews,
+  type ReviewVerdict,
   setCommentResolved,
   submitApproval,
   submitChangesRequested,
@@ -36,8 +36,8 @@ import {
   credentialBindingFrom,
   refuseProjectAccess,
 } from "../utils/authz";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import {
   badRequest,

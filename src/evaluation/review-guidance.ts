@@ -24,10 +24,10 @@ import type { Logger } from "../utils/logger";
 import { type AgentReviewSettings, sanitizeAgentReviewConfig } from "./agent-review";
 import { isUsableModelId } from "./model-id";
 import {
-  MAX_REVIEW_CHECKS,
   MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
-  MAX_REVIEW_CHECK_PATHS,
   MAX_REVIEW_CHECK_PATH_CHARS,
+  MAX_REVIEW_CHECK_PATHS,
+  MAX_REVIEW_CHECKS,
   REVIEW_CHECK_NAME_PATTERN,
   type ReviewCheck,
 } from "./review-checks";

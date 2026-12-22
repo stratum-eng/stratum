@@ -9,9 +9,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  MAX_ACTIVE_TOKENS_PER_USER,
   createApiToken,
   listApiTokens,
+  MAX_ACTIVE_TOKENS_PER_USER,
   narrowTokenScope,
   resolveApiToken,
   revokeApiToken,

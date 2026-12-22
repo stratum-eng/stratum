@@ -1,8 +1,8 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import {
-  TELEMETRY_CONSENT_FIELD,
   newAccountTelemetryOptOut,
+  TELEMETRY_CONSENT_FIELD,
   telemetryConsentAtSignup,
   telemetryConsentGiven,
 } from "../analytics/consent";
@@ -23,10 +23,10 @@ import {
 } from "../storage/agent-signups";
 import { recordAudit } from "../storage/audit";
 import {
-  type MagicLinkPayload,
   consumeMagicLink,
   createMagicLink,
   inspectMagicLink,
+  type MagicLinkPayload,
   peekMagicLink,
 } from "../storage/magic-links";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
@@ -40,12 +40,12 @@ import { auditAuthFailure } from "../utils/auth-audit";
 import { hashToken } from "../utils/crypto";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import {
-  RECONNECT_EDITOR_PATH,
   bindReturnToBrowser,
   consumePostLoginRedirect,
   pendingOAuthAuthorize,
+  RECONNECT_EDITOR_PATH,
   resolveBoundReturn,
 } from "../utils/post-login-redirect";
 import { validateUsername } from "../utils/username-validation";
@@ -1150,11 +1150,7 @@ async function completeAgentSignup(
 
   const signup = await getAgentSignup(c.env.DB, agentSignupId, logger);
   if (!signup.success) return emailAuthRedirect(c, "error", "signup_failed", "/auth/signup");
-  if (
-    !signup.data ||
-    signup.data.status !== "pending" ||
-    signup.data.expiresAt <= Math.floor(Date.now() / 1000)
-  ) {
+  if (signup.data?.status !== "pending" || signup.data.expiresAt <= Math.floor(Date.now() / 1000)) {
     logger.warn("Agent signup request is no longer pending", { emailHash, agentSignupId });
     return emailAuthRedirect(c, "error", "link_expired", "/auth/signup");
   }

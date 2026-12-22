@@ -3,8 +3,8 @@ import type { UsageBannerNotice } from "../../billing/usage-banner";
 import { promotionWaitReasonText } from "../../email/templates";
 import {
   type ReviewOutcome,
-  type StoredReviewOutcome,
   reviewOutcome,
+  type StoredReviewOutcome,
 } from "../../evaluation/advisory";
 import { POLICY_DOCS_URL } from "../../evaluation/policy-notice";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
@@ -18,7 +18,7 @@ import type { MergeFreezeView } from "../../storage/merge-freezes";
 import { type FindingVerdict, findingKey, isFindingLine } from "../../storage/review-feedback";
 import type { PromotionWaitReason } from "../../types";
 import { evalRunForViewer } from "../../utils/reader-views";
-import { type StatusFacts, changeStatusLabel, toneBadgeClass } from "../change-status";
+import { changeStatusLabel, type StatusFacts, toneBadgeClass } from "../change-status";
 import { ActorName } from "../components/actor-name";
 import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
 import { INLINE_ACTIONS_SCRIPT } from "../components/inline-actions";

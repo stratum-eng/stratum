@@ -18,7 +18,7 @@
  * file's output counted it (a run with a reasoning effort stores the
  * provider's completion tokens, which can include thinking).
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import type {
@@ -28,17 +28,17 @@ import type {
   RunOptions,
 } from "../../src/evaluation/llm-provider";
 import {
+  buildJudgeMessages,
   type ExpectedFinding,
+  judgeKnown,
   type Price,
   type ReviewCase,
-  buildJudgeMessages,
-  judgeKnown,
   reviewCase,
 } from "../../src/evaluation/review-eval";
 import type { EvalPolicy } from "../../src/evaluation/types";
 import type { AppError } from "../../src/utils/errors";
 import type { Logger } from "../../src/utils/logger";
-import { type Result, ok } from "../../src/utils/result";
+import { ok, type Result } from "../../src/utils/result";
 import { BAR_PRS, LAUNCH_BAR } from "./launch-bar";
 
 /** Characters per token: the gate's own reservation rule, and the estimate's. */

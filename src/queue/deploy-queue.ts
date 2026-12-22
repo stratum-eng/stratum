@@ -38,7 +38,7 @@ import { isIsoTimestamp } from "../storage/deployments";
 import { type EventRecord, insertEvent } from "../storage/events";
 import { getProjectById } from "../storage/state";
 import type { Env, Message, MessageBatch } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { type EventQueueMessage, REVIEW_FINISHED_EVENT_TYPE } from "./events";
 
 /**

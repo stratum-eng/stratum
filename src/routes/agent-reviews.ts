@@ -8,7 +8,7 @@
  * It is mounted on the public app only, so no MCP tool call can reach it.
  */
 import { Hono } from "hono";
-import { MAX_AGENT_REVIEW_REPORT_BYTES, applyAgentReviewReport } from "../services/agent-review";
+import { applyAgentReviewReport, MAX_AGENT_REVIEW_REPORT_BYTES } from "../services/agent-review";
 import type { Env } from "../types";
 import { createLogger } from "../utils/logger";
 import { readTextWithLimit } from "../utils/request-body";

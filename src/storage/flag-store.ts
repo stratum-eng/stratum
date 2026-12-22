@@ -65,14 +65,11 @@ export interface FlagDocument {
 }
 
 export type FlagDocumentRead =
-  | { ok: true; doc: FlagDocument | null }
-  | { ok: false; error: "read_failed" | "malformed" };
+  { ok: true; doc: FlagDocument | null } | { ok: false; error: "read_failed" | "malformed" };
 
 /** Where a stored value applies. Org and project are normalized identifiers. */
 export type FlagStoreScope =
-  | { kind: "default" }
-  | { kind: "org"; org: string }
-  | { kind: "project"; project: string };
+  { kind: "default" } | { kind: "org"; org: string } | { kind: "project"; project: string };
 
 export const FLAG_CACHE_TTL_MS = 30_000;
 

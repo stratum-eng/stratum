@@ -16,10 +16,10 @@ import git from "isomorphic-git";
 import { commitPathProblem } from "../utils/commit-paths";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
 import { readPathToken } from "./git-quoted-path";
-import { HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
+import { applyHunks, HunkBudget, HunkError, parseHunks, quoteLine } from "./hunks";
 
 export interface CommitEdits {
   /** Repo-relative paths of tracked files to remove. */

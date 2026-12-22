@@ -51,9 +51,9 @@ import type { EvalPolicy } from "../../src/evaluation/types";
 import { runPostMergeCheck } from "../../src/merge/post-merge";
 import { enqueueMergeDeploy, handleDeployQueue } from "../../src/queue/deploy-queue";
 import {
-  SUPERSEDED_REASON,
   approveDeployment,
   listDeployments,
+  SUPERSEDED_REASON,
 } from "../../src/storage/deployments";
 import {
   freshRepoToken,

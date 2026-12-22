@@ -466,7 +466,7 @@ export async function usageFromEventStream(
       // Not JSON: not an event that can carry usage.
     }
   };
-  for (;;) {
+  while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -491,7 +491,7 @@ async function boundedText(request: Request, limit: number): Promise<string | nu
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
+  while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.length;

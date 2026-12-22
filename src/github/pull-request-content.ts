@@ -18,7 +18,7 @@ import type { CommitAuthor } from "../storage/external-pull-requests";
 import { type NodeFS, scanForSubmoduleContent } from "../storage/git-ops";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 
 /** What a pull request may be, to be brought in. */
 export interface PullRequestLimits {

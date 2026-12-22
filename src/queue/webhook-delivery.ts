@@ -2,14 +2,14 @@ import type { AnalyticsTracker } from "../analytics/tracker";
 import { trackerForSystem } from "../analytics/tracker";
 import type { EventRecord } from "../storage/events";
 import {
-  type Webhook,
   listWebhooks,
   recordDelivery,
+  type Webhook,
   webhookMatchesEvent,
 } from "../storage/webhooks";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
-import { type WebhookKeyEnv, openWebhookSecret } from "../utils/webhook-secret-box";
+import { openWebhookSecret, type WebhookKeyEnv } from "../utils/webhook-secret-box";
 
 /** Per-delivery timeout. A slow receiver must not stall event processing. */
 const DELIVERY_TIMEOUT_MS = 10_000;

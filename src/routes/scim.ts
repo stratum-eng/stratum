@@ -11,9 +11,6 @@ import {
   releaseSignupInvite,
 } from "../storage/signup-invites";
 import {
-  type ScimScopedUser,
-  type ScimUserFilter,
-  type SsoConnection,
   deprovisionUser,
   ensureScimMember,
   getScimMember,
@@ -21,11 +18,14 @@ import {
   getSsoConnectionById,
   listScimScopedUsers,
   reactivateUser,
+  type ScimScopedUser,
+  type ScimUserFilter,
+  type SsoConnection,
   setScimMemberExternalId,
 } from "../storage/sso";
 import { createUser, getUserByEmail } from "../storage/users";
 import type { Env } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 
 /**

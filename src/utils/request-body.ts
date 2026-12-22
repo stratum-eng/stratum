@@ -1,4 +1,4 @@
-import { type Logger, defaultLogger } from "./logger";
+import { defaultLogger, type Logger } from "./logger";
 import { payloadTooLarge } from "./response";
 
 /** Minimal shape needed from a Hono context to read + cap a request body. */

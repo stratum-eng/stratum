@@ -1,8 +1,8 @@
 import {
-  type GaugeRelease,
-  SINGLE_CREATION_HOLD_TTL_MS,
   checkPrivateProjectGauge,
+  type GaugeRelease,
   gaugePath,
+  SINGLE_CREATION_HOLD_TTL_MS,
 } from "../billing/private-project-gauge";
 import { recordAudit } from "../storage/audit";
 import { isTargetDeleting } from "../storage/deletion";
@@ -17,7 +17,7 @@ import type { CredentialBinding, Env, ProjectEntry } from "../types";
 import { bindingAllowsCreateIn, effectiveOrgAccessLevel, isDirectOwner } from "../utils/authz";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** Import and sync states in which a job still holds the project's path (SI-254). */
 const RUNNING_IMPORT_STATES = [

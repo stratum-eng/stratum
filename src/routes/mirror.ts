@@ -25,10 +25,10 @@ import { retireMirrorLagAlert } from "../services/deploy-lag";
 import { recordAudit } from "../storage/audit";
 import { isTargetDeleting } from "../storage/deletion";
 import {
-  type PushMirror,
   deletePushMirror,
   getPushMirror,
   hasPendingPush,
+  type PushMirror,
   resumePushMirror,
   upsertPushMirror,
 } from "../storage/push-mirrors";
@@ -42,8 +42,8 @@ import {
   refuseProjectAccess,
 } from "../utils/authz";
 import type { AppError } from "../utils/errors";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { internalError, notFound, ok, unauthorized } from "../utils/response";
 
@@ -161,9 +161,7 @@ function credentialRefusal(error: AppError): { code: MirrorNoticeCode; status: R
  * Whether the request declared a JSON body. On the mirror routes anything else
  * is the settings page's form, and is answered with a redirect.
  */
-export function wantsJson(c: {
-  req: { header: (name: string) => string | undefined };
-}): boolean {
+export function wantsJson(c: { req: { header: (name: string) => string | undefined } }): boolean {
   return c.req.header("content-type")?.includes("application/json") ?? false;
 }
 

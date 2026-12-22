@@ -30,10 +30,10 @@ import {
   projectPrincipal,
 } from "../storage/github-installations";
 import {
-  type GitHubRepoLink,
-  type RepoLinkProject,
   claimRepoLink,
+  type GitHubRepoLink,
   getRepoLink,
+  type RepoLinkProject,
   replaceRepoLink,
 } from "../storage/github-repo-links";
 import { mirrorTargetsRepo } from "../storage/push-mirrors";
@@ -41,7 +41,7 @@ import { getProjectByPath, listProjects } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 export type OwnerBindingsEnv = Pick<Env, "GITHUB_ALLOWED_OWNERS" | "GITHUB_APP_ALLOWED_OWNERS">;
 export type RepoAuthorizationEnv = OwnerBindingsEnv & { DB: D1Database };

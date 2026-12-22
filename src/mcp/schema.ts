@@ -109,8 +109,7 @@ export function toJsonSchema(schema: ToolSchema): JsonSchema {
 }
 
 export type ValidationResult<S extends ToolSchema> =
-  | { ok: true; value: SchemaArgs<S> }
-  | { ok: false; errors: string[] };
+  { ok: true; value: SchemaArgs<S> } | { ok: false; errors: string[] };
 
 /** How a wrong value is named back to the model — "an array" and "null"
  * rather than the bare `typeof`, which calls both of them "object". */

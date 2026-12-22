@@ -72,8 +72,7 @@ export interface ReviewerInput {
  * that reports back later through the job (a container's run id, say).
  */
 export type ReviewerOutcome =
-  | { status: "finished"; result: EvalResult }
-  | { status: "started"; externalRef: string };
+  { status: "finished"; result: EvalResult } | { status: "started"; externalRef: string };
 
 export interface Reviewer {
   kind: ReviewerKind;

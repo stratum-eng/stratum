@@ -79,10 +79,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
-  MAX_ASYNC_REVIEW_TIMEOUT_MS,
-  MAX_LLM_TIMEOUT_MS,
   llmMaxOutputTokens,
   llmTimeoutMs,
+  MAX_ASYNC_REVIEW_TIMEOUT_MS,
+  MAX_LLM_TIMEOUT_MS,
 } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import {
@@ -93,22 +93,22 @@ import {
 } from "../../src/evaluation/llm-provider";
 import {
   type ReviewFileSource,
-  SUGGESTED_REVIEW_CONTEXT_CHARS,
   reviewContextChars,
+  SUGGESTED_REVIEW_CONTEXT_CHARS,
 } from "../../src/evaluation/review-context";
 import {
   type CaseScore,
+  dollars,
+  explainCase,
   type Judge,
+  llmJudge,
+  locationJudge,
   MeteredProvider,
+  mapPool,
+  modelPrice,
   type Price,
   type ReviewCase,
   type RunSummary,
-  dollars,
-  explainCase,
-  llmJudge,
-  locationJudge,
-  mapPool,
-  modelPrice,
   rescoreCase,
   reviewCase,
   scoreCase,
@@ -128,12 +128,12 @@ import {
   type AgentOptions,
   type AgentReviewer,
   CODEX_PRICES,
-  OCR_EFFORTS,
-  OCR_PRICES,
-  OCR_VERSION,
   codexReviewer,
   installCodex,
   installOcr,
+  OCR_EFFORTS,
+  OCR_PRICES,
+  OCR_VERSION,
   ocrReviewer,
   parseAgentOption,
   probeCodexRoute,
@@ -150,8 +150,8 @@ import {
 } from "./estimate";
 import { BAR_PRS, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
 import {
-  type LaunchBarRun,
   barRecallByRound,
+  type LaunchBarRun,
   launchBarRow,
   recordLaunchBarRow,
 } from "./launch-bar-record";
@@ -576,7 +576,9 @@ function printSummary(
   if (rounds.length > 1) {
     console.log("");
     console.log(roundLine("mean", summary));
-    rounds.forEach((r, i) => console.log(roundLine(`round ${i + 1}`, r)));
+    rounds.forEach((r, i) => {
+      console.log(roundLine(`round ${i + 1}`, r));
+    });
   }
   return summary;
 }

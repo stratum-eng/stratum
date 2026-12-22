@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_LLM_OUTPUT_TOKENS, llmMaxOutputTokens } from "../src/evaluation/limits";
-import { LLMEvaluator, intentBlock } from "../src/evaluation/llm-evaluator";
+import { llmMaxOutputTokens, MAX_LLM_OUTPUT_TOKENS } from "../src/evaluation/limits";
+import { intentBlock, LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../src/evaluation/llm-provider";
 import { locateInText } from "../src/evaluation/review-eval";
 import {
   BLOCKING_CONFIDENCE,
-  type ReviewFinding,
-  VERDICT_SCHEMA,
   formatFinding,
   parseVerdict,
+  type ReviewFinding,
   sortFindings,
+  VERDICT_SCHEMA,
 } from "../src/evaluation/review-findings";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";

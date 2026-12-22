@@ -34,34 +34,34 @@
  * deploy target and holds none: those are the executor's.
  */
 import {
-  type DeployJobDispatch,
   ciExecutorConfig,
   ciExecutorProjectRefusal,
+  type DeployJobDispatch,
   deployJobAllowanceMs,
   repositoryTokenExpiry,
   submitDeployJob,
 } from "../services/ci-executor";
 import {
+  claimPipelineDeployment,
+  completeDeployment,
   type Deployment,
   type DeploymentStatus,
   type DeploymentTarget,
-  PIPELINE_TARGET,
-  SUPERSEDED_REASON,
-  UNRESOLVED_TARGET,
-  claimPipelineDeployment,
-  completeDeployment,
   findNewerSucceededDeployment,
   findNextQueuedDeployment,
   getDeployment,
   holdDeploymentForApproval,
+  PIPELINE_TARGET,
+  SUPERSEDED_REASON,
   supersedeOlder,
+  UNRESOLVED_TARGET,
 } from "../storage/deployments";
 import { extractTokenSecret, freshRepoToken } from "../storage/git-ops";
 import type { Env, ProjectEntry } from "../types";
 import { projectDisplayName } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import {
   type DeployEnvironment,
   type DeployPipelineParse,

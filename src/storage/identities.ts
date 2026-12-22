@@ -1,7 +1,7 @@
 import { AppError, ConflictError, NotFoundError, ValidationError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 // External identities (migration 049): one row per (issuer, subject), the
 // stable pair an IdP guarantees for a user. Two invariants:

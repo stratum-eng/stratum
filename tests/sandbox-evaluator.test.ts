@@ -7,11 +7,11 @@ import {
   MAX_TOTAL_BUDGET_MS,
 } from "../src/evaluation/limits";
 import {
+  budgetExceededReason,
+  installCommandFor,
   type SandboxCheckout,
   SandboxEvaluator,
   type SandboxRepoAccess,
-  budgetExceededReason,
-  installCommandFor,
   startBudget,
 } from "../src/evaluation/sandbox-evaluator";
 import type { EvalPolicy } from "../src/evaluation/types";

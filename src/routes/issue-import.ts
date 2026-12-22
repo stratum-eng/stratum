@@ -20,8 +20,8 @@ import { Hono } from "hono";
 import { enqueueIssueImportPage, githubRepoKey } from "../github/issue-import";
 import {
   ISSUE_VISIBILITY_UNCHECKED,
-  PRIVATE_ISSUES_REFUSED,
   isIssueImportRefusal,
+  PRIVATE_ISSUES_REFUSED,
   resolveIssueReadToken,
 } from "../github/issue-import-credential";
 import { recordAudit } from "../storage/audit";
@@ -40,8 +40,8 @@ import {
   isProjectAdmin,
   refuseProjectAccess,
 } from "../utils/authz";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { internalError, notFound, ok, unauthorized } from "../utils/response";
 
 const app = new Hono<{ Bindings: Env }>();

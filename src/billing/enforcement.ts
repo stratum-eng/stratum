@@ -38,22 +38,22 @@ import {
   type GaugeReserveOutcome,
   type MeterReserveOutcome,
   type RateMeterKey,
-  type UsageMeterKey,
   rateWindowSeconds,
+  type UsageMeterKey,
   usageMeterName,
 } from "../queue/usage-meter";
 import { resolveBillingSubject } from "../storage/costs";
-import { type MeterKey, getOwnerMeterTotals, isMeterKey, usagePeriod } from "../storage/usage";
+import { getOwnerMeterTotals, isMeterKey, type MeterKey, usagePeriod } from "../storage/usage";
 import type { Env } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import type { Logger } from "../utils/logger";
 import {
   type CountKey,
   type Entitlements,
+  entitlementsEnabled,
   RemoteEntitlements,
   UNLIMITED,
   UnlimitedEntitlements,
-  entitlementsEnabled,
   warmEntitlements,
 } from "./entitlements";
 

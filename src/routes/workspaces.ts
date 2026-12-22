@@ -13,17 +13,17 @@ import { recordAudit } from "../storage/audit";
 import { beginEvaluationRun, newEvaluationRunId } from "../storage/change-evaluation";
 import { listOpenChangesForWorkspace } from "../storage/changes";
 import {
-  type ParsedBundle,
   applyBundle,
   decodeBundleBase64,
   isBundleError,
+  type ParsedBundle,
   parseBundle,
   scanPack,
 } from "../storage/commit-bundle";
 import {
-  type FileDiff,
   checkDiffBase,
   diffPathProblem,
+  type FileDiff,
   parseGitDiff,
   sha256Hex,
   stageCommitDiff,
@@ -31,25 +31,25 @@ import {
 import { applyCommitEdits, applyCommitModes, applyCommitPatches } from "../storage/commit-edits";
 import { commitLanded } from "../storage/commit-landed";
 import {
-  MAX_UPLOAD_PART_BYTES,
   deleteUpload,
   isUploadId,
+  MAX_UPLOAD_PART_BYTES,
   putUploadPart,
   takeUpload,
 } from "../storage/commit-uploads";
 import { isTargetDeleting } from "../storage/deletion";
 import {
-  MAX_FILE_BYTES,
-  type NodeFS,
   artifactsRepoNameFromRemote,
   cloneRepo,
   commitAndPush,
   deleteStagedTrees,
   freshRepoToken,
+  MAX_FILE_BYTES,
+  type NodeFS,
   pushWorkspaceBranch,
-  stageWorkspaceTree,
   stagedTreeKey,
   stagedTreeShaKey,
+  stageWorkspaceTree,
   updateWorkspaceFromProject,
   withDiffBuildSlot,
 } from "../storage/git-ops";
@@ -1751,9 +1751,7 @@ function repositoryAlreadyGone(error: unknown): boolean {
 }
 
 type OpenChangeCheck =
-  | { kind: "none" }
-  | { kind: "open"; changeId: string }
-  | { kind: "unreadable" };
+  { kind: "none" } | { kind: "open"; changeId: string } | { kind: "unreadable" };
 
 async function openChangeOn(
   c: Context<{ Bindings: Env }>,

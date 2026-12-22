@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  emailAuthRouter,
   MAGIC_LINK_IP_RATE_LIMIT,
   MAGIC_LINK_RATE_LIMIT,
-  emailAuthRouter,
 } from "../src/routes/email-auth";
 import type { Env } from "../src/types";
 import { NotFoundError } from "../src/utils/errors";

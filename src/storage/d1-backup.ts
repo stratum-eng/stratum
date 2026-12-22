@@ -1,6 +1,6 @@
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * Every D1 table to back up, in FK-dependency order (parents first) so a restore
@@ -252,7 +252,7 @@ export async function exportTable(
     let lastRowid = 0;
     let rowCount = 0;
 
-    for (;;) {
+    while (true) {
       const page = await db
         .prepare(`SELECT rowid AS ${ROWID}, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`)
         .bind(lastRowid, PAGE_SIZE)

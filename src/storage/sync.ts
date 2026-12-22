@@ -6,9 +6,9 @@ import type { ProjectEntry, SyncCheckResult } from "../types";
 import { projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
-import { detectProvider, getProvider, parseRepoUrl } from "./git-providers";
+import { err, ok, type Result } from "../utils/result";
 import type { ProviderAuthConfig } from "./git-providers";
+import { detectProvider, getProvider, parseRepoUrl } from "./git-providers";
 import { setProject } from "./state";
 
 // Sync job tracking in KV (for quick lookup)

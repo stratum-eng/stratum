@@ -77,14 +77,13 @@ vi.mock("../src/evaluation", async (importActual) => {
   };
 });
 
-import { loadPolicy } from "../src/evaluation";
-import { CompositeEvaluator } from "../src/evaluation";
+import { CompositeEvaluator, loadPolicy } from "../src/evaluation";
 import type { EvalPolicy, EvalResult } from "../src/evaluation/types";
 import { reportEvaluationToGitHub } from "../src/github/sync";
 import { checkMergeProtection } from "../src/merge/protection";
 import {
-  type EvaluationRun,
   combineVerdict,
+  type EvaluationRun,
   pendingReviewPlaceholder,
 } from "../src/services/change-flow";
 import { sweepStuckEvaluations } from "../src/services/evaluation-run";
@@ -331,7 +330,7 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     expect(shapes[1]).toEqual(shapes[0]);
     expect(shapes[2]).toEqual(shapes[0]);
     // What an inline advisory review has always stored.
-    const llm = (shapes[0]?.rows as Array<Record<string, unknown>>).find(
+    const llm = (shapes[0]?.rows as Array<Record<string, unknown>> | undefined)?.find(
       (row) => row.evaluator_type === "llm",
     );
     expect(llm?.reason).toBe(

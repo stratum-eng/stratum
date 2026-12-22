@@ -15,7 +15,7 @@ import type { ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { auditInsertStatement } from "./audit";
 import { getUser } from "./users";
 

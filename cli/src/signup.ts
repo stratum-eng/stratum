@@ -220,7 +220,7 @@ export async function runSignup(req: SignupRequest, deps: SignupDeps): Promise<S
       : `Waiting for approval (the request expires at ${new Date(reportedExpiry).toISOString()})...`,
   );
 
-  for (;;) {
+  while (true) {
     await deps.sleep(intervalSeconds * 1000);
 
     if (deps.now() > deadline) {

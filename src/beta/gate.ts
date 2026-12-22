@@ -191,8 +191,7 @@ export interface InviteCodeStatus {
  * reads as "your codes are gone".
  */
 export type InviteCodesResult =
-  | { status: "ok"; codes: InviteCodeStatus[] }
-  | { status: "unavailable" };
+  { status: "ok"; codes: InviteCodeStatus[] } | { status: "unavailable" };
 
 /** The service holds codes minted under the gate; they outlive the gate itself. */
 export function referralServiceConfigured(env: Env): boolean {

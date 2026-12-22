@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  countNativeReadFallbacks,
   NATIVE_FALLBACK_ALERT_SHARE,
   NATIVE_FALLBACK_MIN_READS,
-  countNativeReadFallbacks,
 } from "../src/services/evaluation-health";
 import {
+  fallbackReason,
   NATIVE_READ_DATASET,
   NATIVE_READ_INDEX,
-  fallbackReason,
   nativeReadCounts,
   recordNativeRead,
   setNativeReadSink,
@@ -136,7 +136,9 @@ describe("reading the counts back", () => {
     });
     const [url, init] = vi.mocked(fetcher).mock.calls[0] ?? [];
     expect(url).toBe("https://api.cloudflare.com/client/v4/accounts/acct_1/analytics_engine/sql");
-    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer token");
+    expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe(
+      "Bearer token",
+    );
     expect(init?.body).toContain(`FROM ${NATIVE_READ_DATASET}`);
     expect(init?.body).toContain("blob4 = 'production'");
     expect(init?.body).toContain("INTERVAL '1' DAY");

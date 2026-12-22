@@ -6,7 +6,7 @@
 import type { ImportProgress, ImportStatus } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 const MAX_LOGS = 100; // Prevent unbounded growth
 const MAX_ERRORS = 50; // Prevent unbounded growth

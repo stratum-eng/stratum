@@ -3,7 +3,7 @@
  * import metrics and sync history are deleted; everything else stays.
  */
 import { describe, expect, it } from "vitest";
-import { RETENTION_BATCH, purgeExpiredRows } from "../src/storage/retention";
+import { purgeExpiredRows, RETENTION_BATCH } from "../src/storage/retention";
 import { createLogger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 

@@ -25,8 +25,8 @@
 import {
   type Env,
   MAX_DISPATCH_BYTES,
-  type ReviewConfigResult,
   normalizeProject,
+  type ReviewConfigResult,
   readConfig,
   readDeploySecret,
   readDeployTargets,
@@ -34,7 +34,7 @@ import {
   servesProject,
 } from "./config";
 import type { Coordinator } from "./coordinator";
-import { DEPLOY_JOB_ID_PREFIX, REVIEW_JOB_ID_PREFIX, parseDispatch } from "./dispatch";
+import { DEPLOY_JOB_ID_PREFIX, parseDispatch, REVIEW_JOB_ID_PREFIX } from "./dispatch";
 import type { DeployRunner, JobRunner, ReviewRunner } from "./job-object";
 import { serveLog } from "./logs";
 import { verify } from "./signature";
@@ -72,7 +72,7 @@ async function readBody(request: Request, limit: number): Promise<string | null>
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
+  while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.length;

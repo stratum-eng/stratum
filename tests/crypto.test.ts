@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  SSO_SECRET_SALT,
   constantTimeEqual,
   decryptToken,
   encryptToken,
   generateApiKey,
   hashToken,
+  SSO_SECRET_SALT,
   verifyToken,
 } from "../src/utils/crypto";
 

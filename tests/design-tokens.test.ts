@@ -75,10 +75,11 @@ describe("design tokens", () => {
   });
 
   it("keeps Biome away from the token files, so a broad --write cannot reformat them (SI-107)", () => {
+    // Biome 2 (SI-342) excludes with a `!` pattern in `files.includes`.
     const biome = JSON.parse(readFileSync(new URL("../biome.json", import.meta.url), "utf8")) as {
-      files?: { ignore?: string[] };
+      files?: { includes?: string[] };
     };
-    expect(biome.files?.ignore).toContain("docs/design/**");
+    expect(biome.files?.includes).toContain("!docs/design");
   });
 
   describe("syntax highlighting has its own tokens (SI-340)", () => {

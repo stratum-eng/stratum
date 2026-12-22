@@ -4,9 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  MAGIC_LINK_RETENTION_SECONDS,
   consumeMagicLink,
   createMagicLink,
+  MAGIC_LINK_RETENTION_SECONDS,
   purgeExpiredMagicLinks,
 } from "../src/storage/magic-links";
 import { createLogger } from "../src/utils/logger";

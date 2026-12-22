@@ -6,11 +6,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EvalPolicy, EvalResult } from "../src/evaluation/types";
 import {
-  type PriorReview,
   incrementalReviewPolicy,
   intentHash,
   latestReview,
   loadPriorReview,
+  type PriorReview,
   planIncrementalReview,
   priorReasonFence,
   reusedReview,

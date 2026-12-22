@@ -19,10 +19,10 @@ import { handlePullRequestReview } from "../src/github/webhooks";
 import worker from "../src/index";
 import { getProjectByGitHubRepo } from "../src/storage/github-bridge";
 import {
-  type StoredPrReview,
   prReviewState,
   readPrReviews,
   recordPrReview,
+  type StoredPrReview,
 } from "../src/storage/pr-review-state";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";

@@ -7,7 +7,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
-import { type NodeFS, commitAndPush } from "../src/storage/git-ops";
+import { commitAndPush, type NodeFS } from "../src/storage/git-ops";
 import type { Env, ProjectEntry } from "../src/types";
 import { createLogger } from "../src/utils/logger";
 

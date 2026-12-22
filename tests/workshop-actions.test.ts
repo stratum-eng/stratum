@@ -11,43 +11,21 @@ import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
 import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
 import {
-  ISSUE_TOOLS,
-  RELAY_CREDENTIAL_PATTERN,
-  RELAY_PROFILES,
-  TEXT_TOOLS,
-  carriesCredential,
-  checkUpstream,
-  isAllowedRequest,
-  parseIssueList,
-  refusedTools,
-  startRelay,
-  upstreamHeaders,
-  // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
-} from "../scripts/workshop-mcp-proxy.mjs";
-import {
+  artifactOwner,
+  assignmentFitsIssue,
   BUILDER_CLAIMED_LABEL,
   CHANGES_PAGE,
   CREDENTIAL_PATTERN,
-  LIVE_CHANGE_STATUSES,
-  MAX_REVIEW_ATTEMPTS,
-  MAX_REVIEW_FAILURES,
-  MERGED_MARKER,
-  PARKED_FOR_PERSON,
-  REVIEW_RETRY_AFTER_MS,
-  STARTED_MARKER,
-  USAGE_MARKER,
-  artifactOwner,
-  assignmentFitsIssue,
   capAssignments,
   centralTime,
   checkPlan,
-  claimForRun,
   claimedIssueNumbers,
+  claimForRun,
   decodedViews,
   expectedArtifacts,
   gate,
-  inWorkingHours,
   intake,
+  inWorkingHours,
   isOutOfBounds,
   isPauseIssue,
   isReviewBot,
@@ -55,21 +33,28 @@ import {
   isTrustedStratumAuthor,
   isWorkshopChange,
   isWorkshopPull,
+  LIVE_CHANGE_STATUSES,
   looksLikeCredential,
+  MAX_REVIEW_ATTEMPTS,
+  MAX_REVIEW_FAILURES,
+  MERGED_MARKER,
   mergeDecision,
   mergePass,
   namesIssue,
   outsideWorkListing,
   outsideWorkOn,
+  PARKED_FOR_PERSON,
   parkedMarker,
   parseWorkshopSection,
   postDispatchedReview,
+  REVIEW_RETRY_AFTER_MS,
   record,
   redactCredentials,
   redactForPosting,
   reviewPayload,
   reviewRunName,
   runCarriesCredential,
+  STARTED_MARKER,
   secretPieces,
   shapeWrite,
   startedToday,
@@ -79,6 +64,7 @@ import {
   stringsIn,
   toCount,
   trustedFeedback,
+  USAGE_MARKER,
   usageEntries,
   usageFromExecution,
   usageLine,
@@ -88,6 +74,20 @@ import {
   // @ts-expect-error - plain .mjs script run by actions/github-script; no types,
   // as with scripts/deployed-pr-comments.mjs in tests/deployed-pr-comments.test.ts.
 } from "../scripts/workshop.mjs";
+import {
+  carriesCredential,
+  checkUpstream,
+  ISSUE_TOOLS,
+  isAllowedRequest,
+  parseIssueList,
+  RELAY_CREDENTIAL_PATTERN,
+  RELAY_PROFILES,
+  refusedTools,
+  startRelay,
+  TEXT_TOOLS,
+  upstreamHeaders,
+  // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
+} from "../scripts/workshop-mcp-proxy.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -2175,7 +2175,9 @@ describe("the Stratum relay", () => {
       expect(ok.headers.get("set-cookie")).toBeNull();
       expect(await ok.text()).toContain('"result"');
       expect(seen[0]?.url).toBe("https://stratum.test/mcp");
-      expect((seen[0]?.init.headers as Record<string, string>).authorization).toBe("Bearer t0k");
+      expect((seen[0]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+        "Bearer t0k",
+      );
       const refused = await fetch(`http://127.0.0.1:${address.port}/api/anything`);
       expect(refused.status).toBe(404);
       const merge = await fetch(`http://127.0.0.1:${address.port}/mcp`, {

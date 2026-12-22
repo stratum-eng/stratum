@@ -25,7 +25,7 @@
  */
 import type { MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
-import { SDK_PATH, browserAnalyticsSwitch, webAnalyticsConfig } from "../analytics/web";
+import { browserAnalyticsSwitch, SDK_PATH, webAnalyticsConfig } from "../analytics/web";
 import { bootstrapScript } from "../analytics/web-snippet";
 import { isGitHttpPath } from "../routes/git-http";
 import type { Env } from "../types";

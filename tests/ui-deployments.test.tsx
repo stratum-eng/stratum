@@ -5,15 +5,15 @@ import { deploymentChangeTitles } from "../src/routes/ui";
 import type { Deployment, DeploymentStatus } from "../src/storage/deployments";
 import type { ProjectSecretSummary } from "../src/storage/project-secrets";
 import {
+  canRollBackTo,
   DeploymentDetailPage,
   DeploymentsPage,
-  RollbackConfirmPage,
-  canRollBackTo,
   deploymentStatusClass,
   deploymentStatusLabel,
   deploymentTargetLabel,
   deploymentTitle,
   formatDuration,
+  RollbackConfirmPage,
 } from "../src/ui/pages/deployments";
 import { ProjectSettingsPage } from "../src/ui/pages/project-settings";
 import { createLogger } from "../src/utils/logger";

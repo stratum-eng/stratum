@@ -1,6 +1,6 @@
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { isExpired } from "./api-tokens";
 import { unknownFactorSql } from "./credential-factors";
 

@@ -6,9 +6,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  SYNC_IN_PROGRESS_TTL_MS,
   getSyncStatus,
   isSyncInProgress,
+  SYNC_IN_PROGRESS_TTL_MS,
   setSyncInProgress,
   settleSyncStatus,
 } from "../src/storage/sync";

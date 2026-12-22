@@ -29,7 +29,7 @@ import {
   redispatchEvaluationRun,
 } from "../storage/change-evaluation";
 import { recordChangedPaths } from "../storage/change-overlap";
-import { type UpdateChangeStatusOpts, getChange } from "../storage/changes";
+import { getChange, type UpdateChangeStatusOpts } from "../storage/changes";
 import { type BillingSubject, type CostSample, recordCosts } from "../storage/costs";
 import type { EvalRun } from "../storage/eval-runs";
 import { recordQueueWait } from "../storage/evaluation-queue-waits";
@@ -39,27 +39,27 @@ import {
 } from "../storage/external-pull-requests";
 import { projectForChange } from "../storage/project-for-change";
 import {
-  type ReviewerJob,
   findOpenReviewerJob,
   finishReviewerJobStatement,
   insertReviewerJobStatement,
+  type ReviewerJob,
 } from "../storage/reviewer-jobs";
 import { getWorkspace } from "../storage/state";
 import type { Change, Env, EvaluateChangeMessage, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import {
-  type EvaluationRun,
-  PERMANENT_DIFF_CODES,
   changeIntent,
   combineVerdict,
+  type EvaluationRun,
   evaluateWorkspace,
+  PERMANENT_DIFF_CODES,
 } from "./change-flow";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
 import {
-  type PlannedReview,
   loadPriorReview,
+  type PlannedReview,
   reviewIdentity,
   stampReviews,
   withBase,

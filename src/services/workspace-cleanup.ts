@@ -17,7 +17,7 @@
  * A workspace with any open change never reaches this: the sweep keeps it first.
  */
 import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
-import { type Env, type ProjectEntry, type WorkspaceEntry, projectDefaultBranch } from "../types";
+import { type Env, type ProjectEntry, projectDefaultBranch, type WorkspaceEntry } from "../types";
 import type { Logger } from "../utils/logger";
 
 /** How long after its change merged a workspace is kept. */
@@ -25,15 +25,10 @@ export const FINISHED_WORKSPACE_KEEP_DAYS = 7;
 
 /** Why a workspace was kept rather than deleted early. */
 export type FinishedWorkspaceSkip =
-  | "setting_off"
-  | "not_merged"
-  | "merged_recently"
-  | "newer_commits"
-  | "tip_unreadable";
+  "setting_off" | "not_merged" | "merged_recently" | "newer_commits" | "tip_unreadable";
 
 export type FinishedWorkspaceVerdict =
-  | { delete: true }
-  | { delete: false; reason: FinishedWorkspaceSkip };
+  { delete: true } | { delete: false; reason: FinishedWorkspaceSkip };
 
 /** The project's setting; on unless a project admin turned it off. */
 export function deletesFinishedWorkspaces(project: Pick<ProjectEntry, "deleteFinishedWorkspaces">) {

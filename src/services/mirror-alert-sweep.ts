@@ -35,7 +35,7 @@ import { getProjectByPath } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { mirrorLagAlertTitle, mirrorLagKey, readStratumHead } from "./deploy-lag";
-import { type OpsAlertEnv, closeOpsAlert, listOpenOpsAlerts } from "./ops-alerts";
+import { closeOpsAlert, listOpenOpsAlerts, type OpsAlertEnv } from "./ops-alerts";
 
 export type MirrorAlertSweepEnv = OpsAlertEnv & Pick<Env, "ARTIFACTS">;
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
-import { MCP_ISSUES_PAGE, MCP_MAX_ISSUES_PAGE, clampIssuesPage } from "../src/mcp/tools";
+import { clampIssuesPage, MCP_ISSUES_PAGE, MCP_MAX_ISSUES_PAGE } from "../src/mcp/tools";
 /**
  * Stratum issue SI-64: issue labels and comments over MCP. Driven through the
  * whole Worker against real SQLite, in the style of

@@ -1,7 +1,7 @@
 import { ACTIVITY_CSS } from "./css/activity";
 import { AUTH_CSS } from "./css/auth";
 import { AWAITING_CSS } from "./css/awaiting";
-import { CHANGES_LIST_CSS, CHANGE_PAGE_CSS } from "./css/changes";
+import { CHANGE_PAGE_CSS, CHANGES_LIST_CSS } from "./css/changes";
 import { COMMAND_CSS, COMPONENTS_CSS, MENUS_CSS, PAGE_NOTICE_CSS } from "./css/components";
 import { DEPLOYMENTS_CSS } from "./css/deployments";
 import { DIFF_CSS } from "./css/diff";

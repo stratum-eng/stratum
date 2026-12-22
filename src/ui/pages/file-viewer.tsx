@@ -1,12 +1,12 @@
-import { Fragment } from "hono/jsx";
 import type { FC } from "hono/jsx";
+import { Fragment } from "hono/jsx";
 import { refQuery } from "../components/file-tree";
 import { ProjectHeader } from "../components/project-header";
 import type { FileContentResult } from "../file-content";
 import { highlightCode } from "../highlight";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
-import { MAX_RAW_FILE_BYTES, isRasterImagePath, rawFileHref } from "../raw-file";
+import { isRasterImagePath, MAX_RAW_FILE_BYTES, rawFileHref } from "../raw-file";
 import { BranchSwitcher } from "./branches";
 
 const extensionToLanguage: Record<string, string> = {

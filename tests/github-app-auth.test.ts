@@ -1,10 +1,9 @@
-import type { KVNamespace } from "@cloudflare/workers-types";
-import type { D1Database } from "@cloudflare/workers-types";
+import type { D1Database, KVNamespace } from "@cloudflare/workers-types";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createAppJwt,
   type GitHubAuthEnv,
   type GitHubCallTarget,
-  createAppJwt,
   getAppBotLogin,
   getInstallationId,
   invalidateInstallationCache,

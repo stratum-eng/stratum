@@ -2,7 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { isGitHttpPath } from "../routes/git-http";
 import { isPostHogProxyPath } from "../routes/posthog-proxy";
 import type { Env } from "../types";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { isCspReportPath } from "./security-headers";
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);

@@ -9,10 +9,10 @@
 import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  STALE_STAGED_TREE_REASON,
   batchMergeStagedTrees,
   extractTreeObjects,
   fastForwardMerge,
+  STALE_STAGED_TREE_REASON,
 } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { createLogger } from "../src/utils/logger";

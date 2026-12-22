@@ -4,10 +4,10 @@ import { readFileBytesNative } from "../src/storage/artifacts-reads";
 import { resolveBranchRef } from "../src/storage/git-ops";
 import type { Env, ProjectEntry } from "../src/types";
 import {
-  MAX_RAW_FILE_BYTES,
-  RAW_FILE_CSP,
   etagMatches,
   isRasterImagePath,
+  MAX_RAW_FILE_BYTES,
+  RAW_FILE_CSP,
   rawFileEtag,
   rawFileHeaders,
 } from "../src/ui/raw-file";

@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import quickStart from "../docs/user-guide/quick-start.md?raw";
 import app from "../src/index";
 import { FIRST_CHANGE_TOOLS, PROMPTS } from "../src/mcp/prompts";
-import { JSON_RPC, handleMessage } from "../src/mcp/protocol";
+import { handleMessage, JSON_RPC } from "../src/mcp/protocol";
 import { buildTools } from "../src/mcp/tools";
 import { issueTokens, registerClient } from "../src/storage/oauth";
 import type { Env } from "../src/types";
@@ -110,7 +110,7 @@ describe("MCP prompts (SI-230)", () => {
     expect(text).toContain("landed");
     // Waits for the background AI review before reading findings or promoting (SI-282).
     expect(text).toContain("`reviewPending: true`");
-    expect(text).toMatch(/accepted\` and \`reviewPending\` is false, call stratum_promote_change/);
+    expect(text).toMatch(/accepted` and `reviewPending` is false, call stratum_promote_change/);
     // Re-running evaluation needs a "Me" connection; an agent opens a new change (SI-287).
     expect(text).toContain('Re-running evaluation needs a connection that acts as me ("Me"');
     expect(text).toContain("`AGENT_CANNOT_EVALUATE`");
@@ -202,9 +202,7 @@ describe("MCP prompts (SI-230)", () => {
 
     it("promotes to a pull request where changes merge on GitHub", () => {
       const text = render("github");
-      expect(text).toMatch(
-        /accepted\` and \`reviewPending\` is false, call stratum_promote_change/,
-      );
+      expect(text).toMatch(/accepted` and `reviewPending` is false, call stratum_promote_change/);
       expect(text).toContain("stratum_get_pr_feedback");
       expect(text).toMatch(/merging the pull request happens on GitHub, by a person/);
       expect(text).not.toContain("stratum_merge_change");

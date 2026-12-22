@@ -1,14 +1,7 @@
 import type { FC } from "hono/jsx";
 
 export type ProjectTab =
-  | "code"
-  | "changes"
-  | "issues"
-  | "activity"
-  | "branches"
-  | "tags"
-  | "deployments"
-  | "settings";
+  "code" | "changes" | "issues" | "activity" | "branches" | "tags" | "deployments" | "settings";
 
 export interface ProjectRef {
   name: string;

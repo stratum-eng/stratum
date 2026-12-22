@@ -9,8 +9,6 @@ import type { EvalPolicy } from "../src/evaluation/types";
 import { beginEvaluationRun, listStuckEvaluations } from "../src/storage/change-evaluation";
 import { createChange } from "../src/storage/changes";
 import {
-  type NewReviewerJob,
-  REVIEWER_JOB_SUPERSEDED_REASON,
   createReviewerJob,
   findOpenReviewerJob,
   finishReviewerJob,
@@ -19,6 +17,8 @@ import {
   insertReviewerJobStatement,
   listOverdueReviewerJobs,
   markReviewerJobRunning,
+  type NewReviewerJob,
+  REVIEWER_JOB_SUPERSEDED_REASON,
   releaseReviewerJob,
   supersedeReviewerJobsStatement,
 } from "../src/storage/reviewer-jobs";

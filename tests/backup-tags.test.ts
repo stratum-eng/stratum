@@ -1,7 +1,7 @@
 import git from "isomorphic-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reconstructRepo, restoreProjectRepo } from "../src/backup/repo-restore";
-import { type RepoManifest, buildSnapshot, walkRepoObjects } from "../src/backup/repo-snapshot";
+import { buildSnapshot, type RepoManifest, walkRepoObjects } from "../src/backup/repo-snapshot";
 import type { NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { placeLooseObject } from "../src/storage/object-loader";

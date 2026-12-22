@@ -7,12 +7,12 @@ import { applyCredentialPolicy } from "../services/org-second-factor";
 import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken, touchApiTokenLastUsed } from "../storage/api-tokens";
 import type { CredentialPolicy, MintFactors } from "../storage/credential-factors";
-import { SCOPE_WRITE, resolveOAuthAccessToken, touchOAuthTokenLastUsed } from "../storage/oauth";
+import { resolveOAuthAccessToken, SCOPE_WRITE, touchOAuthTokenLastUsed } from "../storage/oauth";
 import {
-  type SessionSecondFactor,
-  type UnmetSecondFactorOrg,
   deleteSession,
   getSession,
+  type SessionSecondFactor,
+  type UnmetSecondFactorOrg,
 } from "../storage/sessions";
 import { getSsoConnectionByScimTokenHash } from "../storage/sso";
 import { getUser, getUserByToken } from "../storage/users";
@@ -22,7 +22,7 @@ import { hashToken } from "../utils/crypto";
 import { RejectedCredentialError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { isWriteMethod } from "../utils/http-methods";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { buildAuthenticateChallenge, isMcpPath } from "../utils/oauth-challenge";
 
 declare module "hono" {

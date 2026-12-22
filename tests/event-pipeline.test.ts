@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  MAX_EVENT_ATTEMPTS,
   handleEventQueue,
+  MAX_EVENT_ATTEMPTS,
   sweepStaleEvents,
 } from "../src/queue/event-consumer";
 import { emitEvent } from "../src/queue/events";

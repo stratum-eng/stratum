@@ -145,7 +145,7 @@ describe("Username Validation", () => {
         }
       });
 
-      it("rejects username longer than 39 characters", () => {
+      it("rejects a 55-character username built from words", () => {
         const tooLong = `alice${"smith".repeat(10)}`;
         const result = validateUsername(tooLong);
         expect(result.success).toBe(false);

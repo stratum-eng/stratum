@@ -21,12 +21,12 @@
 import git from "isomorphic-git";
 import { MemoryFS } from "../../src/storage/memory-fs";
 import {
-  FLUSH_PKT,
-  ZERO_OID,
   buildReportStatus,
   encodePktLine,
   encodeSideband,
+  FLUSH_PKT,
   parseReceivePackRequest,
+  ZERO_OID,
 } from "../../src/utils/git-protocol";
 
 type GitFs = Parameters<typeof git.init>[0]["fs"];

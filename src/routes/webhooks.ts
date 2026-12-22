@@ -23,8 +23,8 @@ import {
   refuseProjectAccess,
 } from "../utils/authz";
 import { escapeHtml } from "../utils/html";
-import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, created, forbidden, internalError, notFound, ok } from "../utils/response";
 import { validateWebhookUrl } from "../utils/validation";

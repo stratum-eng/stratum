@@ -37,21 +37,21 @@
  */
 import { usageMeterName } from "../queue/usage-meter";
 import { listOrgsForUser } from "../storage/orgs";
-import { type MeterKey, getOwnerMeterTotals, isMeterKey, usagePeriod } from "../storage/usage";
+import { getOwnerMeterTotals, isMeterKey, type MeterKey, usagePeriod } from "../storage/usage";
 import type { Env } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import { type AppError, ValidationError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { periodResetsAt, resolveEnforcementSubject } from "./enforcement";
 import {
+  entitlementsEnabled,
   METER_KEYS,
   RATE_KEYS,
   type RateKey,
   RemoteEntitlements,
   UNLIMITED,
   UnlimitedEntitlements,
-  entitlementsEnabled,
 } from "./entitlements";
 
 /** One meter's consumption this period, and the allowance it is measured against. */

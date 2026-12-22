@@ -261,4 +261,4 @@ export function getProviderFromUrl(url: string, _logger?: unknown): GitProviderC
 export * from "./types";
 
 // Re-export provider instances
-export { githubProvider, gitlabProvider, bitbucketProvider };
+export { bitbucketProvider, githubProvider, gitlabProvider };

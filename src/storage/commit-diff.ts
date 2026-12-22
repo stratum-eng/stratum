@@ -27,11 +27,11 @@ import git from "isomorphic-git";
 import { pathProblem } from "../utils/commit-paths";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { type IndexEntry, lookUpIndex } from "./commit-edits";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
 import { readPathToken } from "./git-quoted-path";
-import { type Hunk, HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
+import { applyHunks, type Hunk, HunkBudget, HunkError, parseHunks, quoteLine } from "./hunks";
 
 /** A `GIT binary patch` block's forward half, still compressed. */
 interface BinaryPatch {
@@ -146,7 +146,7 @@ async function inflateCapped(data: Uint8Array, limit: number): Promise<Uint8Arra
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
+  while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
@@ -171,7 +171,7 @@ export function applyDelta(source: Uint8Array, delta: Uint8Array): Uint8Array {
   const varint = (): number => {
     let value = 0;
     let scale = 1;
-    for (;;) {
+    while (true) {
       if (pos >= delta.length) throw new Error("the delta is truncated");
       const byte = delta[pos++] as number;
       value += (byte & 0x7f) * scale;

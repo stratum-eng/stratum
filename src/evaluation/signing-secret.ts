@@ -34,8 +34,8 @@
  */
 import {
   DEPLOY_SECRET_KEY_MISSING,
-  SECRET_NAME_PATTERN,
   loadSecretValues,
+  SECRET_NAME_PATTERN,
 } from "../storage/project-secrets";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";

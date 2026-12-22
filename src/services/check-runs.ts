@@ -31,10 +31,10 @@
 import { loadPolicy } from "../evaluation";
 import { type CiConfig, ciStepNames } from "../evaluation/ci-config";
 import {
+  checkDeadlineMs,
   DEFAULT_CHECK_DISPATCH_TIMEOUT_MS,
   MAX_PHASE_TIMEOUT_MS,
   MIN_PHASE_TIMEOUT_MS,
-  checkDeadlineMs,
 } from "../evaluation/limits";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { hmacSha256Hex, resolveSigningKey } from "../evaluation/signing-secret";
@@ -47,12 +47,10 @@ import { dispatchGitHubChecks } from "../github/actions-checks";
 import { syncChangeChecksToGitHub } from "../github/check-status";
 import { getChange } from "../storage/changes";
 import {
-  CHECK_SUMMARY_DEADLINE,
-  type CheckRun,
-  REPORTABLE_CHECK_STATUSES,
-  type ReportableCheckStatus,
   admitCiJob,
   applyCheckReport,
+  CHECK_SUMMARY_DEADLINE,
+  type CheckRun,
   ciMinutesByInstanceSince,
   ciMinutesUsedSince,
   ciRunFailedWithSince,
@@ -61,6 +59,8 @@ import {
   failCheckRuns,
   getCheckRun,
   isTerminalCheckStatus,
+  REPORTABLE_CHECK_STATUSES,
+  type ReportableCheckStatus,
 } from "../storage/checks";
 import { getExternalPullRequestByChange } from "../storage/external-pull-requests";
 import { freshRepoToken } from "../storage/git-ops";
@@ -75,13 +75,13 @@ import {
 import { constantTimeEqual } from "../utils/crypto";
 import { AppError, diffFailureStatus } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { validateWebhookUrl } from "../utils/validation";
 import {
+  buildCiJobSpec,
   CI_DEADLINE_ALLOWANCE_MS,
   CI_EXECUTOR_SECRET_REF,
   CI_SPEND_REFUSAL_LEAD,
-  buildCiJobSpec,
   ciCheckDeadline,
   ciChecksPaused,
   ciDefaultInstance,

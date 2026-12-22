@@ -108,7 +108,9 @@ describe("admitUser", () => {
     expect(result.codes).toHaveLength(5);
     expect(result.referrerUserId).toBe("usr_ref");
     const init = fetchSpy.mock.calls[0]?.[1];
-    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer s3cret");
+    expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe(
+      "Bearer s3cret",
+    );
     expect(JSON.parse(String(init?.body)).code).toBe("ABC");
   });
 
@@ -167,7 +169,9 @@ describe("fetchInviteCodes", () => {
       "https://x.dev/api/referral/codes?userId=usr%201",
     );
     const init = fetchSpy.mock.calls[0]?.[1];
-    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer s3cret");
+    expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe(
+      "Bearer s3cret",
+    );
   });
 
   it("parses full entries and bare strings, and drops malformed ones", async () => {

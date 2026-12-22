@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  FLUSH_PKT,
-  ZERO_OID,
   buildReportStatus,
   checkWorkspacePushPolicy,
   encodePktLine,
   encodeSideband,
+  FLUSH_PKT,
   parseReceivePackRequest,
   parseReportStatus,
   sanitizeStatusText,
   wantsSideband,
+  ZERO_OID,
 } from "../src/utils/git-protocol";
 
 const encoder = new TextEncoder();

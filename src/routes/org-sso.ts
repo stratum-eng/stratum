@@ -7,18 +7,18 @@ import {
 import { discoverOidcConfiguration } from "../services/oidc-discovery";
 import { recordAudit } from "../storage/audit";
 import {
-  type SsoConnection,
   deleteSsoConnection,
   findVerifiedDomainConflicts,
   getSsoConnectionByOrgId,
   normalizeEmailDomains,
   rotateScimToken,
+  type SsoConnection,
   setSsoConnectionEnabled,
   setSsoDomainsVerified,
   upsertSsoConnection,
 } from "../storage/sso";
 import type { Env } from "../types";
-import { SSO_SECRET_SALT, encryptToken } from "../utils/crypto";
+import { encryptToken, SSO_SECRET_SALT } from "../utils/crypto";
 import { ConflictError, ValidationError } from "../utils/errors";
 import { readJsonWithLimit } from "../utils/request-body";
 import { appError, badRequest, ok } from "../utils/response";

@@ -66,7 +66,7 @@ function poll(jobDir: string, id: string, offset = 0, max = 65536): Poll {
 
 async function waitForExit(jobDir: string, id: string, timeoutMs = 15_000): Promise<Poll> {
   const until = Date.now() + timeoutMs;
-  for (;;) {
+  while (true) {
     const result = poll(jobDir, id);
     if (result.state === "exited") return result;
     if (Date.now() > until) throw new Error(`step ${id} did not exit: ${JSON.stringify(result)}`);

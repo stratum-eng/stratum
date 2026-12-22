@@ -24,17 +24,17 @@
 
 import git from "isomorphic-git";
 import {
-  type NodeFS,
-  type RemoteRefTree,
   createHttpClient,
   flattenRefTree,
+  type NodeFS,
+  type RemoteRefTree,
   withTimeout,
 } from "../storage/git-ops";
 import { projectPrincipal } from "../storage/github-installations";
 import type { ProjectEntry } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
 
 /** A handshake carries no object data, so a slow one is a stalled one. */

@@ -7,7 +7,7 @@ import {
   PayloadTooLargeError,
   ValidationError,
 } from "./errors";
-import { type Logger, createLogger } from "./logger";
+import { createLogger, type Logger } from "./logger";
 
 const responseLogger = createLogger({ component: "Response" });
 

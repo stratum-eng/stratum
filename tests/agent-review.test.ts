@@ -53,10 +53,10 @@ vi.mock("../src/github/app-auth", async (importActual) => ({
 
 import {
   AGENT_REVIEW_BRIEF,
-  DEFAULT_AGENT_REVIEW,
   agentFindingLine,
   changedPaths,
   chooseAgentModel,
+  DEFAULT_AGENT_REVIEW,
   normalizeAgentFindings,
   sanitizeAgentReviewConfig,
 } from "../src/evaluation/agent-review";
@@ -67,10 +67,10 @@ import { AGENT_REVIEW_VOICE, parseFindingLine } from "../src/github/inline-revie
 import {
   AGENT_REVIEW_CLAIM_LEASE_MS,
   AGENT_REVIEW_REDELIVERY_DELAY_SECONDS,
-  MAX_AGENT_REVIEW_REDELIVERIES,
   agentReviewProjectRefusal,
   applyAgentReviewReport,
   getAgentReview,
+  MAX_AGENT_REVIEW_REDELIVERIES,
   requestAgentReview,
   reviewCallbackUrl,
   runAgentReview,

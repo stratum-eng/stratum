@@ -21,6 +21,7 @@ vi.mock("../src/storage/git-ops", () => ({
 
 import { readFileFromRepo } from "../src/storage/git-ops";
 import { repoWithFiles } from "./helpers/repo-files";
+
 const mockReadFileFromRepo = vi.mocked(readFileFromRepo);
 
 /** The one reason string for a single rejected entry. */

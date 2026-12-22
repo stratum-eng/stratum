@@ -8,8 +8,8 @@ import {
 } from "../src/beta/signup-access";
 import { resendSignupInvite, signupInvitesRouter } from "../src/routes/signup-invites";
 import {
-  DuplicateInviteError,
   createSignupInvite,
+  DuplicateInviteError,
   findSignupInvite,
   markSignupInviteAccepted,
 } from "../src/storage/signup-invites";

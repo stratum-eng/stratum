@@ -5,7 +5,7 @@ import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import { type AppError, toAppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { tagDetailCachePrefix, treeListingCachePrefix } from "./artifacts-reads";
 import { recordAudit } from "./audit";
 import { tipDateStoreKey } from "./branch-recency";
@@ -170,7 +170,7 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
 async function listKeysPaginated(kv: KVNamespace, prefix: string): Promise<string[]> {
   const names: string[] = [];
   let cursor: string | undefined;
-  for (;;) {
+  while (true) {
     const page = await kv.list(cursor ? { prefix, cursor } : { prefix });
     for (const key of page.keys) names.push(key.name);
     if (page.list_complete) break;

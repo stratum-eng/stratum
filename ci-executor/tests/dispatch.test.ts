@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readConfig, servesProject } from "../src/config";
 import { parseDispatch, profileAllowedForOrigin } from "../src/dispatch";
-import { CONFIG, REPO_PASSWORD, SECRET, STRATUM, dispatchBody } from "./helpers/fixtures";
+import { CONFIG, dispatchBody, REPO_PASSWORD, SECRET, STRATUM } from "./helpers/fixtures";
 
 const NOW = Date.UTC(2026, 10, 9, 12);
 

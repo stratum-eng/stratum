@@ -27,7 +27,7 @@ import type { ArtifactsCommitMetadata, ArtifactsNamespace, ArtifactsRepo } from 
 import { AppError } from "../utils/errors";
 import { createIsolateGate } from "../utils/isolate-gate";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import {
   DIFF_MAX_HISTORY_DEPTH,
   DIFF_START_DEPTH,
@@ -36,9 +36,9 @@ import {
   summarizeFork,
 } from "./fork-search";
 import {
+  buildUnifiedDiff,
   type ChangeCommit,
   type DeepenFetch,
-  buildUnifiedDiff,
   getDiffBetweenRepos,
   submoduleUnsupportedError,
 } from "./git-ops";

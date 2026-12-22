@@ -5,7 +5,7 @@ import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
 import { validateWebhookUrl } from "../utils/validation";
 import { sanitizePolicy } from "./sanitize-policy";
-import { type ProjectSecretSource, hmacSha256Hex, resolveSigningKey } from "./signing-secret";
+import { hmacSha256Hex, type ProjectSecretSource, resolveSigningKey } from "./signing-secret";
 import type {
   EvalPolicy,
   EvalResult,

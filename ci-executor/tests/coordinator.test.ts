@@ -3,7 +3,7 @@
  * it promoted cannot be told to start.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { START_RETRY_MS, pendingStarts } from "../src/admission";
+import { pendingStarts, START_RETRY_MS } from "../src/admission";
 import type { Env } from "../src/config";
 import { Coordinator } from "../src/coordinator";
 

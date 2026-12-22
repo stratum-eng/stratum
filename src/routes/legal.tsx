@@ -4,12 +4,12 @@ import { setUserTermsAcceptance } from "../storage/users";
 import type { Env } from "../types";
 import { Layout } from "../ui/layout";
 import {
-  type LegalPageKey,
-  TERMS_ACCEPT_PATH,
   currentTermsVersion,
+  type LegalPageKey,
   legalDocument,
   legalPagesEnabled,
   safeReturnPath,
+  TERMS_ACCEPT_PATH,
   termsAcceptanceDue,
 } from "../ui/legal";
 import { renderMarkdown } from "../ui/markdown";

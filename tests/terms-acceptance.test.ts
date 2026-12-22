@@ -11,7 +11,7 @@
  * These run the whole Worker against a real SQLite D1, as
  * tests/telemetry-consent-at-signup.test.ts does for the same sign-up doors.
  */
-import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // A fixed version, so the tests do not move when the real terms are edited.
@@ -38,7 +38,7 @@ import {
 import { createUser } from "../src/storage/users";
 import type { Env } from "../src/types";
 import { safeReturnPath, termsAcceptanceDue, termsVersionAtSignup } from "../src/ui/legal";
-import { SSO_SECRET_SALT, encryptToken } from "../src/utils/crypto";
+import { encryptToken, SSO_SECRET_SALT } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeMagicLinkLimiters } from "./helpers/magic-link-limiter";

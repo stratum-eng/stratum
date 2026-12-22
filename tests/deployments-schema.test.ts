@@ -14,9 +14,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  anonymizeUserContributions,
   DELETED_USER_SENTINEL,
   type DeletionTarget,
-  anonymizeUserContributions,
   deleteProjectCascade,
 } from "../src/storage/deletion";
 import type { Env } from "../src/types";

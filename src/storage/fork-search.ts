@@ -5,7 +5,7 @@
  * so they find the same fork point.
  */
 import { AppError } from "../utils/errors";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import type { ChangeCommit, DeepenFetch, ForkPoint } from "./git-ops";
 
 /**
@@ -165,7 +165,7 @@ export async function searchForkPoint(args: {
     base: Math.max(1, args.depth.base),
   };
 
-  for (;;) {
+  while (true) {
     const [workspace, base] = await Promise.all([readHistory.workspace(), readHistory.base()]);
     const oid = pickForkPoint(workspace, base);
     if (oid !== null && forkPointIsSettled(workspace, baseTip, oid)) {

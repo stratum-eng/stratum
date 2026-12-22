@@ -29,7 +29,7 @@ import type { RepoLinkProject } from "../storage/github-repo-links";
 import type { Env } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { allowlistAdmits, authorizeForRepo, ensureCanonicalProject } from "./repo-authorization";
 
 const GITHUB_API_BASE = "https://api.github.com";

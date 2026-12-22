@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   type LandOptions,
-  type StratumApi,
-  StratumApiError,
   landRelease,
   mergeBlock,
   projectMergeMode,
+  type StratumApi,
+  StratumApiError,
 } from "../scripts/release-stratum";
 import { requiredCheckReasons } from "../src/merge/protection";
 

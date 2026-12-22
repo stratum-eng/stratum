@@ -21,23 +21,23 @@ import type { KVNamespace } from "@cloudflare/workers-types";
 import type { ArtifactsNamespace, ArtifactsRepo, CommitLogEntry } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import {
-  type RepoView,
-  type TagDetailCache,
-  type TagDetails,
   artifactsRepoNameFromRemote,
   getCommitLog,
   listFilesInRepo,
   loadRepoView,
+  type RepoView,
   readFileFromRepo,
+  type TagDetailCache,
+  type TagDetails,
 } from "./git-ops";
 import {
+  isSafeTreePath,
+  listTreeNative,
   MAX_TREE_ENTRIES,
   TREE_TOO_LARGE,
   TreeTooLargeError,
-  isSafeTreePath,
-  listTreeNative,
   treeTooLargeError,
 } from "./native-reads";
 

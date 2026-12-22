@@ -27,13 +27,13 @@ import { recordAudit } from "../src/storage/audit";
 import { getProjectByPath } from "../src/storage/state";
 import { getUser, getUserByToken } from "../src/storage/users";
 import {
-  type Webhook,
   createWebhook,
   deleteWebhook,
   getWebhook,
   listDeliveries,
   listWebhooks,
   regenerateWebhookSecret,
+  type Webhook,
 } from "../src/storage/webhooks";
 import { fakeCredential } from "./helpers/fake-credential";
 

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  type CoverageMap,
-  type FileCoverage,
   addedLines,
+  type CoverageMap,
   checkChangedLines,
   coverageFor,
+  type FileCoverage,
   formatLines,
   isMeasured,
   lineHits,

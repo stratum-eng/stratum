@@ -9,7 +9,7 @@ import {
   recordAudit,
   resolveAuditScope,
 } from "../src/storage/audit";
-import { DELETED_USER_SENTINEL, anonymizeUserContributions } from "../src/storage/deletion";
+import { anonymizeUserContributions, DELETED_USER_SENTINEL } from "../src/storage/deletion";
 import type { Env } from "../src/types";
 import { isAdminRequest } from "../src/utils/admin";
 import type { Logger } from "../src/utils/logger";

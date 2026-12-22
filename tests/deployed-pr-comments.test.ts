@@ -8,12 +8,12 @@ import { parse } from "yaml";
 import ciWorkflow from "../.github/workflows/ci.yml?raw";
 import {
   COMMENTS_PER_PAGE,
-  MARKER,
-  MAX_COMMENT_PAGES,
-  MAX_PRS,
   commentBody,
   commentOnDeployedPrs,
   hasDeployedMarker,
+  MARKER,
+  MAX_COMMENT_PAGES,
+  MAX_PRS,
   mergedPrNumbers,
   previousDeploySha,
   // @ts-expect-error - plain .mjs script run by actions/github-script; no types,
@@ -102,7 +102,11 @@ function fakeGithub(existing: Record<number, string[]> = {}) {
             issue_number,
             per_page,
             page = 1,
-          }: { issue_number: number; per_page: number; page?: number }) => ({
+          }: {
+            issue_number: number;
+            per_page: number;
+            page?: number;
+          }) => ({
             data: (existing[issue_number] ?? [])
               .slice((page - 1) * per_page, page * per_page)
               .map((body) => ({ body })),

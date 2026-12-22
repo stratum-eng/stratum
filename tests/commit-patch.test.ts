@@ -58,7 +58,7 @@ import app from "../src/index";
 import type { StratumClient } from "../src/mcp/client";
 import { buildTools } from "../src/mcp/tools";
 import { applyCommitEdits, applyCommitPatches } from "../src/storage/commit-edits";
-import { type NodeFS, cloneRepo, commitAndPush } from "../src/storage/git-ops";
+import { cloneRepo, commitAndPush, type NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { Env, ProjectEntry } from "../src/types";
 import { commitPathProblem } from "../src/utils/commit-paths";

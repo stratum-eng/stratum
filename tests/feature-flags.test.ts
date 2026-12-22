@@ -8,10 +8,10 @@ import { betaGateEnabled } from "../src/beta/gate";
 import { inviteOnlySignup } from "../src/beta/signup-access";
 import { setFlagshipFlagValue } from "../src/flag-providers/flagship-api";
 import {
+  evaluateFlag,
   FLAG_DEFINITIONS,
   FLAG_NAMES,
   type FlagEnv,
-  evaluateFlag,
   flagProviderKind,
   flags,
   resetFlagWarningsForTests,

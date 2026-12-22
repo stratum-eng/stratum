@@ -12,12 +12,12 @@ import { describe, expect, it, vi } from "vitest";
 import { readReviewConfig } from "../src/config";
 import { type DeployContext, parseDispatch } from "../src/dispatch";
 import {
+  handleGatewayEgress,
+  isSpendLimitRefusal,
   type ReviewGatewayProps,
   type ReviewMeter,
   type ReviewUsage,
   SPEND_LIMIT_REASON,
-  handleGatewayEgress,
-  isSpendLimitRefusal,
   usageFromEventStream,
   usageOf,
 } from "../src/egress";
@@ -28,20 +28,20 @@ import {
   PLACEHOLDER_API_TOKEN,
   parseReviewAnswer,
 } from "../src/job";
-import { type EgressExports, METER_KEY, egressFor } from "../src/job-object";
+import { type EgressExports, egressFor, METER_KEY } from "../src/job-object";
 import { sendReviewReport } from "../src/report";
 import { FakeContainer, FakeStorage } from "./helpers/fake-container";
 import {
   BASE_SHA,
   CONFIG,
   DEPLOY_CONTEXT,
+  fakeCredential,
   HEAD_SHA,
   HEAD_TREE_SHA,
   REPO_PASSWORD,
   REPO_URL,
   SECRET,
   STRATUM,
-  fakeCredential,
 } from "./helpers/fixtures";
 
 const T0 = Date.UTC(2026, 11, 11, 12, 0, 0);

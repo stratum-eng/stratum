@@ -185,11 +185,11 @@ vi.mock("isomorphic-git", async (importOriginal) => {
 });
 
 import {
-  MAX_BRANCHES,
   createBranchRef,
   deleteBranchRef,
   isValidBranchName,
   listRepoBranches,
+  MAX_BRANCHES,
   resolveBranchRef,
 } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";

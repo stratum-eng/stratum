@@ -3,7 +3,7 @@ import { sanitizeDeploys } from "../deploy/config";
 import { readFileFromRepo } from "../storage/git-ops";
 import { readFilesAtBranchNative } from "../storage/native-reads";
 import type { ArtifactsNamespace } from "../types";
-import { type Logger, defaultLogger } from "../utils/logger";
+import { defaultLogger, type Logger } from "../utils/logger";
 import { CI_CONFIG_PATH, type CiConfig, ciStepNames, parseCiConfig } from "./ci-config";
 import { diffFilePaths } from "./diff-lines";
 import {
@@ -30,7 +30,7 @@ import {
   withReviewFile,
   withReviewNote,
 } from "./review-guidance";
-import { SIGNING_SECRET_NAME_RULE, isSigningSecretName } from "./signing-secret";
+import { isSigningSecretName, SIGNING_SECRET_NAME_RULE } from "./signing-secret";
 import {
   type ChecksEvaluatorConfig,
   type EvalPolicy,
@@ -140,8 +140,7 @@ export function diffTouchesGitHubConfig(diff: string): boolean {
 
 /** Outcome of parsing policy-file bytes: the file either yields a policy or it does not. */
 export type PolicyParse =
-  | { status: "ok"; policy: EvalPolicy }
-  | { status: "malformed"; reason: string };
+  { status: "ok"; policy: EvalPolicy } | { status: "malformed"; reason: string };
 
 /** What reading one file off the base branch produced. */
 type BaseFileRead =

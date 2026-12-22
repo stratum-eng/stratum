@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import type { LlmProvider, Message } from "../src/evaluation/llm-provider";
-import { type ReviewFinding, dropCutFileClaims } from "../src/evaluation/review-findings";
+import { dropCutFileClaims, type ReviewFinding } from "../src/evaluation/review-findings";
 import { pieceNewLineRange, planReview } from "../src/evaluation/review-plan";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { Logger } from "../src/utils/logger";

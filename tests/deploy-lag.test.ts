@@ -4,10 +4,10 @@ const tokenMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/github/app-auth", () => ({ resolveGitHubToken: tokenMock }));
 
 import {
-  DEPLOY_LAG_ALERT_KEY,
-  DEPLOY_LAG_ALERT_TITLE,
   checkDeployLag,
   checkMirrorLag,
+  DEPLOY_LAG_ALERT_KEY,
+  DEPLOY_LAG_ALERT_TITLE,
   deployLagMinutes,
   mirrorLagAlertTitle,
   mirrorLagKey,

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "../src/deploy/limits";
+import { MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES } from "../src/deploy/limits";
 import {
   DeployTree,
-  MAX_CONFIG_BYTES,
-  MAX_DIRS,
-  MAX_TREE_BYTES,
   deployDirKey,
   deployLimitFailure,
   deployTreeFromFiles,
+  MAX_CONFIG_BYTES,
+  MAX_DIRS,
+  MAX_TREE_BYTES,
   readDeployTreeNative,
 } from "../src/deploy/native-tree";
 import type { ArtifactsNamespace, ArtifactsTreeEntry } from "../src/types";

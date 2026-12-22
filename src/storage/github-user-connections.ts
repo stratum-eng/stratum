@@ -11,7 +11,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { decryptToken, encryptToken } from "../utils/crypto";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** PBKDF2 salt for these rows, so the key is not shared with any other use of the secret. */
 const CONNECTION_SALT = "stratum-github-user-connection-salt";

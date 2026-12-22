@@ -13,11 +13,11 @@
  * nowhere else. Everything else here returns names and metadata.
  */
 import type { Env } from "../types";
-import { type SecretScope, decryptSecret, deriveSecretKey, encryptSecret } from "../utils/crypto";
+import { decryptSecret, deriveSecretKey, encryptSecret, type SecretScope } from "../utils/crypto";
 import { AppError, ValidationError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * Environment-shaped uppercase name, so a secret maps cleanly onto the provider

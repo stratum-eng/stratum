@@ -4,7 +4,7 @@
  * evaluation health check; see `src/services/evaluation-queue-health.ts`.
  */
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 export interface QueueWait {
   runId: string;

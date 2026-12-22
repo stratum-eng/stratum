@@ -523,7 +523,7 @@ export class GitHubClient {
         const rateLimitRemaining = response.headers.get("X-RateLimit-Remaining");
         const rateLimitReset = response.headers.get("X-RateLimit-Reset");
         if (rateLimitRemaining === "0" && rateLimitReset) {
-          const resetTime = Number.parseInt(rateLimitReset) * 1000;
+          const resetTime = Number.parseInt(rateLimitReset, 10) * 1000;
           const waitTime = resetTime - Date.now();
           if (retryCount < maxRetries && waitTime < MAX_DELAY_MS) {
             this.logger.warn("Rate limited, waiting and retrying", {

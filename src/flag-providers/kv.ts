@@ -20,7 +20,7 @@ import {
   type ResolutionDetails,
   StandardResolutionReasons,
 } from "@openfeature/server-sdk";
-import { type FlagValuesRead, type StoredFlagValue, readFlagValues } from "../storage/flag-store";
+import { type FlagValuesRead, readFlagValues, type StoredFlagValue } from "../storage/flag-store";
 
 type ValueType = "boolean" | "string";
 

@@ -19,13 +19,13 @@ import {
 } from "../src/deploy/runner";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import {
-  NO_REPORT_REASON,
   applyDeployReport,
+  NO_REPORT_REASON,
   sweepOverdueDeployments,
 } from "../src/services/deploy-reports";
 import {
-  type Deployment,
   approveDeployment,
+  type Deployment,
   insertDeployment,
   listDeployments,
 } from "../src/storage/deployments";

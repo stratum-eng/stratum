@@ -132,9 +132,7 @@ export interface DashboardInvite {
 }
 
 export type InviteNotice =
-  | { kind: "joined"; org: string }
-  | { kind: "declined" }
-  | { kind: "gone" };
+  { kind: "joined"; org: string } | { kind: "declined" } | { kind: "gone" };
 
 function inviteNoticeText(notice: InviteNotice): string {
   switch (notice.kind) {

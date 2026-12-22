@@ -53,9 +53,9 @@ import { recordAudit } from "../storage/audit";
 import { beginEvaluationRun, newEvaluationRunId } from "../storage/change-evaluation";
 import { getChange } from "../storage/changes";
 import {
-  type ExternalPullRequest,
   closeExternalPullRequest,
   createExternalChange,
+  type ExternalPullRequest,
   getExternalPullRequest,
   getExternalPullRequestByChange,
   listProjectsWithPullRequestsToSettle,
@@ -76,27 +76,27 @@ import {
 import { GITHUB_CHECKS_BRANCH_PREFIX } from "../storage/github-check-branches";
 import { getOrgAccessLevel } from "../storage/orgs";
 import {
-  type PushMirror,
   getEnabledPushMirrorByRepo,
   getPushMirror,
   hasPendingPush,
+  type PushMirror,
 } from "../storage/push-mirrors";
 import { deleteWorkspace, getProjectByPath, getWorkspace } from "../storage/state";
 import { type Change, type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { GitHubClient } from "./client";
 import {
-  type DependencyBot,
   checkAuthorAndBranch,
+  type DependencyBot,
   verifyDependencyUpdate,
 } from "./dependency-updates";
 import {
-  type PullRequestLimits,
-  type PullRequestRefusal,
   landPullRequest,
   mergeCommitAuthors,
+  type PullRequestLimits,
+  type PullRequestRefusal,
   refusalError,
   singleLine,
 } from "./pull-request-content";

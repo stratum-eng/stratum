@@ -42,7 +42,7 @@ import {
 import { AI_LIMIT_REACHED_PREFIX } from "../evaluation/ai-limit";
 import { llmTimeoutMs } from "../evaluation/limits";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
-import { WorkersAiProvider, gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
+import { gatewayZdrEnabled, operatorGateway, WorkersAiProvider } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy, LlmEvaluatorConfig } from "../evaluation/types";
 import type { FlagEnv } from "../flags";
@@ -50,7 +50,7 @@ import { parseOutcome } from "../storage/eval-runs";
 import { type NativeReadCount, nativeReadCounts } from "../storage/native-read-meter";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
-import { type QueueWaitStats, dailyQueueWaitSummary } from "./evaluation-queue-health";
+import { dailyQueueWaitSummary, type QueueWaitStats } from "./evaluation-queue-health";
 import { asyncReviewMode } from "./evaluation-run";
 import {
   type OpsAlertEnv,

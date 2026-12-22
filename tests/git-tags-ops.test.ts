@@ -2,15 +2,15 @@ import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { snapshotRepo, walkRepoObjects } from "../src/backup/repo-snapshot";
 import {
-  MAX_TAGS,
-  type NodeFS,
-  TAG_DETAIL_READ_TIMEOUT_MS,
-  TAG_DETAIL_STORE_TIMEOUT_MS,
-  type TagDetails,
   cloneRepo,
   collectRepoTags,
   listRepoTags,
+  MAX_TAGS,
+  type NodeFS,
   pushTags,
+  TAG_DETAIL_READ_TIMEOUT_MS,
+  TAG_DETAIL_STORE_TIMEOUT_MS,
+  type TagDetails,
 } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { placeLooseObject } from "../src/storage/object-loader";
@@ -384,7 +384,7 @@ describe("cloneRepo includeTags", () => {
     if (!result.success) return;
     expect(result.data.totalTagCount).toBe(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect((mockFetch.mock.calls[0]?.[0] as Record<string, unknown>).remoteRef).toBe(
+    expect((mockFetch.mock.calls[0]?.[0] as Record<string, unknown> | undefined)?.remoteRef).toBe(
       "refs/tags/v1.0.0",
     );
   });

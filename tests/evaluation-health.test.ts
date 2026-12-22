@@ -6,18 +6,18 @@ import {
   CANARY_MODEL,
   CANARY_SOUND_DIFF,
   CANARY_UNSOUND_DIFF,
+  countEvaluationFailures,
   EVALUATION_HEALTH_ALERT_TITLE,
   LLM_UNAVAILABLE_MIN_COUNT,
   LLM_UNAVAILABLE_REASON_PREFIXES,
   RUN_INCOMPLETE_MIN_COUNT,
   RUN_INCOMPLETE_REASON_PREFIX,
-  countEvaluationFailures,
   runEvaluationCanary,
   runEvaluationHealthCheck,
 } from "../src/services/evaluation-health";
 import { evaluationFailureReason } from "../src/services/evaluation-run";
 import { parseAlertProject, raiseOpsAlert, resolveOpsAlert } from "../src/services/ops-alerts";
-import { SYSTEM_AUTHOR_ID, createIssue, listIssues } from "../src/storage/issues";
+import { createIssue, listIssues, SYSTEM_AUTHOR_ID } from "../src/storage/issues";
 import type { AiBinding, Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";

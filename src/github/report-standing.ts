@@ -56,7 +56,7 @@ export async function reportStandingVerdict(
   // is exactly the stale write this loop exists to correct. It ends because
   // each further post needs another verdict recorded while the previous one
   // was in flight, and every evaluation records at most once.
-  for (;;) {
+  while (true) {
     const row = await readChange(env, logger, changeId);
     if (row === null) {
       // Nothing more can be checked. Before any post this run has posted

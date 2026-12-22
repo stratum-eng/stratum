@@ -10,7 +10,7 @@ import { recordAudit } from "../storage/audit";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import { Layout } from "../ui/layout";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readFormWithLimit } from "../utils/request-body";
 
 /**

@@ -44,13 +44,13 @@ vi.mock("../src/storage/metrics", () => ({
 }));
 
 import {
-  LANDING_KEY_PREFIX,
-  LANDING_LEASE_TTL_MS,
-  SETTLE_MAX_WAIT_MS,
   beginMergeLanding,
   finishMergeLanding,
   isFreezeCode,
+  LANDING_KEY_PREFIX,
+  LANDING_LEASE_TTL_MS,
   repoDoStub,
+  SETTLE_MAX_WAIT_MS,
 } from "../src/queue/merge-landing";
 import { MergeQueue } from "../src/queue/merge-queue";
 import { RepoDO } from "../src/queue/repo-do";

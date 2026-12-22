@@ -47,7 +47,7 @@ export async function findPromotedChange(
         promoted_at: string | null;
         username: string | null;
       }>();
-    if (!row || row.status !== "promoted" || row.github_pr_number === null) return null;
+    if (row?.status !== "promoted" || row.github_pr_number === null) return null;
     return {
       changeId: row.id,
       pullRequestNumber: row.github_pr_number,

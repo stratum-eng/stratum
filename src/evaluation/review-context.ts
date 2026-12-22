@@ -33,8 +33,8 @@
  */
 import type { Logger } from "../utils/logger";
 import {
-  DEFAULT_IGNORE_GLOBS,
   compileGlob,
+  DEFAULT_IGNORE_GLOBS,
   relevanceTier,
   reviewSkipGlobs,
   splitDiffByFile,

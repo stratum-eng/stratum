@@ -14,6 +14,7 @@ vi.mock("../src/storage/state", () => ({
   getProjectByPath: vi.fn(async () => ({ success: false, error: { code: "NOT_FOUND" } })),
   setProject: vi.fn(),
 }));
+
 import { setProject } from "../src/storage/state";
 
 const env = { STATE: {} as KVNamespace, ARTIFACTS: {} } as unknown as Env;

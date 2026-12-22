@@ -21,8 +21,8 @@
  * which may be raised only with the memory math its comment gives.
  */
 import {
-  type QueueWaitStats,
   purgeQueueWaitsBefore,
+  type QueueWaitStats,
   queueWaitStatsSince,
 } from "../storage/evaluation-queue-waits";
 import type { Logger } from "../utils/logger";

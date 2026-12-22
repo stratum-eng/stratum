@@ -1,5 +1,5 @@
-import { Hono } from "hono";
 import type { Context } from "hono";
+import { Hono } from "hono";
 import { buildUsageReport } from "../billing/usage-report";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import {
@@ -14,10 +14,10 @@ import {
 } from "../services/token-binding";
 import { getAgent } from "../storage/agents";
 import {
-  MAX_TOKEN_EXPIRY_DAYS,
-  MIN_TOKEN_EXPIRY_DAYS,
   createApiToken,
   listApiTokens,
+  MAX_TOKEN_EXPIRY_DAYS,
+  MIN_TOKEN_EXPIRY_DAYS,
   revokeApiToken,
 } from "../storage/api-tokens";
 import { recordAudit } from "../storage/audit";
@@ -33,7 +33,7 @@ import {
 } from "../storage/users";
 import type { ApiTokenScope, Env } from "../types";
 import { credentialBindingFrom } from "../utils/authz";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, internalError, notFound, ok } from "../utils/response";
 import { validateUsername } from "../utils/username-validation";

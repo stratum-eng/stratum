@@ -3,8 +3,8 @@ import { tagDetailCachePrefix, treeListingCachePrefix } from "../src/storage/art
 import { tipDateStoreKey } from "../src/storage/branch-recency";
 import { changeDiffCachePrefixes } from "../src/storage/change-diff-cache";
 import {
-  type DeletionTarget,
   captureDeletionTarget,
+  type DeletionTarget,
   deleteProjectCascade,
   verifyProjectDeleted,
 } from "../src/storage/deletion";

@@ -19,10 +19,11 @@ import type {
   Env,
   ImportJobMessage,
   ImportProgress,
+  Message,
+  MessageBatch,
   ProjectEntry,
   SyncJobMessage,
 } from "../../src/types";
-import type { Message, MessageBatch } from "../../src/types";
 import { AppError } from "../../src/utils/errors";
 
 // ============================================================================

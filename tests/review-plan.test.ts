@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  UNNAMED_SECTION_LABEL,
   compileGlob,
   planReview,
   relevanceTier,
   sectionPieces,
   splitDiffByFile,
+  UNNAMED_SECTION_LABEL,
 } from "../src/evaluation/review-plan";
 import { buildUnifiedDiff } from "../src/storage/git-ops";
 

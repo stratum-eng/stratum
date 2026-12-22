@@ -1,5 +1,5 @@
 import type { Env } from "../types";
-import { type Result, err, ok } from "./result";
+import { err, ok, type Result } from "./result";
 
 /**
  * Every Durable Object binding this Worker declares.

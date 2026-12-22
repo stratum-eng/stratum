@@ -17,7 +17,7 @@ import {
   type SendOutcome,
 } from "../src/job";
 import { FakeContainer, FakeStorage } from "./helpers/fake-container";
-import { HEAD_TREE_SHA, REPO_PASSWORD, REPO_URL, makeJob } from "./helpers/fixtures";
+import { HEAD_TREE_SHA, makeJob, REPO_PASSWORD, REPO_URL } from "./helpers/fixtures";
 
 const T0 = Date.UTC(2026, 10, 9, 12, 0, 0);
 const IMAGE = "registry.cloudflare.com/acct/stratum-ci@sha256:abc";

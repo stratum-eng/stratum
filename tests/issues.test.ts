@@ -6,10 +6,10 @@ import { ISSUE_EXCERPT_LENGTH, issueExcerpt, issuesRouter } from "../src/routes/
 import type { EventRecord } from "../src/storage/events";
 import { addIssueComment, listIssueComments } from "../src/storage/issue-comments";
 import {
-  MAX_D1_BINDS,
   editIssueLabels,
   getLabelsForIssues,
   listIssueLabels,
+  MAX_D1_BINDS,
   setIssueLabels,
 } from "../src/storage/issue-labels";
 import {

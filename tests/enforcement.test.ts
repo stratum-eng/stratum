@@ -24,10 +24,10 @@ import {
 } from "../src/billing/enforcement";
 import { type Entitlements, UNLIMITED, UnlimitedEntitlements } from "../src/billing/entitlements";
 import {
-  MAX_GAUGE_CHARGES,
-  SINGLE_CREATION_HOLD_TTL_MS,
   checkPrivateProjectGauge,
+  MAX_GAUGE_CHARGES,
   releaseWhenSettled,
+  SINGLE_CREATION_HOLD_TTL_MS,
 } from "../src/billing/private-project-gauge";
 import { BudgetedLlmProvider, reviewBudgetConfig } from "../src/billing/review-budget";
 import { runDeployMessage } from "../src/deploy/runner";

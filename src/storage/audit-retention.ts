@@ -17,7 +17,7 @@
  */
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** The shortest window accepted, matching the floor in migration 109's trigger. */
 export const AUDIT_RETENTION_MIN_DAYS = 90;

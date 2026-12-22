@@ -1,6 +1,6 @@
 import git from "isomorphic-git";
 import { describe, expect, it, vi } from "vitest";
-import { type NodeFS, collectRepoTags, scanForSubmoduleContent } from "../src/storage/git-ops";
+import { collectRepoTags, type NodeFS, scanForSubmoduleContent } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { TREE_TOO_LARGE } from "../src/storage/native-reads";
 import {

@@ -60,13 +60,13 @@ import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
 import type { GitHubChecksEvaluatorConfig } from "../evaluation/types";
 import { getChange } from "../storage/changes";
 import {
-  type CheckRun,
-  type ReportableCheckStatus,
   applyGitHubCheckResult,
+  type CheckRun,
   createCheckRuns,
   failCheckRuns,
   isTerminalCheckStatus,
   latestChecksForRevision,
+  type ReportableCheckStatus,
 } from "../storage/checks";
 import { cloneRepo, freshRepoToken, resolveLocalTip } from "../storage/git-ops";
 import {
@@ -86,9 +86,9 @@ import {
 import { projectPrincipal } from "../storage/github-installations";
 import { projectForChange } from "../storage/project-for-change";
 import {
-  type PushMirror,
   getEnabledPushMirrorByRepo,
   getPushMirror,
+  type PushMirror,
 } from "../storage/push-mirrors";
 import { getProjectById, getWorkspace } from "../storage/state";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";

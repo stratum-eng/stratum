@@ -34,35 +34,35 @@ import { getOrgInviteForAccountEmail, getSignupInviteEmail } from "../email/temp
 import { normalizeGithubLogin, resolveGithubLogin } from "../services/github-login";
 import { recordAudit, recordAuditOncePerWindow } from "../storage/audit";
 import {
-  DuplicateOrgInviteError,
-  type GithubInvitee,
-  type InviteJoinOutcome,
-  type InviteeIdentity,
-  type OrgInvite,
-  OrgInviteLimitError,
-  type OrgInviteRole,
-  OrgInviteSenderGoneError,
   claimOrgInviteFor,
   createOrgInvite,
+  DuplicateOrgInviteError,
   findOpenOrgInviteForOrg,
+  type GithubInvitee,
   getOrgInvite,
+  type InviteeIdentity,
+  type InviteJoinOutcome,
   isOrgInviteId,
   joinOrgOnInvite,
   listOpenOrgInvitesForEmail,
   listOrgInvites,
   listRecentlyExpiredOrgInvitesForEmail,
+  type OrgInvite,
+  OrgInviteLimitError,
+  type OrgInviteRole,
+  OrgInviteSenderGoneError,
   orgInviteLimit,
   orgInviteState,
   releaseOrgInviteFor,
   renewOrgInvite,
   withdrawOrgInvite,
 } from "../storage/org-invites";
-import { type Org, getOrg, getOrgBySlug, getOrgMemberRole, isOrgAdmin } from "../storage/orgs";
+import { getOrg, getOrgBySlug, getOrgMemberRole, isOrgAdmin, type Org } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
 import { getUser, getUserByEmail } from "../storage/users";
 import type { Env } from "../types";
 import { resolveAdminAuth } from "../utils/admin";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
 import { validateEmail } from "../utils/validation";
@@ -88,8 +88,7 @@ function view(invite: OrgInvite, now: Date) {
 }
 
 type Access =
-  | { ok: true; org: Org; userId: string; logger: Logger }
-  | { ok: false; response: Response };
+  { ok: true; org: Org; userId: string; logger: Logger } | { ok: false; response: Response };
 
 /** The org, if the caller is signed in as a person and administers it. */
 async function orgAdmin(c: {
@@ -228,8 +227,7 @@ async function deliverInvite(
 }
 
 export type AcceptOutcome =
-  | { ok: true; role: string; inviteId: string }
-  | { ok: false; reason: "none" | "failed" };
+  { ok: true; role: string; inviteId: string } | { ok: false; reason: "none" | "failed" };
 
 /**
  * Join an org on the open invite addressed to this account's email or its

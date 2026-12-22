@@ -18,9 +18,9 @@ vi.mock("../src/github/client", () => ({
 
 import { GitHubClient } from "../src/github/client";
 import {
-  EVALUATION_STATUS_CONTEXT,
   buildEvaluationComment,
   buildEvaluationReport,
+  EVALUATION_STATUS_CONTEXT,
   latestEvaluationReport,
   postEvaluationComment,
   reportEvaluationToGitHub,

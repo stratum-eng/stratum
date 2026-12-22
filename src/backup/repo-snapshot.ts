@@ -1,17 +1,17 @@
 import git from "isomorphic-git";
 import {
-  type NodeFS,
   cloneRepo,
   extractTreeObjects,
   freshRepoToken,
   listRepoBranches,
+  type NodeFS,
 } from "../storage/git-ops";
 import { packObjects } from "../storage/object-loader";
 import type { Env, ProjectEntry } from "../types";
 import { projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 export const DEFAULT_MAX_BACKUP_BYTES = 128 * 1024 * 1024;
 

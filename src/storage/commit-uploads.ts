@@ -14,7 +14,7 @@
 
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { sha256Hex } from "./commit-diff";
 
 /** The most one part may hold, in UTF-8 bytes. */

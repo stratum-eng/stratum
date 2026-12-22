@@ -1,7 +1,7 @@
-import { Hono } from "hono";
 import type { Context } from "hono";
+import { Hono } from "hono";
 import { fetchInviteCodes, referralServiceConfigured } from "../beta/gate";
-import { type UsageBannerNotice, loadUsageBanner } from "../billing/usage-banner";
+import { loadUsageBanner, type UsageBannerNotice } from "../billing/usage-banner";
 import { buildUsageReport } from "../billing/usage-report";
 import { policyFileMissing } from "../evaluation/policy-notice";
 import { appCoverage } from "../github/app-auth";
@@ -39,10 +39,10 @@ import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
 import { createAgent, deleteAgent, getAgent, listAgents } from "../storage/agents";
 import {
   type ApiTokenSummary,
-  MAX_TOKEN_EXPIRY_DAYS,
-  MIN_TOKEN_EXPIRY_DAYS,
   createApiToken,
   listApiTokens,
+  MAX_TOKEN_EXPIRY_DAYS,
+  MIN_TOKEN_EXPIRY_DAYS,
   revokeApiToken,
 } from "../storage/api-tokens";
 import {
@@ -81,14 +81,14 @@ import {
   resolveBranchRef,
 } from "../storage/git-ops";
 import { listInstallationsVisibleTo, projectPrincipal } from "../storage/github-installations";
-import { type IssueImportRun, getLatestIssueImportRun } from "../storage/github-issue-import";
+import { getLatestIssueImportRun, type IssueImportRun } from "../storage/github-issue-import";
 import { getConnectionSummary } from "../storage/github-user-connections";
 import { getImportProgress } from "../storage/imports";
 import { listIssueComments } from "../storage/issue-comments";
 import { getLabelsForIssues, listIssueLabels } from "../storage/issue-labels";
 import { getIssueByNumber, listIssues } from "../storage/issues";
-import { type MergeFreezeView, getMergeFreeze, toMergeFreezeView } from "../storage/merge-freezes";
-import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
+import { getMergeFreeze, type MergeFreezeView, toMergeFreezeView } from "../storage/merge-freezes";
+import { listGrantsForUser, type OAuthGrantSummary, revokeGrantForUser } from "../storage/oauth";
 import {
   getOrg,
   getOrgBySlug,
@@ -107,8 +107,8 @@ import { lazyRepoToken } from "../storage/repo-refs";
 import { getRepoSize } from "../storage/repo-size";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import {
-  type RepoViewCacheProject,
   claimRepoViewRefresh,
+  type RepoViewCacheProject,
   readRepoViewCache,
   releaseRepoViewRefresh,
   writeRepoViewCache,
@@ -148,10 +148,10 @@ import { BranchesPage } from "../ui/pages/branches";
 import { ChangeDetailPage, type ChangeDetailPromotionWaiting } from "../ui/pages/change-detail";
 import { ChangesPage } from "../ui/pages/changes";
 import {
+  canRollBackTo,
   DeploymentDetailPage,
   DeploymentsPage,
   RollbackConfirmPage,
-  canRollBackTo,
 } from "../ui/pages/deployments";
 import { ErrorPage, type ErrorPageStatus } from "../ui/pages/error";
 import { FileViewerPage } from "../ui/pages/file-viewer";
@@ -165,21 +165,21 @@ import {
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { newProjectError } from "../ui/pages/new-project";
 import {
+  moveErrorMessage,
   ProjectSettingsPage,
   type RepoSizeView,
-  moveErrorMessage,
 } from "../ui/pages/project-settings";
 import { RepoPage } from "../ui/pages/repo";
 import {
   type FreshCredential,
   type GitHubConnectionView,
+  mcpEndpointUrl,
   type SettingsField,
   type SettingsFieldError,
   type SettingsFormValues,
   type SettingsNotice,
   SettingsPage,
   type UsernameChange,
-  mcpEndpointUrl,
 } from "../ui/pages/settings";
 import { SyncPage } from "../ui/pages/sync";
 import { TagsPage } from "../ui/pages/tags";
@@ -187,8 +187,8 @@ import { UsagePage } from "../ui/pages/usage";
 import { WorkspacesPage } from "../ui/pages/workspaces";
 import { type ProjectGatesView, projectGatesView } from "../ui/project-gates";
 import {
-  MAX_RAW_FILE_BYTES,
   etagMatches,
+  MAX_RAW_FILE_BYTES,
   rawFileEtag,
   rawFileHeaders,
   rawFilePathFromUrl,
@@ -221,7 +221,7 @@ import { getCurrentUser, renderNewProjectPage, renderWebhooksPage } from "./form
 import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
 import { mergeFreezeNotice } from "./merge-freeze";
-import { type PushMirrorView, mirrorNotice, toPushMirrorView } from "./mirror";
+import { mirrorNotice, type PushMirrorView, toPushMirrorView } from "./mirror";
 import { type MyOrgInvite, myOrgInvites, myRecentlyExpiredOrgInvites } from "./org-invites";
 import { type ResyncNotice, resyncNotice } from "./resync";
 import { SUBSCRIBABLE_EVENTS } from "./webhooks";

@@ -1,5 +1,5 @@
-import { Hono } from "hono";
 import type { Context } from "hono";
+import { Hono } from "hono";
 import { contextStorage } from "hono/context-storage";
 import { setCookie } from "hono/cookie";
 import { routePath } from "hono/route";
@@ -108,8 +108,9 @@ import { notFoundResponse, serverErrorResponse } from "./ui/pages/error";
 import { CSS } from "./ui/styles";
 import { CSS_VERSION } from "./ui/stylesheet";
 import { createLogger } from "./utils/logger";
-export { MergeQueue } from "./queue/merge-queue";
+
 export { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
+export { MergeQueue } from "./queue/merge-queue";
 export { RepoDO } from "./queue/repo-do";
 export { UsageMeter } from "./queue/usage-meter";
 export { RepoEventsWorkflow } from "./workflows/repo-events";

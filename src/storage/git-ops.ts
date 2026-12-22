@@ -4,10 +4,10 @@ import { quoteDiffName } from "../evaluation/diff-lines";
 import type { ArtifactsCreateResult, ArtifactsNamespace, Author, CommitLogEntry } from "../types";
 import { isGitDirPath } from "../utils/commit-paths";
 import { AppError, ExternalServiceError } from "../utils/errors";
-import { FLUSH_PKT, ZERO_OID, encodePktLine, parseReportStatus } from "../utils/git-protocol";
+import { encodePktLine, FLUSH_PKT, parseReportStatus, ZERO_OID } from "../utils/git-protocol";
 import type { Logger } from "../utils/logger";
 import type { PhaseTimer } from "../utils/phase-timer";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import { isTraversalPath, isValidRefName } from "../utils/validation";
 import { artifactsRepoNameFromRemote } from "./artifacts-remote";
 import { type CommitLanded, commitLanded } from "./commit-landed";
@@ -19,7 +19,7 @@ import {
   summarizeFork,
 } from "./fork-search";
 import { commitObject } from "./git-objects";
-import { MODE_SYMLINK, MemoryFS } from "./memory-fs";
+import { MemoryFS, MODE_SYMLINK } from "./memory-fs";
 import { type RepoToken, readRefsPreferNative, repoTokenValue } from "./native-reads";
 import { packObjects, placeLooseObject, unpackObjects } from "./object-loader";
 import { disposeRpc } from "./rpc-dispose";
@@ -4394,7 +4394,7 @@ export async function mergeProjectTipIntoWorkspace(
   const { branch, projectTip, projectRef } = args;
   const author = args.author ?? SYSTEM_AUTHOR;
   let window = Math.max(1, args.startDepth);
-  for (;;) {
+  while (true) {
     const mergeResult = await fromPromise(
       git.merge({
         fs,
@@ -5027,7 +5027,7 @@ async function acquireDiffBuildSlot(logger: Logger): Promise<object | null> {
   // looks in a row have found it unmoved.
   let seen: { token: object; beats: number } | null = null;
   let quietLooks = 0;
-  for (;;) {
+  while (true) {
     const now = Date.now();
     const holder = diffBuildHolder;
     if (holder !== null) {

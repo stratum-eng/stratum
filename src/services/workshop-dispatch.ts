@@ -85,8 +85,7 @@ export type WorkshopDispatchEnv = Pick<
 >;
 
 export type WorkshopDispatchOutcome =
-  | { status: "skipped"; why: string }
-  | { status: "dispatched"; at: string };
+  { status: "skipped"; why: string } | { status: "dispatched"; at: string };
 
 export interface WorkshopDispatchDeps {
   fetch?: typeof fetch;

@@ -227,7 +227,7 @@ describe("handshake", () => {
     const reply = (await (
       await rpc({ jsonrpc: "2.0", id: 1, method: "initialize" })
     ).json()) as RpcReply;
-    expect((reply.result?.serverInfo as { version: string }).version).toBe(declared);
+    expect((reply.result?.serverInfo as { version: string } | undefined)?.version).toBe(declared);
   });
 
   it("answers a notification with 202 and no body", async () => {

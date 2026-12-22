@@ -57,14 +57,14 @@ vi.mock("../src/storage/agents", () => ({
 
 import app from "../src/index";
 import {
-  MAX_BUNDLE_OBJECTS,
-  MAX_BUNDLE_OBJECT_BYTES,
   applyBundle,
   decodeBundleBase64,
+  MAX_BUNDLE_OBJECT_BYTES,
+  MAX_BUNDLE_OBJECTS,
   parseBundle,
   scanPack,
 } from "../src/storage/commit-bundle";
-import { type NodeFS, cloneRepo } from "../src/storage/git-ops";
+import { cloneRepo, type NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { Env, ProjectEntry } from "../src/types";
 import { createLogger } from "../src/utils/logger";

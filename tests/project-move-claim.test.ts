@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { moveProjectToOrg } from "../src/services/project-move";
 import {
+  claimProjectMove,
+  decideMoveClaim,
   MOVE_CLAIM_TTL_MS,
   type MoveClaim,
   type MoveClaimStub,
-  claimProjectMove,
-  decideMoveClaim,
   releaseMoveClaim,
 } from "../src/storage/move-claim";
 import { getProjectByPath, setProject } from "../src/storage/state";

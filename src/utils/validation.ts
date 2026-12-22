@@ -1,6 +1,6 @@
 import { MAX_NAMESPACE_LENGTH, MAX_SLUG_LENGTH } from "../types";
-import { type Logger, createLogger } from "./logger";
-import { type Result, err, ok } from "./result";
+import { createLogger, type Logger } from "./logger";
+import { err, ok, type Result } from "./result";
 
 const SLUG_RE = /^[\w-]{1,64}$/;
 const NAMESPACE_RE = /^@[a-z0-9][-a-z0-9]*[a-z0-9]$/;

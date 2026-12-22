@@ -10,11 +10,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEPLOY_ATTEMPT_DEADLINE_MS } from "../src/deploy/limits";
 import {
-  DEFAULT_DEPLOY_LEASE_MS,
-  type Deployment,
   approveDeployment,
   claimDeployment,
   completeDeployment,
+  DEFAULT_DEPLOY_LEASE_MS,
+  type Deployment,
   findDeploymentById,
   findNewerSucceededDeployment,
   getDeployment,

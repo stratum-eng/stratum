@@ -33,8 +33,6 @@ import { recordAudit } from "../src/storage/audit";
 import { getProjectByPath } from "../src/storage/state";
 import { getUser, getUserByToken } from "../src/storage/users";
 import {
-  type Webhook,
-  type WebhookDelivery,
   createWebhook,
   deleteWebhook,
   getWebhook,
@@ -42,6 +40,8 @@ import {
   listWebhooks,
   regenerateWebhookSecret,
   setWebhookActive,
+  type Webhook,
+  type WebhookDelivery,
 } from "../src/storage/webhooks";
 import { fakeCredential } from "./helpers/fake-credential";
 

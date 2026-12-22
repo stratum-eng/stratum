@@ -22,17 +22,17 @@
 
 import type { D1Database } from "@cloudflare/workers-types";
 import {
+  outcomeToStore,
   type ReviewOutcome,
   type ReviewOutcomeKind,
-  type StoredReviewOutcome,
-  outcomeToStore,
   reviewOutcome,
+  type StoredReviewOutcome,
 } from "../evaluation/advisory";
 import { NO_POLICY_LINE, POLICY_DOCS_URL } from "../evaluation/policy-notice";
 import {
+  parseCheckIssue,
   REVIEW_CHECK_STATUS_PREFIX,
   type ReviewCheckResult,
-  parseCheckIssue,
 } from "../evaluation/review-checks";
 import type { EvalResult, InlineReviewSetting } from "../evaluation/types";
 import { requestAgentReview } from "../services/agent-review";
@@ -42,7 +42,7 @@ import type { Change, Env, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { evalReasonForViewer } from "../utils/reader-views";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
 import { GitHubClient } from "./client";
 import { postInlineReview } from "./inline-review";

@@ -1,6 +1,6 @@
 import { MAX_NAMESPACE_LENGTH } from "../types";
-import { type Logger, createLogger } from "./logger";
-import { type Result, err, ok } from "./result";
+import { createLogger, type Logger } from "./logger";
+import { err, ok, type Result } from "./result";
 
 const defaultLogger = createLogger({ component: "UsernameValidation" });
 

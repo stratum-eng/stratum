@@ -14,7 +14,7 @@ import { BUILD_COMMIT } from "../src/generated/build-commit";
 import buildCommitSource from "../src/generated/build-commit.ts?raw";
 import type { StratumClient } from "../src/mcp/client";
 import { handleMessage } from "../src/mcp/protocol";
-import { STALE_TOOL_LIST_HINT, buildTools, toolListStamp, toolListVersion } from "../src/mcp/tools";
+import { buildTools, STALE_TOOL_LIST_HINT, toolListStamp, toolListVersion } from "../src/mcp/tools";
 import { healthRouter } from "../src/routes/health";
 import { mcpServerVersion } from "../src/routes/mcp";
 import type { Env } from "../src/types";

@@ -21,7 +21,7 @@
 import git, { TREE } from "isomorphic-git";
 import { ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
+import { err, fromPromise, ok, type Result } from "../utils/result";
 import type { NodeFS } from "./git-ops";
 
 /** One path the commit changed. */

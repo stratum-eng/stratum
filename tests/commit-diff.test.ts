@@ -36,8 +36,8 @@ import {
   sha256Hex,
   stageCommitDiff,
 } from "../src/storage/commit-diff";
-import { type NodeFS, commitAndPush } from "../src/storage/git-ops";
-import { HunkBudget, MAX_LINE_COMPARISONS, applyHunks, parseHunks } from "../src/storage/hunks";
+import { commitAndPush, type NodeFS } from "../src/storage/git-ops";
+import { applyHunks, HunkBudget, MAX_LINE_COMPARISONS, parseHunks } from "../src/storage/hunks";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { createLogger } from "../src/utils/logger";
 import fixture from "./helpers/fixtures/commit-diff-40-files.json";
@@ -327,6 +327,7 @@ describe("refusals that name the cause", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(Object.keys(result.data.summary.modes)).toEqual(["__proto__"]);
+    // biome-ignore lint/suspicious/noProto: reads the own "__proto__" key the diff named, not the prototype
     expect(result.data.summary.modes.__proto__).toBe("100755");
   });
 

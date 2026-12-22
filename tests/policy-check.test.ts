@@ -5,7 +5,7 @@
  */
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
-import { POLICY_CHECK_MAX_BYTES, checkPolicyContent } from "../src/evaluation/policy-check";
+import { checkPolicyContent, POLICY_CHECK_MAX_BYTES } from "../src/evaluation/policy-check";
 import type { StratumClient } from "../src/mcp/client";
 import { buildTools } from "../src/mcp/tools";
 import { policyCheckRouter } from "../src/routes/policy-check";

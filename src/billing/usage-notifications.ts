@@ -38,7 +38,7 @@ import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 import { enforcementBinding, periodResetsAt, resolveEnforcementSubject } from "./enforcement";
-import { RemoteEntitlements, UnlimitedEntitlements, entitlementsEnabled } from "./entitlements";
+import { entitlementsEnabled, RemoteEntitlements, UnlimitedEntitlements } from "./entitlements";
 import { recordUsageBanner } from "./usage-banner";
 
 /** Fraction of a limit that earns a warning. One threshold, so one receipt shape. */

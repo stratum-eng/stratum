@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import { enforcementBinding } from "../billing/enforcement";
-import { RemoteEntitlements, UNLIMITED, entitlementsEnabled } from "../billing/entitlements";
+import { entitlementsEnabled, RemoteEntitlements, UNLIMITED } from "../billing/entitlements";
 import { isGitHttpPath } from "../routes/git-http";
 import { isPostHogProxyPath, isPostHogSdkPath } from "../routes/posthog-proxy";
 import type { Env } from "../types";

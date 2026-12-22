@@ -17,11 +17,11 @@ import type {
 } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 // From its own module, not git-ops: git-ops reads refs through this one (SI-348).
 import { artifactsRepoNameFromRemote } from "./artifacts-remote";
 import type { AdvertisedRefs } from "./git-ops";
-import { type NativeReadHelper, fallbackReason, recordNativeRead } from "./native-read-meter";
+import { fallbackReason, type NativeReadHelper, recordNativeRead } from "./native-read-meter";
 import { disposeRpc } from "./rpc-dispose";
 
 export { disposeRpc };

@@ -120,7 +120,11 @@ export function UsernameField({
   value,
   hint,
   autofocus,
-}: { value?: string; hint: string; autofocus?: boolean }) {
+}: {
+  value?: string;
+  hint: string;
+  autofocus?: boolean;
+}) {
   return (
     <div class="auth-shell-field">
       <label for="username">Username</label>
@@ -154,7 +158,10 @@ export function UsernameField({
 export function InviteCodeField({
   value,
   required = true,
-}: { value?: string; required?: boolean }) {
+}: {
+  value?: string;
+  required?: boolean;
+}) {
   return (
     <div class="auth-shell-field">
       <label for="inviteCode">Invite code</label>

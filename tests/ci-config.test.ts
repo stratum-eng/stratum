@@ -22,9 +22,9 @@ import {
   requiredCiStepNames,
 } from "../src/evaluation/ci-config";
 import {
-  PROTECTED_CONFIG_FILES,
   diffTouchesProtectedConfig,
   loadPolicy,
+  PROTECTED_CONFIG_FILES,
   parsePolicyContent,
 } from "../src/evaluation/policy-loader";
 import { requiredCheckNames, staleCiSteps } from "../src/merge/protection";
@@ -33,6 +33,7 @@ import type { Logger } from "../src/utils/logger";
 import { repoWithFiles } from "./helpers/repo-files";
 
 vi.mock("../src/storage/git-ops", () => ({ readFileFromRepo: vi.fn() }));
+
 import { readFileFromRepo } from "../src/storage/git-ops";
 
 const logger: Logger = {

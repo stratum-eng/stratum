@@ -12,7 +12,7 @@ import { artifactsRepoNameFromRemote, importFromGitHub, syncFromGitHub } from ".
 import type { ArtifactsNamespace, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /**
  * Who a sync or import reads a private GitHub source for (SI-226). With it, a

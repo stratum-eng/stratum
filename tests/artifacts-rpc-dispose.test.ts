@@ -7,7 +7,7 @@
  * result/stub was not disposed". The guards below read the source, so a new
  * bare `get` or a new clone-only `loadPolicy` call fails here before it ships.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { forkArtifactsRepo } from "../src/storage/rpc-dispose";
 import type { ArtifactsNamespace } from "../src/types";

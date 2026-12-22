@@ -178,9 +178,9 @@ vi.mock("../src/storage/repo-snapshot", async (importActual) => {
 
 import { resetCircuitBreakersForTests } from "../src/github/client";
 import {
+  autoImportDependencyUpdate,
   CLOSURE_GRACE_MS,
   EXTERNAL_PR_LIMITS,
-  autoImportDependencyUpdate,
   handleMirrorPullRequest,
   mergedComment,
   parsePullRequestEvent,
@@ -215,10 +215,10 @@ import { addTeamMember, createTeam } from "../src/storage/teams";
 import type { Env, Message, MessageBatch } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import {
-  ZERO_OID,
   buildReportStatus,
   encodePktLine,
   parseReceivePackRequest,
+  ZERO_OID,
 } from "../src/utils/git-protocol";
 import type { Logger } from "../src/utils/logger";
 import { fakeCredential, pemBlock } from "./helpers/fake-credential";

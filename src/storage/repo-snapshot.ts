@@ -3,8 +3,8 @@ import git from "isomorphic-git";
 import type { ArtifactsNamespace } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, fromPromise, ok } from "../utils/result";
-import { TREE_TOO_LARGE, readRepoViewNative } from "./artifacts-reads";
+import { err, fromPromise, ok, type Result } from "../utils/result";
+import { readRepoViewNative, TREE_TOO_LARGE } from "./artifacts-reads";
 import { cloneRepo, freshRepoToken } from "./git-ops";
 
 export const SNAPSHOT_COMMIT_LIMIT = 20;

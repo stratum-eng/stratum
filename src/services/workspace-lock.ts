@@ -11,7 +11,7 @@
 import { getWorkspaceLock } from "../storage/workspace-lock";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 export const WORKSPACE_LOCKED = "WORKSPACE_LOCKED";
 

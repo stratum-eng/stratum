@@ -306,7 +306,9 @@ describe("Namespace Routes", () => {
     env = makeEnv();
     vi.clearAllMocks();
     // Clear import progress
-    Object.keys(mockImportProgress).forEach((key) => delete mockImportProgress[key]);
+    Object.keys(mockImportProgress).forEach((key) => {
+      delete mockImportProgress[key];
+    });
   });
 
   describe("GET /@namespace/:slug/changes", () => {

@@ -4,12 +4,12 @@ const tokenMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/github/app-auth", () => ({ resolveGitHubToken: tokenMock }));
 
 import {
-  DEPLOYED_NOTES_KEY,
+  changesMergedAt,
   DEPLOYED_NOTE_PREFIX,
+  DEPLOYED_NOTES_KEY,
+  deployedNote,
   MAX_COMPARE_PAGES,
   MAX_NOTES_PER_TICK,
-  changesMergedAt,
-  deployedNote,
   noteDeployedChanges,
 } from "../src/services/deployed-notes";
 import { addComment, addCommentUnlessPrefixed, listComments } from "../src/storage/change-reviews";

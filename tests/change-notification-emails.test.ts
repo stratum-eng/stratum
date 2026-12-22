@@ -21,8 +21,8 @@ import {
   recordReviewFinished,
 } from "../src/services/change-notifications";
 import {
-  UNSUBSCRIBE_LINK_TTL_SECONDS,
   buildUnsubscribeUrl,
+  UNSUBSCRIBE_LINK_TTL_SECONDS,
   verifyUnsubscribe,
 } from "../src/services/unsubscribe-links";
 import { type EventRecord, getEvent } from "../src/storage/events";

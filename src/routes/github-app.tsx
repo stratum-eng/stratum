@@ -34,12 +34,12 @@ import { getCookie } from "hono/cookie";
 import { getAppInstallUrl } from "../github/app-auth";
 import {
   type CurrentGitHubAccess,
-  GITHUB_APP_CALLBACK_PATH,
-  type GitHubAppOAuthConfig,
   checkInstallationAccess,
   exchangeGitHubAppCode,
   fetchCurrentGitHubAccess,
   fetchGitHubUserIdentity,
+  GITHUB_APP_CALLBACK_PATH,
+  type GitHubAppOAuthConfig,
   githubAppAuthorizeUrl,
   githubAppCallbackUrl,
   githubAppOAuthConfig,
@@ -54,17 +54,17 @@ import { orgBlockedFor } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
 import {
   ACCESS_SNAPSHOT_MAX_INSTALLATIONS,
-  type LinkIntent,
   consumeLinkState,
   issueLinkState,
+  type LinkIntent,
   replaceAccessSnapshot,
 } from "../storage/github-app-link-states";
 import {
   type GitHubInstallation,
-  type StratumOwnerRef,
   getInstallation,
   linkInstallation,
   listInstallationsVisibleTo,
+  type StratumOwnerRef,
   unlinkInstallation,
 } from "../storage/github-installations";
 import {
@@ -85,7 +85,7 @@ import {
 import { bindingAllowsCreateIn, credentialBindingFrom } from "../utils/authz";
 import { hashToken } from "../utils/crypto";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { type Logger, createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { rememberPostLoginRedirect } from "../utils/post-login-redirect";
 import { readJsonWithLimit } from "../utils/request-body";
 

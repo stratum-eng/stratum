@@ -1,6 +1,6 @@
 import type { Result } from "../../utils/result";
 import { err, ok } from "../../utils/result";
-import { MAX_FILES, MAX_FILE_BYTES, MAX_SUBREQUESTS, MAX_TOTAL_BYTES } from "../limits";
+import { MAX_FILE_BYTES, MAX_FILES, MAX_SUBREQUESTS, MAX_TOTAL_BYTES } from "../limits";
 import { redactAndTruncate } from "../redact";
 import type { DeployFailure } from "./index";
 

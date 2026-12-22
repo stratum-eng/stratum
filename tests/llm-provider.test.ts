@@ -4,12 +4,12 @@ import {
   AnthropicProvider,
   GATEWAY_LOG_PAYLOAD_HEADER,
   GATEWAY_ZDR_HEADER,
+  gatewayZdrEnabled,
   type LlmProvider,
   LlmProviderResponseError,
   OpenAiCompatibleProvider,
-  WorkersAiProvider,
-  gatewayZdrEnabled,
   operatorGateway,
+  WorkersAiProvider,
 } from "../src/evaluation/llm-provider";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";

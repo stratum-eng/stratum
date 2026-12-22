@@ -1,6 +1,6 @@
 import { orgIpAllowsCurrentRequest } from "../services/org-ip-allowlist";
 import { orgBlockedBySecondFactor } from "../services/org-second-factor";
-import { type OrgAccessLevel, getOrgAccess } from "../storage/orgs";
+import { getOrgAccess, type OrgAccessLevel } from "../storage/orgs";
 import type {
   BoundCredentialBinding,
   CredentialBinding,

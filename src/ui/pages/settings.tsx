@@ -5,10 +5,10 @@ import type { ChangeNotificationPrefs } from "../../services/change-notification
 import { UNRESOLVED_BINDING_LABEL } from "../../services/token-binding";
 import {
   type ApiTokenSummary,
+  isExpired,
   MAX_ACTIVE_TOKENS_PER_USER,
   MAX_TOKEN_EXPIRY_DAYS,
   MIN_TOKEN_EXPIRY_DAYS,
-  isExpired,
 } from "../../storage/api-tokens";
 import type { OAuthGrantSummary } from "../../storage/oauth";
 import type { ApiTokenScope } from "../../types";

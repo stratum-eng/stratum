@@ -12,7 +12,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { constantTimeEqual, hashToken } from "../utils/crypto";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err, ok } from "../utils/result";
+import { err, ok, type Result } from "../utils/result";
 
 /** How long a person has to come back from GitHub. */
 export const LINK_STATE_TTL_SECONDS = 600;

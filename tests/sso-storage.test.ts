@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  PUBLIC_EMAIL_DOMAINS,
   deleteSsoConnection,
   findVerifiedDomainConflicts,
   getSsoConnectionById,
@@ -8,13 +7,14 @@ import {
   getSsoConnectionByOrgSlug,
   getSsoConnectionByVerifiedDomain,
   normalizeEmailDomains,
+  PUBLIC_EMAIL_DOMAINS,
   reenableUsersForConnectionRemoval,
   rotateScimToken,
   setSsoConnectionEnabled,
   setSsoDomainsVerified,
   upsertSsoConnection,
 } from "../src/storage/sso";
-import { SSO_SECRET_SALT, decryptToken, encryptToken, hashToken } from "../src/utils/crypto";
+import { decryptToken, encryptToken, hashToken, SSO_SECRET_SALT } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1, makeThrowingD1 } from "./helpers/sqlite-d1";
 

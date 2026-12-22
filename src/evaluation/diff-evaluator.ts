@@ -48,7 +48,7 @@ export class DiffEvaluator implements Evaluator {
     logger.debug("Starting diff evaluation");
 
     const config = policy.evaluators.find((e) => e.type === "diff");
-    if (!config || config.type !== "diff") {
+    if (config?.type !== "diff") {
       logger.info("No diff config found, passing by default");
       return ok({ score: 1.0, passed: true, reason: "No diff config found, passing by default." });
     }

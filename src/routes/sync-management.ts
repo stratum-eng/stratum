@@ -9,9 +9,9 @@ import { recordAudit } from "../storage/audit";
 import { getChange } from "../storage/changes";
 import { recordCosts, resolveBillingSubject } from "../storage/costs";
 import {
-  MAX_FILE_BYTES,
   buildManualResolutionDiff,
   freshRepoToken,
+  MAX_FILE_BYTES,
   resolveConflict,
 } from "../storage/git-ops";
 import { getProject, getProjectByPath, getWorkspace, setProject } from "../storage/state";

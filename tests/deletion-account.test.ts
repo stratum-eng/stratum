@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  DELETED_USER_SENTINEL,
   anonymizeUserContributions,
+  DELETED_USER_SENTINEL,
   deleteAccountCascade,
 } from "../src/storage/deletion";
 import { createOrgInvite, getOrgInvite } from "../src/storage/org-invites";
