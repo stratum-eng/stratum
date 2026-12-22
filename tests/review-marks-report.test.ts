@@ -519,7 +519,7 @@ describe("reportReviewMarks", () => {
     expect(body.match(/the finding could not be read/g)).toHaveLength(3);
   });
 
-  it("treats a project that cannot be read as private", async () => {
+  it("treats a legacy change with no project id as private", async () => {
     const { env, kv } = makeEnv();
     await addRun(env.DB, {
       id: "evl_legacy",
@@ -537,6 +537,39 @@ describe("reportReviewMarks", () => {
     const outcome = await reportReviewMarks(env, logger, MONDAY);
     expect(outcome).toMatchObject({ status: "reported", useful: 1, hidden: 1 });
     expect((await postedComments(env)).bodies[0]).not.toContain("Unknown project");
+  });
+
+  it("posts nothing when a change's project cannot be read", async () => {
+    const { env, kv } = makeEnv();
+    await addRun(env.DB, {
+      id: "evl_api",
+      changeId: "chg_api",
+      projectId: API.id,
+      issues: [finding("api.ts", 1, "Unreadable project")],
+    });
+    await mark(kv, { changeId: "chg_api", key: "evl_api.0", verdict: "useful" });
+    const realGet = kv.get.bind(kv);
+    (kv as unknown as { get: (key: string) => Promise<string | null> }).get = async (key) => {
+      if (key.startsWith("project:")) throw new Error("KV get failed");
+      return realGet(key);
+    };
+    const outcome = await reportReviewMarks(env, logger, MONDAY);
+    expect(outcome.status).toBe("failed");
+    expect((await postedComments(env)).bodies).toHaveLength(0);
+  });
+
+  it("counts a mark on a project that no longer exists as hidden", async () => {
+    const { env, kv } = makeEnv();
+    await addRun(env.DB, {
+      id: "evl_gone",
+      changeId: "chg_gone",
+      projectId: "00000000-0000-4000-8000-000000000000",
+      issues: [finding("gone.ts", 1, "Deleted project")],
+    });
+    await mark(kv, { changeId: "chg_gone", key: "evl_gone.0", verdict: "useful" });
+    const outcome = await reportReviewMarks(env, logger, MONDAY);
+    expect(outcome).toMatchObject({ status: "reported", useful: 1, hidden: 1 });
+    expect((await postedComments(env)).bodies[0]).not.toContain("Deleted project");
   });
 
   it("prints 100 lines and says how many more were left out", async () => {

@@ -350,7 +350,11 @@ export function readFinding(issue: string | undefined): ShownFinding | null {
   };
 }
 
-/** The project a change is in, or null when it cannot be read. */
+/**
+ * The project a change is in, or null when it has none it can prove (a legacy
+ * change, or a project that no longer exists). A project that can't be read
+ * throws, so the report posts nothing rather than counting its marks as hidden.
+ */
 async function changeProject(
   env: ReviewMarksReportEnv,
   logger: Logger,
@@ -363,13 +367,11 @@ async function changeProject(
   if (change.projectId === undefined) return null;
   const key = change.projectId;
   if (cache.has(key)) return cache.get(key) ?? null;
-  let project: ProjectEntry | null = null;
-  try {
-    const found = await getProjectById(env.STATE, change.projectId, logger);
-    project = found.success ? found.data : null;
-  } catch {
-    project = null;
+  const found = await getProjectById(env.STATE, change.projectId, logger);
+  if (!found.success && found.error.code !== "NOT_FOUND") {
+    throw new Error(`Project ${change.projectId} could not be read`);
   }
+  const project = found.success ? found.data : null;
   cache.set(key, project);
   return project;
 }
