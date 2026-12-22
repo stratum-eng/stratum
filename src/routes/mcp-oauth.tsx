@@ -55,6 +55,8 @@ import { SourceFooter } from "../ui/components/source-footer";
  * the screen says so.
  */
 import { StylesheetLinks } from "../ui/stylesheet";
+import { hashToken } from "../utils/crypto";
+import { durableObjectNamespace } from "../utils/durable-objects";
 import type { createLogger } from "../utils/logger";
 import { mcpResourceIdentifier } from "../utils/oauth-challenge";
 import { rememberPostLoginRedirect } from "../utils/post-login-redirect";
@@ -117,7 +119,7 @@ export function isOAuthClientEndpoint(path: string): boolean {
 function oauthError(
   error: string,
   description: string,
-  status: 400 | 401 | 403 | 404 | 405 | 413 | 500 = 400,
+  status: 400 | 401 | 403 | 404 | 405 | 413 | 429 | 500 = 400,
   headers: Record<string, string> = {},
 ): Response {
   return Response.json(
@@ -215,8 +217,96 @@ interface RegistrationBody {
   token_endpoint_auth_method?: unknown;
 }
 
+/**
+ * Registrations allowed from one address in one hour (SI-402).
+ *
+ * Registration has to stay open (RFC 7591), so it was held only by the global
+ * per-minute limit, which still let one address register thousands of clients
+ * a day under names chosen to look like real tools. An editor registers once
+ * per install, and again only when it loses its client id, so ten an hour is
+ * far above honest use.
+ */
+export const REGISTRATIONS_PER_ADDRESS_PER_HOUR = 10;
+const REGISTRATION_WINDOW_SECONDS = 3600;
+
+/**
+ * The name of an address's registration counter in the shared
+ * `MagicLinkRateLimiter` namespace. The prefix keeps it apart from the
+ * magic-link subjects (`email:<digest>` and `ip:<address>` in email-auth), so
+ * no registration can spend or read a magic-link counter, or the reverse.
+ * Holds a SHA-256 of the address, never the address itself.
+ */
+function registrationLimiterName(addressHash: string): string {
+  return `oauth-register:${addressHash}`;
+}
+
+/**
+ * The per-address registration limit: a fixed hourly window in the serialized
+ * `MagicLinkRateLimiter` Durable Object, one instance per hashed address. The
+ * check and the count are one `reserve` call inside that object, so parallel
+ * registrations from one address cannot all read a count under the cap (the
+ * KV read-then-write this replaces let them). Once the cap is reached, every
+ * further attempt in the hour is refused, so the limit also bounds probing.
+ * Keyed on a SHA-256 of
+ * `CF-Connecting-IP` (set by Cloudflare's edge, never by the caller), so
+ * neither the object name nor any log line holds the address. The limit and
+ * window are constants here; nothing in the request can choose them.
+ *
+ * Fails open on a missing binding or a failed reservation, as the magic-link
+ * limiter does: registering is how a person connects an editor, and the global
+ * per-minute limit still applies. A missing binding logs at error level,
+ * because it means this endpoint runs with no per-address cap at all.
+ *
+ * Returns the 429 to send, or null to go on.
+ */
+async function registrationRateLimit(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+): Promise<Response | null> {
+  const namespace = durableObjectNamespace(c.env, "MAGIC_LINK_LIMITER");
+  if (!namespace) {
+    logger.error(
+      "MAGIC_LINK_LIMITER is not bound; OAuth client registration rate limiting is disabled",
+    );
+    return null;
+  }
+  const nowMs = Date.now();
+  const nowSeconds = Math.floor(nowMs / 1000);
+  const window = Math.floor(nowSeconds / REGISTRATION_WINDOW_SECONDS);
+  const retryAfter = Math.max(1, (window + 1) * REGISTRATION_WINDOW_SECONDS - nowSeconds);
+  try {
+    const addressHash = await hashToken(c.req.header("CF-Connecting-IP") ?? "unknown");
+    const stub = namespace.get(namespace.idFromName(registrationLimiterName(addressHash)));
+    const outcome = await stub.reserve(
+      REGISTRATIONS_PER_ADDRESS_PER_HOUR,
+      REGISTRATION_WINDOW_SECONDS,
+      nowMs,
+    );
+    if (!outcome.admitted) {
+      logger.warn("OAuth client registration limit reached", {
+        address: addressHash.slice(0, 8),
+        count: outcome.count,
+      });
+      return oauthError(
+        "too_many_requests",
+        `Too many client registrations from this address. At most ${REGISTRATIONS_PER_ADDRESS_PER_HOUR} are allowed an hour; try again in ${retryAfter} seconds.`,
+        429,
+        { "Retry-After": String(retryAfter) },
+      );
+    }
+  } catch (error) {
+    logger.warn("OAuth registration limit check failed - allowing request", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return null;
+}
+
 app.post("/oauth/register", async (c) => {
   const logger = requestLogger(c);
+
+  const limited = await registrationRateLimit(c, logger);
+  if (limited !== null) return limited;
 
   const raw = await readJsonWithLimit<RegistrationBody>(c, MAX_OAUTH_BODY_BYTES, logger);
   if (raw instanceof Response) return raw;

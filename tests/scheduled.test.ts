@@ -30,6 +30,7 @@ const noopRunners: JobRunners = {
   "github-link-state-purge": () => Promise.resolve(),
   "import-cleanup": () => Promise.resolve(),
   "oauth-code-sweep": () => Promise.resolve(),
+  "oauth-client-sweep": () => Promise.resolve(),
   "evaluation-sweep": () => Promise.resolve(),
   "check-deadline-sweep": () => Promise.resolve(),
   "mirror-sweep": () => Promise.resolve(),
@@ -72,6 +73,7 @@ describe("jobsForCron", () => {
       "review-cost-report",
       "review-marks-report",
       "webhook-secret-seal",
+      "oauth-client-sweep",
     ]);
     expect(jobs).not.toContain("backup");
   });
@@ -137,7 +139,7 @@ describe("runScheduledJobs", () => {
     // The 06:00 cron runs several jobs; each must be its own waitUntil so one
     // failing job can't reject the others — a single Promise.all would show up
     // as length 1.
-    expect(collect("0 6 * * *")).toHaveLength(14);
+    expect(collect("0 6 * * *")).toHaveLength(15);
   });
 
   it("registers one waitUntil per hourly job, the missed-push check included (SI-380)", () => {
