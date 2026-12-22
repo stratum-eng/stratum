@@ -210,8 +210,10 @@ export async function setChangeNotificationPrefs(
 
 /**
  * Turn one kind off and leave the other as it is (the unsubscribe link).
- * One statement that sets only this kind's column, so two unsubscribes, or an
- * unsubscribe and a Settings save, cannot undo each other. KV is read only for
+ * One statement that sets only this kind's column, so two unsubscribes cannot
+ * undo each other and an unsubscribe never changes the other kind. A Settings
+ * save writes both kinds as its form shows them: that is the person choosing
+ * both, so a save after an unsubscribe wins. KV is read only for
  * a person with no row yet, to seed the other kind from their old record; if
  * that read fails the other kind is seeded off, since an email nobody asked for
  * is the failure to avoid. A row made meanwhile wins, and only this kind's
@@ -264,7 +266,9 @@ export async function turnOffChangeNotification(
 
 /**
  * Claim the email for one change, kind and revision. True only for the one
- * claim that made the row: every later claim, now or in a year, finds it.
+ * claim that made the row: every later claim, now or in a year, finds it. The
+ * row is made only while the change exists, so a claim cannot outlive a
+ * project deletion that removed the change first.
  */
 async function claimSent(
   db: D1Database,
@@ -276,10 +280,10 @@ async function claimSent(
   const result = await db
     .prepare(
       `INSERT INTO change_notification_sent (change_id, kind, revision, sent_at)
-       VALUES (?, ?, ?, ?)
+       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)
        ON CONFLICT(change_id, kind, revision) DO NOTHING`,
     )
-    .bind(changeId, kind, revision, now.toISOString())
+    .bind(changeId, kind, revision, now.toISOString(), changeId)
     .run();
   return (result.meta?.changes ?? 0) === 1;
 }
@@ -551,10 +555,19 @@ async function notifyOwner(
       await env.STATE.delete(hourlyKey);
     }
   };
+  // A release that fails is logged with its revision: until that row is
+  // removed by hand, the revision is treated as sent and gets no email.
   const giveBack = () =>
     Promise.allSettled([
       releaseHour(),
-      ...claimed.map((sha) => releaseSent(env.DB, args.kind, change.id, sha)),
+      ...claimed.map((sha) =>
+        releaseSent(env.DB, args.kind, change.id, sha).catch((error: unknown) => {
+          log.error("Could not give back a change notification claim", undefined, {
+            revision: sha,
+            error: errorText(error),
+          });
+        }),
+      ),
     ]);
   let content: ReturnType<typeof getChangeNotificationEmail>;
   try {

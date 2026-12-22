@@ -265,6 +265,44 @@ describe("a blocking AI review", () => {
     expect(sentRevisions("chg_1")).toEqual(["sha-1"]);
   });
 
+  it("claims nothing, and sends nothing, for a change that is gone", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    // The project is deleted between the change read and the claim.
+    const prepare = db.prepare.bind(db);
+    let deleted = false;
+    vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+      if (!deleted && sql.includes("INSERT INTO change_notification_sent")) {
+        deleted = true;
+        raw.prepare("DELETE FROM changes WHERE id = 'chg_1'").run();
+      }
+      return prepare(sql);
+    });
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(sentRevisions("chg_1")).toEqual([]);
+  });
+
+  it("logs a claim it could not give back", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    // The handler logs through a child logger; hand it the one being watched.
+    vi.spyOn(logger, "child").mockReturnValue(logger);
+    const errors = vi.spyOn(logger, "error");
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("DELETE FROM change_notification_sent")) throw new Error("D1 down");
+      return prepare(sql);
+    });
+    vi.spyOn(kv, "put").mockRejectedValueOnce(new Error("KV unavailable"));
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(errors).toHaveBeenCalledWith(
+      "Could not give back a change notification claim",
+      undefined,
+      expect.objectContaining({ revision: "merge-1", error: "D1 down" }),
+    );
+  });
+
   it("remembers an emailed revision for good, not for 30 days", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });

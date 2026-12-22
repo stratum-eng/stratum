@@ -207,7 +207,10 @@ describe("deleteProjectCascade", () => {
     const deliveries = sqlIndex(executed, "DELETE FROM webhook_deliveries");
     const changes = sqlIndex(executed, "DELETE FROM changes");
     const webhooks = sqlIndex(executed, "DELETE FROM webhooks");
-    for (const child of [evalRuns, comments, reviews, notified, deliveries]) {
+    // Sent-email rows go after the changes, so a claim that landed meanwhile
+    // is caught (a claim needs its change to exist).
+    expect(notified).toBeGreaterThan(changes);
+    for (const child of [evalRuns, comments, reviews, deliveries]) {
       expect(child).toBeGreaterThanOrEqual(0);
       expect(child).toBeLessThan(changes);
       expect(child).toBeLessThan(webhooks);
