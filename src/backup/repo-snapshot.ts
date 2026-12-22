@@ -5,6 +5,7 @@ import {
   freshRepoToken,
   listRepoBranches,
   type NodeFS,
+  readWrappedObject,
 } from "../storage/git-ops";
 import { packObjects } from "../storage/object-loader";
 import type { Env, ProjectEntry } from "../types";
@@ -244,8 +245,7 @@ export async function walkRepoObjects(
 
     /** Add one object's wrapped bytes; false = over budget (never while staged). */
     const addWrapped = async (oid: string): Promise<boolean> => {
-      const obj = await git.readObject({ fs, dir, oid, format: "wrapped" });
-      return add(oid, obj.object as Uint8Array);
+      return add(oid, await readWrappedObject(fs, dir, oid));
     };
 
     /** Add a commit's full history (commits + trees + blobs); false = over budget.

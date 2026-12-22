@@ -22,6 +22,41 @@ import type { RepoManifest, RepoSnapshot } from "./repo-snapshot";
 const DIR = "/";
 const GITDIR = "/.git";
 
+const OBJECT_TYPES = ["blob", "tree", "commit", "tag"] as const;
+
+async function sha1Hex(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
+  let hex = "";
+  for (const b of digest) hex += b.toString(16).padStart(2, "0");
+  return hex;
+}
+
+/**
+ * The loose-object bytes (`<type> <len>\0<content>`) a snapshot entry stands for.
+ *
+ * Snapshots taken from a clone before the fix in `readWrappedObject` stored a
+ * packed object's bare content instead of its wrapped bytes, with no record of
+ * its type. The oid still pins the object down: exactly one of the four object
+ * types wraps the content into bytes that hash to it. Bytes that already hash
+ * to the oid come back as they are; bytes that match no type also come back as
+ * they are, so the existing tip and tag checks still fail on them.
+ *
+ * @param oid - The object id the snapshot filed the bytes under
+ * @param bytes - The bytes as stored in the snapshot
+ * @returns The bytes to place as the loose object
+ */
+export async function looseObjectBytes(oid: string, bytes: Uint8Array): Promise<Uint8Array> {
+  if ((await sha1Hex(bytes)) === oid) return bytes;
+  for (const type of OBJECT_TYPES) {
+    const header = new TextEncoder().encode(`${type} ${bytes.byteLength}\0`);
+    const wrapped = new Uint8Array(header.byteLength + bytes.byteLength);
+    wrapped.set(header, 0);
+    wrapped.set(bytes, header.byteLength);
+    if ((await sha1Hex(wrapped)) === oid) return wrapped;
+  }
+  return bytes;
+}
+
 /**
  * Reconstructs a repository in an in-memory Git store from a snapshot.
  *
@@ -58,7 +93,7 @@ export async function reconstructRepo(
     await git.init({ fs, dir: DIR, defaultBranch: branch });
 
     for (const obj of unpackObjects(pack)) {
-      await placeLooseObject(fs, GITDIR, obj.oid, obj.bytes);
+      await placeLooseObject(fs, GITDIR, obj.oid, await looseObjectBytes(obj.oid, obj.bytes));
     }
     const tipSha = manifest.tipSha;
     // A manifest without a tip is a tag-only snapshot (#251), but only when it

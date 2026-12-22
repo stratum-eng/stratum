@@ -212,6 +212,10 @@ the `BACKUPS` R2 bucket:
   `@namespace/slug`) are snapshotted in **every** run in addition to that
   rotation, and do not use up any of its `MAX_REPOS_PER_RUN` slots. The run
   manifest lists them under `repos.pinned`.
+- **Repository packs:** each Git object is stored with its header, so its bytes hash
+  to its id and a restore checks every one. Packs written before December 22, 2026
+  stored most objects without the header; restore repairs them, so older runs still
+  restore.
 - **Not backed up: stored GitHub authorizations.** The `github_user_connections`
   table is left out of the D1 dump. They are credentials for people's GitHub
   accounts, and a restored pair would not work anyway, since GitHub retires a

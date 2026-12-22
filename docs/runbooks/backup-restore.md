@@ -238,6 +238,12 @@ some of the repo's branches. A `504 PUSH_TIMEOUT` means the outcome is unknown, 
 the push may still land: inspect the repo before retrying. Every attempt is audited as
 `backup.repo_restore`, before the push and after it.
 
+Runs written before SI-389 stored most objects without git's `<type> <len>` header, so
+their bytes do not hash to the object's id. Restore repairs these as it unpacks: for each
+such object it uses the one object type whose header makes the bytes hash to the id. No
+step is needed to restore an older run; an object that no type fits is left as it is, and
+the tip and tag checks then fail the restore.
+
 A run marked unhealthy can still be used, because one failed repo does not spoil the
 others in its slice. The run must be complete and hold a pack for that project;
 otherwise the answer is `404`. This restores the Git repository only: a project that
