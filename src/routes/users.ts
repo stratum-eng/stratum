@@ -318,9 +318,7 @@ app.post("/me/tokens", async (c) => {
     project?: unknown;
     org?: unknown;
   };
-  const parsed = await readJsonWithLimit<TokenBody>(c, MAX_TOKEN_BODY_BYTES, logger).catch(
-    (): TokenBody => ({}),
-  );
+  const parsed = await readJsonWithLimit<TokenBody>(c, MAX_TOKEN_BODY_BYTES, logger);
   if (parsed instanceof Response) return parsed;
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return badRequest("Request body must be a JSON object");
@@ -558,7 +556,8 @@ async function handleAccountDelete(c: Context<{ Bindings: Env }>): Promise<Respo
       c,
       MAX_ACCOUNT_DELETE_BODY_BYTES,
       logger,
-    ).catch(() => ({}) as { confirm?: unknown });
+      { requireObject: true },
+    );
     if (body instanceof Response) return body;
     confirm = body.confirm;
   } else {

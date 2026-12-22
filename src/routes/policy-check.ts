@@ -59,12 +59,7 @@ policyCheckRouter.post("/:namespace/:slug/policy/check", async (c) => {
   );
   if (!allowed) return notFound("Project", `${namespace}/${slug}`);
 
-  let body: unknown;
-  try {
-    body = await readJsonWithLimit<unknown>(c, MAX_BODY_BYTES, logger);
-  } catch {
-    return badRequest('Send JSON: { "content": "<the policy file\'s text>" }');
-  }
+  const body = await readJsonWithLimit<unknown>(c, MAX_BODY_BYTES, logger);
   if (body instanceof Response) return body;
   const { content, format } = (body ?? {}) as { content?: unknown; format?: unknown };
   if (typeof content !== "string") {

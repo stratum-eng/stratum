@@ -383,7 +383,9 @@ app.get("/api/github/installations", async (c) => {
 /** Reads `org` from a JSON or form body; "" / absent = personal account. */
 async function readTargetOrg(c: Ctx, logger: Logger): Promise<string | Response> {
   if (isJsonRequest(c)) {
-    const body = await readJsonWithLimit<{ org?: unknown }>(c, MAX_LINK_BODY_BYTES, logger);
+    const body = await readJsonWithLimit<{ org?: unknown }>(c, MAX_LINK_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (body instanceof Response) return body;
     return typeof body.org === "string" ? body.org.trim() : "";
   }

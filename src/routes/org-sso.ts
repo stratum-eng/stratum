@@ -101,11 +101,11 @@ app.put("/:slug/sso", async (c) => {
     clientSecret?: unknown;
     emailDomains?: unknown;
   };
-  // Malformed JSON must be a 400, not a rethrow into the global 500 handler;
-  // the empty-object fallback fails the required-field checks below.
-  const parsed = await readJsonWithLimit<typeof body>(c, MAX_SSO_BODY_BYTES, logger).catch(
-    () => ({}),
-  );
+  // An empty or malformed body, or JSON that is not an object, is a 400
+  // INVALID_BODY from the read itself.
+  const parsed = await readJsonWithLimit<typeof body>(c, MAX_SSO_BODY_BYTES, logger, {
+    requireObject: true,
+  });
   if (parsed instanceof Response) return parsed;
   body = parsed;
 

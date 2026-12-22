@@ -345,11 +345,9 @@ projectApp.put("/:namespace/:slug/secrets/:name", async (c) => {
   let value: unknown;
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<{ value?: unknown }>(
-      c,
-      MAX_SECRET_BODY_BYTES,
-      logger,
-    ).catch(() => ({}) as { value?: unknown });
+    const parsed = await readJsonWithLimit<{ value?: unknown }>(c, MAX_SECRET_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     value = parsed.value;
   } else {
@@ -387,7 +385,8 @@ projectApp.post("/:namespace/:slug/secrets", async (c) => {
       c,
       MAX_SECRET_BODY_BYTES,
       logger,
-    ).catch(() => ({}) as { name?: unknown; value?: unknown });
+      { requireObject: true },
+    );
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {

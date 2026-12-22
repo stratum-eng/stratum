@@ -654,6 +654,7 @@ app.post("/:slug/invites", async (c) => {
     c,
     MAX_INVITE_BODY_BYTES,
     logger,
+    { requireObject: true },
   );
   if (body instanceof Response) return body;
   if ((body.email === undefined) === (body.github === undefined)) {

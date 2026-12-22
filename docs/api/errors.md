@@ -24,7 +24,7 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 | 201 | Created |
 | 202 | Accepted — the work runs asynchronously (e.g. project/account deletion) |
 | 302 / 303 | Redirect — form-encoded requests to form-friendly endpoints redirect instead of returning JSON |
-| 400 | Bad Request |
+| 400 | Bad Request — includes a JSON body that is empty, not valid JSON, or not the object the endpoint reads (`INVALID_BODY`) |
 | 401 | Unauthorized |
 | 403 | Forbidden |
 | 404 | Not Found |
@@ -58,6 +58,16 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   successful response reports only `X-RateLimit-Limit`, not how much of it is
   left. Back off on `429` and honour `Retry-After` rather than pacing against
   a remaining count
+- `INVALID_BODY` — `400`; an endpoint that takes a JSON body got one that is
+  empty, is not valid JSON, or (where the endpoint reads fields from an object)
+  is `null`, an array, a string, a number or a boolean. The message says which
+  and never repeats what was sent. Authentication and access checks run first,
+  so a caller who may not use the endpoint still gets its `401`, `403` or
+  `404`. Endpoints whose body is optional, such as creating a workspace or
+  promoting a change to a pull request, read an empty body as `{}`, but still
+  answer malformed JSON with this code. A few surfaces keep their own error
+  shape for the same mistake: SCIM answers its `invalidSyntax` error and
+  `POST /oauth/register` answers `invalid_client_metadata`
 - `TOKEN_SCOPE_INSUFFICIENT` — a `read` token was used for a write. Returned
   `403`, checked before routing on the HTTP method, on API routes. The git
   smart-HTTP router enforces the same rule on the resolved operation (so

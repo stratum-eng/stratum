@@ -91,12 +91,7 @@ app.put("/:slug/default-policy", async (c) => {
   if ("response" in access) return access.response;
   const { org, userId, logger } = access;
 
-  let body: unknown;
-  try {
-    body = await readJsonWithLimit<unknown>(c, MAX_BODY_BYTES, logger);
-  } catch {
-    return badRequest('Send JSON: { "content": "<the default policy\'s YAML>" }');
-  }
+  const body = await readJsonWithLimit<unknown>(c, MAX_BODY_BYTES, logger);
   if (body instanceof Response) return body;
   const content =
     body !== null && typeof body === "object" && !Array.isArray(body)

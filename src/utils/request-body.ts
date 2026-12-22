@@ -1,5 +1,5 @@
 import { defaultLogger, type Logger } from "./logger";
-import { payloadTooLarge } from "./response";
+import { invalidBody, payloadTooLarge } from "./response";
 
 /** Minimal shape needed from a Hono context to read + cap a request body. */
 interface BodyLimitedContext {
@@ -7,6 +7,22 @@ interface BodyLimitedContext {
     raw: Request;
     header(name: string): string | undefined;
   };
+}
+
+/** How {@link readJsonWithLimit} treats a body that is well formed but empty, or not an object. */
+export interface ReadJsonOptions {
+  /**
+   * An empty (or whitespace-only) body reads as `{}` rather than a `400`. For
+   * a route whose every field is optional, so a client may send no body at
+   * all. Malformed JSON is still a `400`.
+   */
+  allowEmpty?: boolean;
+  /**
+   * A body that parses to `null`, an array, a string, a number or a boolean
+   * is a `400` rather than being returned. For a route that reads fields off
+   * the body, where `null.field` would otherwise throw and answer `500`.
+   */
+  requireObject?: boolean;
 }
 
 /**
@@ -17,31 +33,56 @@ interface BodyLimitedContext {
  * past the cap. A declared `Content-Length` over the ceiling is still used as
  * a cheap early reject before touching the stream at all.
  *
- * Returns the parsed body on success, or a `413` Response (the repo's
- * standard `{ error, code }` shape) ready to return directly from the route
- * handler:
+ * Returns the parsed body on success, or a Response in the repo's standard
+ * `{ error, code }` shape, ready to return directly from the route handler:
+ *
+ * - `413` `PAYLOAD_TOO_LARGE` for a body over `maxBytes`;
+ * - `400` `INVALID_BODY` for an empty body (unless `allowEmpty`), for a body
+ *   that is not valid JSON, and, with `requireObject`, for JSON that is not an
+ *   object.
  *
  * ```ts
- * const body = await readJsonWithLimit<{ files?: unknown }>(c, MAX_BYTES);
+ * const body = await readJsonWithLimit<{ files?: unknown }>(c, MAX_BYTES, logger, {
+ *   requireObject: true,
+ * });
  * if (body instanceof Response) return body;
  * ```
  *
- * Malformed JSON within the cap still throws, exactly like `c.req.json()`
- * would — callers that already wrap the call in `.catch(() => ({}))` keep
- * that fallback behavior unchanged.
+ * A body that is not JSON never throws (SI-414): before, `JSON.parse` threw and
+ * every route that did not catch it answered `500`. The `400`'s message is
+ * fixed and never quotes the body: a parser's own error text does.
+ *
+ * Without `requireObject` the parsed value is returned as it is, `null` and
+ * arrays included, so `T` should allow for them unless the route checks.
+ * With `allowEmpty`, `T`'s fields must all be optional: an empty body is `{}`.
  */
 export async function readJsonWithLimit<T>(
   c: BodyLimitedContext,
   maxBytes: number,
   logger?: Logger,
+  options: ReadJsonOptions = {},
 ): Promise<T | Response> {
   const read = await readTextWithLimit(c, maxBytes, logger);
   if (read.tooLarge) {
     return payloadTooLarge(`request body too large (max ${maxBytes} bytes)`);
   }
-  // An empty body raises the same "Unexpected end of JSON input" that
-  // `c.req.json()` would, which callers already wrap where they tolerate it.
-  return JSON.parse(read.text) as T;
+  if (read.text.trim() === "") {
+    if (options.allowEmpty) return {} as T;
+    return invalidBody("The request body is empty: send a JSON object");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.text);
+  } catch {
+    return invalidBody("The request body is not valid JSON");
+  }
+  if (
+    options.requireObject &&
+    (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+  ) {
+    return invalidBody("The request body must be a JSON object");
+  }
+  return parsed as T;
 }
 
 /**

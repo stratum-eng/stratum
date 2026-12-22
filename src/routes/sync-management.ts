@@ -185,7 +185,7 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
   const body = await readJsonWithLimit<{
     autoSyncEnabled?: unknown;
     syncFrequency?: unknown;
-  }>(c, MAX_SYNC_SETTINGS_BODY_BYTES, logger).catch(() => null);
+  }>(c, MAX_SYNC_SETTINGS_BODY_BYTES, logger);
   if (body instanceof Response) return body;
   // Checked, not cast: a string "false" is truthy, and the scheduled runner
   // reads this flag as a boolean, so saving one would switch auto-sync ON.
@@ -508,7 +508,8 @@ app.post("/projects/conflicts/:id/resolve", async (c) => {
     c,
     MAX_CONFLICT_RESOLVE_BODY_BYTES,
     logger,
-  ).catch(() => ({ strategy: undefined, resolutions: undefined }));
+    { requireObject: true },
+  );
   if (body instanceof Response) return body;
 
   const VALID_STRATEGIES = ["accept-project", "accept-workspace", "manual"] as const;

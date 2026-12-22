@@ -285,9 +285,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/merge-freeze", async (c) => {
   let frozen: boolean;
   let reasonInput: unknown;
   if (json) {
-    const parsed = await readJsonWithLimit<unknown>(c, MAX_MERGE_FREEZE_BODY_BYTES, logger).catch(
-      () => null,
-    );
+    const parsed = await readJsonWithLimit<unknown>(c, MAX_MERGE_FREEZE_BODY_BYTES, logger);
     if (parsed instanceof Response) return parsed;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return badRequest('Send a JSON object: { "frozen": true | false, "reason"?: string }');

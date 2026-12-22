@@ -229,6 +229,7 @@ app.post("/", async (c) => {
     c,
     MAX_ORG_BODY_BYTES,
     logger,
+    { requireObject: true },
   );
   if (body instanceof Response) return body;
 
@@ -337,6 +338,7 @@ app.post("/:slug/members", async (c) => {
     c,
     MAX_ORG_MEMBER_BODY_BYTES,
     logger,
+    { requireObject: true },
   );
   if (body instanceof Response) return body;
   const byId = body.userId !== undefined;
@@ -508,7 +510,9 @@ app.patch("/:slug/members/:uid", async (c) => {
     return c.json({ error: "Forbidden" }, 403);
   }
 
-  const body = await readJsonWithLimit<{ role?: unknown }>(c, MAX_ORG_MEMBER_BODY_BYTES, logger);
+  const body = await readJsonWithLimit<{ role?: unknown }>(c, MAX_ORG_MEMBER_BODY_BYTES, logger, {
+    requireObject: true,
+  });
   if (body instanceof Response) return body;
   if (body.role !== "member" && body.role !== "admin") {
     return badRequest('role must be "member" or "admin"');
@@ -660,7 +664,7 @@ app.post("/:slug/teams", async (c) => {
     name?: unknown;
     slug?: unknown;
     permissions?: unknown;
-  }>(c, MAX_TEAM_BODY_BYTES, logger);
+  }>(c, MAX_TEAM_BODY_BYTES, logger, { requireObject: true });
   if (body instanceof Response) return body;
   if (typeof body.name !== "string" || !body.name.trim()) {
     return badRequest("name is required");
@@ -858,7 +862,14 @@ app.post("/:slug/teams/:id/members", async (c) => {
     return notFound("Team", id);
   }
 
-  const body = await readJsonWithLimit<{ userId?: unknown }>(c, MAX_TEAM_MEMBER_BODY_BYTES, logger);
+  const body = await readJsonWithLimit<{ userId?: unknown }>(
+    c,
+    MAX_TEAM_MEMBER_BODY_BYTES,
+    logger,
+    {
+      requireObject: true,
+    },
+  );
   if (body instanceof Response) return body;
   if (typeof body.userId !== "string" || !body.userId.trim()) {
     return badRequest("userId is required");

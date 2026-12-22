@@ -36,7 +36,9 @@ app.post("/:namespace/:slug/workspace-cleanup", async (c) => {
     const body = await c.req.parseBody();
     enabled = body.enabled === "on" || body.enabled === "true";
   } else {
-    const body = await readJsonWithLimit<{ enabled?: unknown }>(c, 1024, logger);
+    const body = await readJsonWithLimit<{ enabled?: unknown }>(c, 1024, logger, {
+      requireObject: true,
+    });
     if (body instanceof Response) return body;
     if (typeof body.enabled !== "boolean") return badRequest("enabled must be true or false");
     enabled = body.enabled;

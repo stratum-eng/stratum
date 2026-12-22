@@ -234,9 +234,9 @@ app.post("/:namespace/:slug/issues", async (c) => {
   let body: { title?: unknown; body?: unknown; linkedChangeId?: unknown; labels?: unknown };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_ISSUE_BODY_BYTES, logger).catch(
-      () => ({}),
-    );
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_ISSUE_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {
@@ -476,7 +476,7 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
     addLabels?: unknown;
     removeLabels?: unknown;
     ifUpdatedAt?: unknown;
-  }>(c, MAX_ISSUE_UPDATE_BODY_BYTES, logger).catch(() => ({}) as Record<string, unknown>);
+  }>(c, MAX_ISSUE_UPDATE_BODY_BYTES, logger, { requireObject: true });
   if (body instanceof Response) return body;
 
   const updates: {
@@ -705,9 +705,9 @@ app.post("/:namespace/:slug/issues/:number/comments", async (c) => {
   let body: { body?: unknown };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_COMMENT_BODY_BYTES, logger).catch(
-      () => ({}),
-    );
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_COMMENT_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {

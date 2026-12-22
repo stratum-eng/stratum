@@ -217,9 +217,9 @@ app.post("/:namespace/:slug/webhooks", async (c) => {
   let body: { url?: unknown; events?: unknown };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_WEBHOOK_BODY_BYTES, logger).catch(
-      () => ({}),
-    );
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_WEBHOOK_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {
