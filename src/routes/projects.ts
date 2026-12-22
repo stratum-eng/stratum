@@ -8,11 +8,10 @@ import {
   SINGLE_CREATION_HOLD_TTL_MS,
 } from "../billing/private-project-gauge";
 import {
-  checkPrivateSourceAccess,
   PRIVATE_SOURCE_MESSAGE,
   PRIVATE_SOURCE_REFUSED,
+  resolveImportSourceAccess,
 } from "../github/private-source";
-import { parseGitHubRepo as parseGitHubRepoStrict } from "../github/remote";
 import {
   importRateLimitMiddleware,
   rateLimitMiddleware,
@@ -941,9 +940,14 @@ app.post(
         // private repository looks missing to a credential that can't see it.
         // Checked before anything is created, so a refusal leaves nothing.
         let sourcePrivate = false;
-        const githubSource = parseGitHubRepoStrict(body.url);
-        if (githubSource && (sourceVisibility === "private" || sourceVisibility === "not_found")) {
-          const access = await checkPrivateSourceAccess(c.env, githubSource, owner, logger);
+        const access = await resolveImportSourceAccess(
+          c.env,
+          body.url,
+          sourceVisibility,
+          owner,
+          logger,
+        );
+        if (!access.success || access.data.sourcePrivate) {
           if (!access.success) {
             await releaseImportLock(c.env.STATE, namespace, slug, logger);
             const refused = access.error.code === PRIVATE_SOURCE_REFUSED;

@@ -46,7 +46,8 @@ project is imported into. The full message says what to do: "Install the
 Stratum GitHub App on it, link the installation at /github/app/setup, then
 import again." A private repository also becomes a private project: asking for
 a public one is refused with "This GitHub repository is private, so its project
-has to be private too."
+has to be private too." A bulk import gives the same messages, for the one
+repository they apply to; the rest of the batch goes ahead.
 
 ### "Policy file .stratum/policy.yaml is present but invalid (...); merges are blocked until it is fixed."
 
