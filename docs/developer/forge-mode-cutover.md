@@ -213,6 +213,11 @@ For production add `--production`. For step 7 add `--change <change id>`.
   names each rule's `ruleset_id`). If one other than Protect Main carries it,
   its bypass list is checked the same way as Protect Main's: empty and
   `"never"` at step 1, only the App at step 4.
+- Step 4 also checks the force-push layout (SI-400): a ruleset named
+  **Block force pushes on main**, active on `main`, holding
+  `non_fast_forward` with an empty bypass list, and no `non_fast_forward`
+  rule left in Protect Main. Force pushes blocked only inside Protect Main
+  fail, because the App's bypass covers them there.
 - Step 7 with `--change` also checks that the `stratum/checks/<change id>`
   branch is gone: GitHub answers 404 for it while it can read `main`. A
   branch still there fails.
@@ -220,7 +225,7 @@ For production add `--production`. For step 7 add `--change <change id>`.
 What it does not check, and prints as `by hand`: the boxes only a person can
 tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
 second maintainer), the App id against the App's settings page, the
-break-glass runbook's lock item, `stratum policy check` (step 3), the saved
+break-glass runbook's section for our mirror, `stratum policy check` (step 3), the saved
 files from steps 1 and 6, and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
 the repository's owner, the App's permissions and events are by hand too. So
@@ -498,6 +503,21 @@ This runs before the mirror is turned on, not after as in SI-292's list. The
 frozen ruleset from step 1 refuses every update to `main`, so the mirror's
 pushes would fail until the App is allowed.
 
+After this step `main` is protected by two rulesets, and only the first has a
+bypass list:
+
+| Ruleset | Rules | Bypass list |
+|---|---|---|
+| Protect Main | Restrict deletions, Restrict updates, Require a pull request, Require status checks | Stratum's App, **Always** |
+| Block force pushes on main | Block force pushes, nothing else | Empty |
+
+A bypass covers every rule in its ruleset. So the force-push block must not
+sit in Protect Main: there the App's bypass would cover it, and so would the
+maintainer's team that the
+[break-glass runbook](../runbooks/break-glass-self-hosting.md) adds to Protect
+Main during an incident. The mirror never force-pushes, so the separate
+ruleset costs it nothing.
+
 1. Find the App's id. The Protect Main ruleset already names it as the
    `integration_id` of the `stratum/evaluation` check, which Stratum's App
    posts. Confirm it against the App ID on the App's settings page:
@@ -508,25 +528,17 @@ pushes would fail until the App is allowed.
    echo "$APP_ID"
    ```
 
-2. Make the App the only bypass actor on Protect Main, with bypass mode
-   **Always**:
+2. Block force pushes in a ruleset of its own, **Block force pushes on main**,
+   with an empty bypass list. Create it if the repository doesn't have it yet
+   (the dry run's setup script creates it on the scratch repository); if it is
+   there, read it instead:
 
    ```bash
-   gh api "repos/$REPO/rulesets/$RULESET_ID" > protect-main-frozen.json
-   jq --argjson app "$APP_ID" '{name, target, enforcement, conditions, rules,
-        bypass_actors: [{"actor_id": $app, "actor_type": "Integration", "bypass_mode": "always"}]}' \
-     protect-main-frozen.json \
-     | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
-   ```
-
-3. Block force pushes in a ruleset of its own, with no bypass. A bypass covers
-   every rule in its ruleset, so this rule must not share one with the App's
-   bypass. The mirror never force-pushes, so this costs it nothing:
-
-   ```bash
-   gh api -X POST "repos/$REPO/rulesets" --input - <<'EOF'
+   FORCE_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Block force pushes on main") | .id')
+   if [ -z "$FORCE_ID" ]; then
+     gh api -X POST "repos/$REPO/rulesets" --input - <<'EOF'
    {
-     "name": "Block force pushes",
+     "name": "Block force pushes on main",
      "target": "branch",
      "enforcement": "active",
      "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
@@ -534,10 +546,33 @@ pushes would fail until the App is allowed.
      "bypass_actors": []
    }
    EOF
+     FORCE_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Block force pushes on main") | .id')
+   fi
+   gh api "repos/$REPO/rulesets/$FORCE_ID" --jq '{enforcement, rules: [.rules[].type], bypass_actors}'
+   # {"enforcement":"active","rules":["non_fast_forward"],"bypass_actors":[]}
    ```
 
-4. Write the new arrangement into the break-glass runbook's "exact
-   branch-lock exception" item: its step 2 depends on it.
+   If an existing one answers anything else, fix it on its settings page to
+   match the body above before going on.
+
+3. Make the App the only bypass actor on Protect Main, with bypass mode
+   **Always**, and take the force-push block out of Protect Main if it holds
+   one, so the App's bypass covers no force push. This runs after item 2, so
+   force pushes stay blocked throughout:
+
+   ```bash
+   gh api "repos/$REPO/rulesets/$RULESET_ID" > protect-main-frozen.json
+   jq --argjson app "$APP_ID" '{name, target, enforcement, conditions,
+        rules: [.rules[] | select(.type != "non_fast_forward")],
+        bypass_actors: [{"actor_id": $app, "actor_type": "Integration", "bypass_mode": "always"}]}' \
+     protect-main-frozen.json \
+     | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
+   ```
+
+4. Check that the break-glass runbook's section
+   [Our mirror: stratum-eng/stratum](../runbooks/break-glass-self-hosting.md#our-mirror-stratum-engstratum)
+   still matches what is on GitHub now: the two rulesets, their ids and the
+   maintainer team. Its step 2 depends on it.
 
 **Check:**
 
@@ -546,16 +581,25 @@ gh api "repos/$REPO/rules/branches/main" --jq '[.[].type] | sort'
 # ["deletion","non_fast_forward","pull_request","required_status_checks","update"]
 gh api "repos/$REPO/rulesets/$RULESET_ID" --jq '.bypass_actors, .current_user_can_bypass'
 # only the App, and "never" for Jordan
+gh api "repos/$REPO/rulesets/$RULESET_ID" --jq '[.rules[].type] | index("non_fast_forward")'
+# null: Protect Main holds no force-push block
+gh api "repos/$REPO/rules/branches/main" --jq '.[] | select(.type == "non_fast_forward") | .ruleset_id'
+# the id of "Block force pushes on main" only
 ```
+
+`npm run cutover:check -- step-4` checks the same, and fails with a pointer to
+this step when force pushes are blocked only inside Protect Main, when Protect
+Main still holds the block, or when **Block force pushes on main** is missing,
+has a bypass actor, is not active or does not apply to `main`.
 
 That the App can push is proven by the first mirror push of a merge, in step 7.
 
-**Rollback:** delete the force-push ruleset and put back the frozen ruleset,
-which leaves `main` locked for everyone as in step 1:
+**Rollback:** put back the frozen ruleset, which leaves `main` locked for
+everyone as in step 1. Leave **Block force pushes on main** in place: it only
+stops force pushes, which nobody makes in layer mode either, and step 1's
+rollback doesn't need it gone.
 
 ```bash
-FORCE_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Block force pushes") | .id')
-gh api -X DELETE "repos/$REPO/rulesets/$FORCE_ID"
 jq '{name, target, enforcement, conditions, rules, bypass_actors}' protect-main-frozen.json \
   | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
 ```
@@ -868,8 +912,9 @@ npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
 ```
 
 - The first command prints the plan and writes nothing: the Protect Main
-  ruleset it would create, the policy entries it would commit, and the staging
-  import request, each in full.
+  ruleset it would create, the **Block force pushes on main** ruleset, the
+  policy entries it would commit, and the staging import request, each in
+  full.
 - The ruleset is production's Protect Main, read with `gh`, with the staging
   App's id as the `integration_id` of `stratum/evaluation`. Production's
   ruleset id, source, links and bypass list are left out, and so is any rule
@@ -880,13 +925,16 @@ npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
   `.stratum/policy.yaml` stays as it is.
 - With `--apply` it commits the entries to a new branch,
   `cutover-dry-run-policy`, fast-forwards the scratch repository's `main` to
-  that commit, then creates the ruleset, in that order because the ruleset
-  stops direct updates to `main`. It uses your own `gh` sign-in on github.com.
+  that commit, then creates Protect Main and **Block force pushes on main**
+  (non-fast-forward pushes only, empty bypass list, as step 4 leaves
+  production), in that order because Protect Main stops direct updates to
+  `main`. Step 4 then finds the force-push ruleset in place. It uses your own `gh` sign-in on github.com.
   Then it prints the import command; run that in the shell from
   [Set up the shell](#set-up-the-shell), with your staging token in
   `$STRATUM_AUTH`.
-- Run it again and it finds the ruleset and the entries in place and writes
-  nothing. A Protect Main ruleset already there counts as in place only when
+- Run it again and it finds the rulesets and the entries in place and writes
+  nothing. A **Block force pushes on main** ruleset already there must match
+  the planned one the same way, or it stops. A Protect Main ruleset already there counts as in place only when
   it matches the planned one: target, enforcement, the branches it applies
   to, an empty bypass list, and every rule with its parameters, including each
   required status check and its App. If it differs in any of these, or the

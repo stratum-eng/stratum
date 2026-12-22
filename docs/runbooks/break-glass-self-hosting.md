@@ -42,7 +42,9 @@ Prepare these while everything works. During an incident it is too late.
 | A Cloudflare API token that can deploy the Worker | Offline: a hardware-backed password manager or a sealed envelope. **Not** in a repository, CI, or a chat tool | Scoped to the one account, with only the permissions `wrangler deploy` and `wrangler d1 migrations apply` need. Give it an expiry and rotate it at each rehearsal. *Verify in rehearsal* that the scope is sufficient and no wider. |
 | The Cloudflare account ID | With the token | Not a secret, but you need it. |
 | A maintainer with admin rights on the GitHub mirror repository | GitHub | Needed to lift and restore the branch lock. Use an account with a second factor. |
-| The exact branch-lock exception for this mirror, written down | With this runbook | Step 2 depends on how the mirror is protected: classic protection or rulesets, a personal or an organization repository, required pull requests or status checks, organization-level rulesets. Work out at a rehearsal which settings step 2 changes on your mirror and record them, so nobody derives it during an incident. If an organization-level ruleset applies to the mirror, an organization owner must be reachable too; better, keep the mirror out of organization-wide rulesets and give it its own. |
+| The exact branch-lock exception for this mirror, written down | With this runbook | Step 2 depends on how the mirror is protected: classic protection or rulesets, a personal or an organization repository, required pull requests or status checks, organization-level rulesets. Work out at a rehearsal which settings step 2 changes on your mirror and record them, so nobody derives it during an incident. If an organization-level ruleset applies to the mirror, an organization owner must be reachable too; better, keep the mirror out of organization-wide rulesets and give it its own. For `stratum-eng/stratum` it is written down in [Our mirror: stratum-eng/stratum](#our-mirror-stratum-engstratum). |
+| A team whose only member is the maintainer (`stratum-eng/stratum` only) | GitHub, in the `stratum-eng` organization | An organization owner creates it and records its slug and id in [Our mirror: stratum-eng/stratum](#our-mirror-stratum-engstratum). Step 2 adds it to a bypass list, which takes teams, not single people. |
+| A check of the organization's rulesets (`stratum-eng/stratum` only) | GitHub, the `stratum-eng` organization's **Settings → Rules → Rulesets** | An organization owner confirms that no organization-level ruleset targets `stratum-eng/stratum`, and repeats it after any change to the organization's rulesets. On Dec 22, 2026 the organization's rulesets could not be read (see the section below). If one does target the mirror, only an organization owner can make step 2's exception in it, so one must be reachable during an incident. |
 | A Stratum admin for the project | Stratum | The project's owner, or an owner or admin of its organization. They run the resync. |
 | A personal Stratum API token with the `read_write` scope, or a browser session | The admin's password manager | An OAuth grant (MCP, the CLI's sign-in) cannot run a resync. |
 | A clone of the mirror repository on the maintainer's machine | Local disk | With `npm ci` already run. An incident is a bad time to find that a dependency registry is also down. |
@@ -50,6 +52,146 @@ Prepare these while everything works. During an incident it is too late.
 The deploy token is the most dangerous item in this table: it can replace the
 running Worker. Keep it offline, give it to as few people as possible, and
 record each use in the [incident log](#8-record-the-incident).
+
+## Our mirror: stratum-eng/stratum
+
+The exact step 2 and step 4 for Stratum's own mirror, `stratum-eng/stratum`, as
+it will be once the [forge mode cutover](../developer/forge-mode-cutover.md)
+has run. Until then the project is in layer mode: changes merge on GitHub, and
+this runbook does not apply to it.
+
+### What GitHub showed on Dec 22, 2026
+
+Read with `gh api`, GET only, before the cutover:
+
+| Read | Answer |
+|---|---|
+| `repos/stratum-eng/stratum/rulesets?includes_parents=true` (with `includes_parents=true` the list also holds rulesets the repository inherits from its organization; without it GitHub leaves them out) | One ruleset: **Protect Main**, id `15895672`, source the repository itself, target `branch`, enforcement `active`, on `~DEFAULT_BRANCH`. |
+| `repos/stratum-eng/stratum/rulesets/15895672` | Rules: `deletion`, `pull_request` (0 approvals, squash only), `required_status_checks` (`stratum/evaluation` from Stratum's App, id `5588151`; `Lint`, `Type Check`, `Unit Tests`, `Integration Tests` from GitHub Actions, id `15368`). No `non_fast_forward` and no `update` rule. Bypass list: the **Repository admin** role, bypass mode **For pull requests only**. |
+| `repos/stratum-eng/stratum/rules/branches/main` | The same three rules, each from ruleset `15895672`. No rule comes from an organization ruleset. |
+| `repos/stratum-eng/stratum/branches/main/protection` | Refused (`403`, the reading session's GitHub access could not read it). The branch summary (`branches/main`) shows `protected: true` with `protection.enabled: false`: no classic branch protection, the ruleset alone protects `main`. |
+| `orgs/stratum-eng/rulesets` | Refused (`403`): the reading session could not read organization endpoints. So organization-level rulesets are unconfirmed; an organization owner checks them (see the table above). |
+| `repos/stratum-eng/stratum/teams` | Refused (`403`). No team for break-glass is known; the name below is a placeholder. |
+
+Today a direct push to `main` is refused for everyone, force pushes included,
+because Protect Main requires a pull request and the admin role may bypass it
+only through one.
+
+### After the cutover
+
+The cutover's step 1 adds **Restrict updates** to Protect Main and empties its
+bypass list; its step 4 makes Stratum's App the only bypass actor and keeps
+force pushes in a ruleset of their own:
+
+| Ruleset | Rules | Bypass list | Break-glass step 2 |
+|---|---|---|---|
+| Protect Main (`15895672` on Dec 22, 2026) | `deletion`, `update`, `pull_request`, `required_status_checks` | Stratum's App, **Always** | Add the maintainer's team, **Always** |
+| Block force pushes on main (id: read it after the cutover) | `non_fast_forward` only | Empty | Never touched |
+
+Protect Main is the only ruleset that restricts updates or requires a pull
+request or status checks, so it is the only one that needs the team. If
+another active ruleset that targets `main` and requires a pull request or
+status checks appears, it needs the same bypass: list them with the
+`rules/branches/main` read below. If an organization-level ruleset targets
+the mirror, an organization owner has to act, as step 2 says under
+**Organization-level rulesets**.
+
+The team: `<team-slug>`, id `<team-id>`, in the `stratum-eng` organization,
+with the maintainer as its only member. **Not created yet: placeholder.** An
+organization owner creates it before the cutover and writes its slug and id
+here.
+
+### Step 2 for stratum-eng/stratum
+
+Signed in to `gh` as a repository admin (only an admin can edit a ruleset, and
+GitHub shows the bypass list only to someone who can). Nothing here passes a
+token on the command line: `gh` uses its own sign-in.
+
+```bash
+REPO=stratum-eng/stratum
+TEAM_SLUG='<team-slug>'                  # the team above
+PROTECT_MAIN_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Protect Main") | .id')
+FORCE_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Block force pushes on main") | .id')
+TEAM_ID=$(gh api "orgs/stratum-eng/teams/$TEAM_SLUG" --jq .id)
+echo "Protect Main $PROTECT_MAIN_ID, force-push ruleset $FORCE_ID, team $TEAM_ID"
+
+# Before any change: every rule on main and the ruleset it comes from. Expect
+# non_fast_forward from $FORCE_ID only, and the rest from $PROTECT_MAIN_ID.
+gh api "repos/$REPO/rules/branches/main" --jq '.[] | "\(.type) \(.ruleset_id)"'
+
+# Write down Protect Main as it is: step 4 compares with it.
+gh api "repos/$REPO/rulesets/$PROTECT_MAIN_ID" > protect-main-before-incident.json
+
+# Add the team to Protect Main's bypass list, bypass mode always, but only if
+# the force-push block is in its own ruleset: otherwise the team's bypass would
+# cover force pushes too. The check refuses unless "Block force pushes on main"
+# is active with non_fast_forward as its only rule and an empty bypass list, and
+# Protect Main holds no non_fast_forward rule, and GitHub applies the block to main.
+FORCE_OK=$( [ -n "$FORCE_ID" ] && gh api "repos/$REPO/rulesets/$FORCE_ID" \
+  --jq '(.enforcement == "active") and ([.rules[].type] == ["non_fast_forward"]) and (.bypass_actors == [])' )
+PROTECT_HAS_FORCE=$(jq '[.rules[].type] | index("non_fast_forward") != null' protect-main-before-incident.json)
+# And GitHub's own answer for main: non_fast_forward applies to it, and comes
+# from that ruleset alone.
+MAIN_FORCE_FROM_IT=$( [ -n "$FORCE_ID" ] && gh api "repos/$REPO/rules/branches/main" \
+  | jq --argjson f "$FORCE_ID" '[.[] | select(.type == "non_fast_forward") | .ruleset_id] | unique == [$f]' )
+if [ "$FORCE_OK" = "true" ] && [ "$PROTECT_HAS_FORCE" = "false" ] && [ "$MAIN_FORCE_FROM_IT" = "true" ]; then
+  jq --argjson team "$TEAM_ID" '{name, target, enforcement, conditions, rules,
+       bypass_actors: (.bypass_actors + [{"actor_id": $team, "actor_type": "Team", "bypass_mode": "always"}])}' \
+    protect-main-before-incident.json \
+    | gh api -X PUT "repos/$REPO/rulesets/$PROTECT_MAIN_ID" --input -
+else
+  echo "STOP: the force-push block is not in a ruleset of its own. Read the paragraph below before going on."
+fi
+```
+
+**Check:** Protect Main lists the App and the team, and nothing in
+**Block force pushes on main** changed:
+
+```bash
+gh api "repos/$REPO/rulesets/$PROTECT_MAIN_ID" --jq '.bypass_actors'
+gh api "repos/$REPO/rulesets/$FORCE_ID" --jq '{enforcement, rules: [.rules[].type], bypass_actors}'
+# {"enforcement":"active","rules":["non_fast_forward"],"bypass_actors":[]}
+```
+
+If the block printed **STOP**, `FORCE_ID` is empty, or `rules/branches/main` shows `non_fast_forward` from
+Protect Main, stop: the force-push block is not in a ruleset of its own, and
+the team's bypass would cover it. Create **Block force pushes on main** first,
+as the cutover's step 4, item 2 does, then take `non_fast_forward` out of
+Protect Main as its item 3 does, and only then add the team.
+
+The team's bypass also covers Protect Main's **Restrict deletions**: the
+maintainer pushes the fix and nothing else, and never deletes the branch.
+
+### Step 4 for stratum-eng/stratum
+
+Remove the team from Protect Main, keeping every other entry:
+
+```bash
+gh api "repos/$REPO/rulesets/$PROTECT_MAIN_ID" > protect-main-during-incident.json
+jq --argjson team "$TEAM_ID" '{name, target, enforcement, conditions, rules,
+     bypass_actors: [.bypass_actors[] | select(.actor_type != "Team" or .actor_id != $team)]}' \
+  protect-main-during-incident.json \
+  | gh api -X PUT "repos/$REPO/rulesets/$PROTECT_MAIN_ID" --input -
+```
+
+**Check:** the bypass list is the one written down in step 2 again (only the
+App), and the rules are unchanged:
+
+```bash
+diff <(jq -S '.bypass_actors, [.rules[].type]' protect-main-before-incident.json) \
+     <(gh api "repos/$REPO/rulesets/$PROTECT_MAIN_ID" | jq -S '.bypass_actors, [.rules[].type]') \
+  && echo "Protect Main restored"
+```
+
+Then confirm that a push from the maintainer's account is refused, as step 4
+says. *Verify in rehearsal* that GitHub takes a team as a bypass actor on this
+repository's ruleset with these commands.
+
+**If the resync is refused** and the one force push in
+[If the resync is refused](#if-the-resync-is-refused) is needed, the same team
+goes on the bypass list of **Block force pushes on main** too, for that push
+only, and comes off at once, with the same two `jq` filters applied to
+`$FORCE_ID` in place of `$PROTECT_MAIN_ID`.
 
 ## Procedure
 
@@ -149,7 +291,9 @@ possible.
    - **Classic branch protection:** add the maintainer to **Restrict who can
      push to matching branches**. Leave **Allow force pushes** off.
    - **Rulesets:** a bypass covers every rule in its ruleset, and the bypass
-     list takes roles, teams and apps, not single people. So check first that
+     list takes roles, teams and apps, not single people. For
+     `stratum-eng/stratum`, follow
+     [Our mirror: stratum-eng/stratum](#our-mirror-stratum-engstratum). Check first that
      **Block force pushes** is in a different ruleset from the one that
      restricts updates. If one ruleset holds both, create a second ruleset
      that targets the default branch, holds only **Block force pushes**, and

@@ -3,11 +3,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  blocksForcePushes,
   type CheckDeps,
   type CheckReport,
   cutoverLogRows,
   exitCodeFor,
+  FORCE_PUSH_RULESET,
   fnmatchRegExp,
+  forcePushRuleset,
   formatReport,
   type GhRun,
   ghEnvironment,
@@ -1285,7 +1288,7 @@ function stepWorld(target: Target): World {
       200,
       [
         { id: 1, name: "Protect Main" },
-        { id: 2, name: "Block force pushes" },
+        { id: 2, name: FORCE_PUSH_RULESET },
       ],
     ],
     [`${repo}/rulesets/2`]: [
@@ -1642,7 +1645,7 @@ describe("step checks", () => {
     expect(failures(report).map((line) => line.split(":")[0])).toEqual([
       "Rules on main",
       "Protect Main bypass",
-      "Block force pushes ruleset",
+      "Block force pushes on main ruleset",
     ]);
   });
 
@@ -1663,8 +1666,110 @@ describe("step checks", () => {
     ];
     const { report } = await run("step-4", target, w);
     expect(
-      report.results.find((result) => result.check === "Block force pushes ruleset"),
+      report.results.find((result) => result.check === "Block force pushes on main ruleset"),
     ).toMatchObject({ status: "fail", detail: expect.stringContaining("does not apply to main") });
+  });
+
+  it("step-4: force pushes blocked only inside Protect Main fail, pointing to the runbook (SI-400)", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const app = [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }];
+    const withForce = (rules: unknown[]) => [...rules, { type: "non_fast_forward" }];
+    // The layout the issue describes: the App bypass on a Protect Main that holds the block.
+    const inside = protectMain({ bypass_actors: app });
+    inside.rules = withForce(inside.rules as unknown[]);
+    w.github[`${repo}/rulesets/1`] = [200, inside];
+    w.github[`${repo}/rulesets?per_page=100`] = [200, [{ id: 1, name: "Protect Main" }]];
+    w.github[`${repo}/rules/branches/main`] = [
+      200,
+      ["deletion", "non_fast_forward", "pull_request", "required_status_checks", "update"].map(
+        (type) => ({ type, ruleset_id: 1 }),
+      ),
+    ];
+    const only = await run("step-4", target, w, { token: undefined });
+    expect(failures(only.report)).toEqual([
+      expect.stringMatching(
+        /^Block force pushes on main ruleset: not found: force pushes are blocked only inside Protect Main, where the App's bypass covers them\..*docs\/developer\/forge-mode-cutover\.md, step 4, items 2 and 3/,
+      ),
+      expect.stringMatching(
+        /^Protect Main has no force-push rule: Protect Main carries non_fast_forward.*docs\/developer\/forge-mode-cutover\.md, step 4, item 3/,
+      ),
+    ]);
+    expect(
+      only.report.results.find((r) => r.check === "Block force pushes on main ruleset"),
+    ).toMatchObject({ source: "Step 4, item 2" });
+    expect(exitCodeFor(only.report.results)).toBe(1);
+
+    // The separate ruleset alone is not enough while Protect Main still holds the rule.
+    const both = stepWorld(target);
+    both.github[`${repo}/rulesets/1`] = [200, inside];
+    expect(failures((await run("step-4", target, both, { token: undefined })).report)).toEqual([
+      expect.stringMatching(/^Protect Main has no force-push rule: /),
+    ]);
+
+    // A separate, empty-bypass force-push ruleset and a Protect Main without the rule pass.
+    const split = stepWorld(target);
+    split.github[`${repo}/rulesets/1`] = [200, protectMain({ bypass_actors: app })];
+    split.github[`${repo}/rulesets/2`] = [200, { id: 2, ...forcePushRuleset() }];
+    const ok = await run("step-4", target, split, { token: undefined });
+    expect(failures(ok.report)).toEqual([]);
+    expect(
+      ok.report.results.filter(
+        (r) =>
+          r.check === "Block force pushes on main ruleset" ||
+          r.check === "Protect Main has no force-push rule",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        status: "pass",
+        detail: "active on main, non_fast_forward, no bypass",
+      }),
+      expect.objectContaining({ status: "pass" }),
+    ]);
+
+    // The separate ruleset with any bypass actor fails.
+    split.github[`${repo}/rulesets/2`] = [
+      200,
+      { id: 2, ...forcePushRuleset(), bypass_actors: app },
+    ];
+    expect(failures((await run("step-4", target, split, { token: undefined })).report)).toEqual([
+      expect.stringMatching(/^Block force pushes on main ruleset: .*1 bypass actors/),
+    ]);
+  });
+
+  it("step-4: with no force-push rule anywhere, says to create the ruleset (SI-400)", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/rulesets/1`] = [
+      200,
+      protectMain({
+        bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+      }),
+    ];
+    w.github[`${repo}/rulesets?per_page=100`] = [200, [{ id: 1, name: "Protect Main" }]];
+    const { report } = await run("step-4", target, w, { token: undefined });
+    expect(
+      report.results.find((r) => r.check === "Block force pushes on main ruleset"),
+    ).toMatchObject({
+      status: "fail",
+      detail: expect.stringContaining("step 4, item 2"),
+    });
+  });
+
+  it("the force-push ruleset blocks only force pushes, on main, with no bypass", () => {
+    const body = forcePushRuleset();
+    expect(body).toMatchObject({
+      name: FORCE_PUSH_RULESET,
+      target: "branch",
+      enforcement: "active",
+      bypass_actors: [],
+      rules: [{ type: "non_fast_forward" }],
+    });
+    expect(rulesetCoversMain(body)).toBe(true);
+    expect(blocksForcePushes(body)).toBe(true);
+    expect(blocksForcePushes(protectMain())).toBe(false);
   });
 
   it("steps 1 and 4: a ruleset reply without bypass_actors is by hand, not a pass", async () => {
@@ -1689,7 +1794,7 @@ describe("step checks", () => {
     w.github[`${repo}/rulesets/2`] = [200, forcePush];
     const four = await run("step-4", target, w);
     expect(failures(four.report)).toEqual([]);
-    for (const check of ["Protect Main bypass", "Block force pushes ruleset"]) {
+    for (const check of ["Protect Main bypass", "Block force pushes on main ruleset"]) {
       expect(four.report.results.find((r) => r.check === check)).toMatchObject({
         status: "by hand",
         detail: expect.stringContaining("no bypass_actors list"),
@@ -1700,7 +1805,7 @@ describe("step checks", () => {
     const off = await run("step-4", target, w);
     expect(failures(off.report)).toEqual([
       expect.stringMatching(
-        /^Block force pushes ruleset: .*bypass actors not shown, does not apply to main$/,
+        /^Block force pushes on main ruleset: .*bypass actors not shown, does not apply to main$/,
       ),
     ]);
   });
@@ -1798,14 +1903,16 @@ describe("step checks", () => {
     const { report } = await run("step-4", target, w, { token: undefined });
     expect(failures(report)).toEqual([]);
     expect(report.results.some((r) => r.check === "Check run")).toBe(false);
-    expect(report.results.find((r) => r.check === "Block force pushes ruleset")).toMatchObject({
+    expect(
+      report.results.find((r) => r.check === "Block force pushes on main ruleset"),
+    ).toMatchObject({
       status: "by hand",
       detail: expect.stringContaining("[z-a]"),
     });
     // Still a fail when something else is wrong with it.
     force.enforcement = "disabled";
     expect(failures((await run("step-4", target, w)).report)).toEqual([
-      expect.stringMatching(/^Block force pushes ruleset: .*a ref pattern can't be read$/),
+      expect.stringMatching(/^Block force pushes on main ruleset: .*a ref pattern can't be read$/),
     ]);
   });
 
