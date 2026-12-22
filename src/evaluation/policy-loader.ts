@@ -181,6 +181,16 @@ async function readBaseFile(
   }
 }
 
+/**
+ * What reading an organization's default policy produced (SI-388): none set,
+ * its YAML text, or a read that failed and so says nothing about it.
+ */
+export type OrgDefaultPolicyRead =
+  { status: "none" } | { status: "found"; content: string } | { status: "failed"; reason: string };
+
+/** The words a configError uses for an organization's default policy. */
+export const ORG_DEFAULT_POLICY_NAME = "Your organization's default policy";
+
 /** The files {@link loadPolicy} reads off the base branch. */
 const POLICY_YAML_PATH = ".stratum/policy.yaml";
 const POLICY_JSON_PATH = "stratum.config.json";
@@ -229,6 +239,12 @@ export async function loadPolicy(
      * project costs tens of MB in a 128 MB isolate, and this used to make two.
      */
     artifacts?: ArtifactsNamespace;
+    /**
+     * The project's organization's default policy (SI-388), read only when the
+     * base branch has no policy file at all. Absent for a project outside any
+     * organization, which then keeps the defaults as before.
+     */
+    orgDefault?: () => Promise<OrgDefaultPolicyRead>;
   } = {},
 ): Promise<EvalPolicy> {
   const native =
@@ -302,13 +318,72 @@ export async function loadPolicy(
     });
   }
 
+  if (policy !== undefined) {
+    policy = { ...policy, source: "repository" };
+  } else if (absent && options.orgDefault !== undefined) {
+    // Only where the repository has no policy file: its own file always wins
+    // entirely, and the two are never merged.
+    policy = await orgDefaultPolicy(options.orgDefault, logger, providers, stepNames);
+  }
+
   const base: EvalPolicy = policy ?? {
     ...DEFAULT_POLICY,
     evaluators: [{ type: "diff" }],
-    ...(absent ? { absent: true as const } : {}),
+    ...(absent ? { absent: true as const, source: "none" as const } : {}),
   };
   const withCi = attachCiConfig(base, ciFile, ci, repositoryReadable, logger);
   return attachReviewFile(withCi, readFile, logger);
+}
+
+/**
+ * The organization's default policy, parsed with the very rules a repository
+ * file is (SI-388), so it can do nothing a repository file can't: the same
+ * evaluator limits, the same provider allowlist and the same check names.
+ *
+ * One that is set but can't be read, or no longer parses (an operator removed
+ * the provider it names, say), fails the merge gate closed exactly as a broken
+ * repository file does: the gates the org's admins meant to apply are not
+ * quietly dropped for the permissive defaults. `deploys` never comes from a
+ * default: a deploy target belongs to one repository.
+ */
+async function orgDefaultPolicy(
+  read: () => Promise<OrgDefaultPolicyRead>,
+  logger: Logger,
+  providers: LlmProviderCatalog,
+  stepNames: ReadonlySet<string> | null,
+): Promise<EvalPolicy | undefined> {
+  let found: OrgDefaultPolicyRead;
+  try {
+    found = await read();
+  } catch (e) {
+    found = { status: "failed", reason: e instanceof Error ? e.message : String(e) };
+  }
+  if (found.status === "none") return undefined;
+  if (found.status === "failed") {
+    logger.error("Org default policy unreadable — failing merge gate closed", undefined, {
+      reason: found.reason,
+    });
+    return {
+      ...DEFAULT_POLICY,
+      evaluators: [{ type: "diff" }],
+      configError: `${ORG_DEFAULT_POLICY_NAME} could not be read; merges are blocked until it can be.`,
+      source: "org_default",
+    };
+  }
+  const parsed = parsePolicyContent(found.content, "yaml", logger, providers, stepNames);
+  if (parsed.status === "malformed") {
+    logger.error("Malformed org default policy — failing merge gate closed", undefined, {
+      reason: parsed.reason,
+    });
+    return {
+      ...DEFAULT_POLICY,
+      evaluators: [{ type: "diff" }],
+      configError: `${ORG_DEFAULT_POLICY_NAME} is invalid (${parsed.reason}); merges are blocked until an organization admin fixes it.`,
+      source: "org_default",
+    };
+  }
+  const { deploys: _deploys, deployRejections: _rejections, ...gates } = parsed.policy;
+  return { ...gates, source: "org_default" };
 }
 
 /**
@@ -523,6 +598,10 @@ export function parsePolicyContent(
       evaluateOnPush: _rawEvaluateOnPush,
       // Rebuilt below: only the two known values are kept (SI-22).
       promotion: _rawPromotion,
+      // Loader-only (SI-228, SI-388): whether the base had a policy file, and
+      // where the gates came from, are never a policy file's to assert.
+      absent: _rawAbsent,
+      source: _rawSource,
       ...policy
     } = {
       ...DEFAULT_POLICY,

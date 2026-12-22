@@ -17,6 +17,7 @@ import { deleteGaugeCharges } from "./gauge-index";
 import { artifactsRepoNameFromRemote, deleteStagedTrees } from "./git-ops";
 import { deleteIdentitiesForUser } from "./identities";
 import { deleteOAuthDataForUser } from "./oauth";
+import { deleteOrgDefaultPolicy, orgDefaultPolicyKey } from "./org-default-policy";
 import { withdrawInvitesSentBy } from "./org-invites";
 import { repoViewCachePrefixes } from "./repo-view-cache";
 import { deleteAllUserSessions } from "./sessions";
@@ -1227,6 +1228,14 @@ async function resolveOrgOwnership(
       meterName,
     });
     return;
+  }
+  // The org's default policy (SI-388) goes with it. A failed delete is a
+  // residual, not a stop: the key names only this org's id, which nothing
+  // can be given again, so no other org could ever read it.
+  try {
+    await deleteOrgDefaultPolicy(env.STATE, org.id);
+  } catch {
+    residuals.push(`kv:${orgDefaultPolicyKey(org.id)}`);
   }
   await db.prepare("DELETE FROM orgs WHERE id = ?").bind(org.id).run();
   // The org's audit rows outlive it (the trail is append-only); this is the
