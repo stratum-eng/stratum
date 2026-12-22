@@ -9,8 +9,9 @@
  * KV has no compare-and-set, so the count is a read-modify-write: two events
  * for the same webhook that settle in the same moment can lose an increment
  * (the pause comes an event or so later) or a reset (a streak that a success
- * should have cleared keeps counting). Neither can pause a healthy webhook on
- * its own: it takes a run of failures either way, and the pause itself is
+ * should have cleared keeps counting, so a webhook that failed 19 events in a
+ * row can be paused by a 20th that settles beside a success). Either way it
+ * takes a run of failures, a Resume puts the webhook back, and the pause itself is
  * decided in D1 (`pauseWebhookForFailures`), whose conditional UPDATE lets
  * only one delivery flip the webhook and write the audit entry. KV reads in
  * another location can also lag a write by up to a minute, which only makes
@@ -109,6 +110,11 @@ export async function recordFailedEvent(
 /**
  * A delivery got through: the streak is over. Reads first so the usual case,
  * a healthy webhook with no record, costs a read and no write.
+ *
+ * A record that says Stratum paused the webhook is left alone: a delivery that
+ * was already under way when the pause landed must not erase the reason the
+ * page shows. Only Resume, turning the webhook back on, or deleting it clears
+ * a pause.
  */
 export async function recordDeliveredEvent(
   kv: KVNamespace | undefined,
@@ -116,7 +122,7 @@ export async function recordDeliveredEvent(
 ): Promise<void> {
   if (!kv) return;
   const current = await readWebhookHealth(kv, webhookId);
-  if (current === null) return;
+  if (current === null || current.pausedAt !== undefined) return;
   await clearWebhookHealth(kv, webhookId);
 }
 

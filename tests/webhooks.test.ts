@@ -1014,3 +1014,22 @@ describe("delivery log attempt numbers (SI-384)", () => {
     expect(byId.get("evt_0failed")).toMatchObject({ attempt: 1, error: "connection refused" });
   });
 });
+
+describe("webhook health record (SI-384)", () => {
+  it("a delivery clears a failure streak but never a pause", async () => {
+    const { markWebhookPaused, recordDeliveredEvent, recordFailedEvent } = await import(
+      "../src/storage/webhook-health"
+    );
+    const kv = makeFakeKV() as unknown as KVNamespace;
+    expect(await recordFailedEvent(kv, "wh_1")).toBe(1);
+    await recordDeliveredEvent(kv, "wh_1");
+    expect(await readWebhookHealth(kv, "wh_1")).toBeNull();
+
+    await markWebhookPaused(kv, "wh_1", 20, "2026-12-22T00:00:00.000Z");
+    await recordDeliveredEvent(kv, "wh_1");
+    expect(await readWebhookHealth(kv, "wh_1")).toEqual({
+      failedEvents: 20,
+      pausedAt: "2026-12-22T00:00:00.000Z",
+    });
+  });
+});
