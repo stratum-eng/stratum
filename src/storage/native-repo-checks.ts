@@ -90,19 +90,19 @@ export async function rootEntryDiffersNative(
 
 /**
  * Most folders a native submodule scan reads one by one, when it has to walk
- * the tree rather than list it (see `listTreeNative`). Each is about 1/100 of
- * an Artifacts operation, so the cap costs at most 20 operations; a repository
- * with more folders, or more than `MAX_TREE_ENTRIES` entries, is
- * `TREE_TOO_LARGE` and is not cloned (SI-349).
+ * the tree rather than list it (see `listTreeNative`). The same per-request
+ * budget as every other walk; a repository with more folders, or more than
+ * `MAX_TREE_ENTRIES` entries, is `TREE_TOO_LARGE` and is not cloned (SI-349).
  */
-export const MAX_SUBMODULE_SCAN_TREES = 2_000;
+export const MAX_SUBMODULE_SCAN_TREES = 500;
 
 /** The scan's report on `entries`: every gitlink (sorted), and a root `.gitmodules`. */
 function submoduleReport(entries: readonly ListedTreeEntry[]): SubmoduleContentReport {
   const gitlinkPaths: string[] = [];
   let hasGitmodules = false;
   for (const entry of entries) {
-    if (entry.type === "gitlink") gitlinkPaths.push(entry.path);
+    // By mode as well as type, so a submodule can't pass under another type.
+    if (entry.type === "gitlink" || entry.mode === "160000") gitlinkPaths.push(entry.path);
     else if (entry.type !== "tree" && entry.path === ".gitmodules") hasGitmodules = true;
   }
   // The clone's walk visits paths in sorted order; sort so the report (and

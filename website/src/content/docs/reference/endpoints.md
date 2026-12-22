@@ -510,7 +510,9 @@ a tag is a `409 AMBIGUOUS_REF` rather than a guess at which was meant. The
 response echoes the `ref` actually read.
 
 `GET .../files` lists at most 200,000 files and folders. A repository with more
-is answered with `413 ARTIFACTS_TREE_TOO_LARGE` rather than a partial list.
+is answered with `413 ARTIFACTS_TREE_TOO_LARGE` rather than a partial list. Where
+the tree has to be read folder by folder instead, more than 500 folders gets the
+same answer.
 
 ## Workspaces API
 

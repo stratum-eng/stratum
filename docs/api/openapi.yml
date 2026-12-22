@@ -716,7 +716,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "413":
           description: >-
-            The repository has more than 200,000 files and folders, more than
+            The repository has more than 200,000 files and folders, or more than
+            500 folders where the tree has to be read folder by folder: more than
             Stratum lists at once (code ARTIFACTS_TREE_TOO_LARGE)
           content:
             application/json:

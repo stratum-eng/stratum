@@ -19,7 +19,7 @@ import {
   loadRepoView,
   readFileFromRepo,
 } from "../src/storage/git-ops";
-import { MAX_WALK_TREES } from "../src/storage/native-reads";
+import { MAX_TREE_ENTRIES, MAX_WALK_TREES } from "../src/storage/native-reads";
 import type {
   ArtifactsCommitMetadata,
   ArtifactsNamespace,
@@ -317,6 +317,19 @@ describe("readRepoViewNative with a tree listing cache", () => {
     expect(result.success && result.data.files).toContain("src/new.ts");
     expect(result.success && result.data.files).toContain("docs/guide.md");
     expect(await treeCache.get(NEW_ROOT)).toContain("src/new.ts");
+  });
+
+  it("holds a cached listing to the entry cap, as a fresh one is (SI-349)", async () => {
+    const treeCache = {
+      get: async () => new Array<string>(MAX_TREE_ENTRIES + 1).fill("a.txt"),
+      put: vi.fn(async () => undefined),
+    };
+    const { artifacts } = fakeArtifacts(baseTrees());
+
+    const result = await readRepoViewNative(artifacts, REMOTE, logger, "main", { treeCache });
+
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.code).toBe(TREE_TOO_LARGE);
   });
 
   it("treats a cached listing with an unsafe path as a miss", async () => {

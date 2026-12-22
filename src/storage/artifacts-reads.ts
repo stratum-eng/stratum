@@ -33,6 +33,7 @@ import {
   readFileFromRepo,
 } from "./git-ops";
 import {
+  MAX_TREE_ENTRIES,
   TREE_TOO_LARGE,
   TreeTooLargeError,
   isSafeTreePath,
@@ -293,7 +294,9 @@ async function listTreeFiles(
   logger: Logger,
 ): Promise<string[]> {
   const cached = cache ? await cache.get(head.treeHash) : null;
-  // Checked like a fresh listing: a path that would be refused now is a miss.
+  // Checked like a fresh listing: a list written before the entry cap (by the
+  // folder walk) is held to it too, and a path that would be refused now is a miss.
+  if (cached && cached.length > MAX_TREE_ENTRIES) throw new TreeTooLargeError("entries", []);
   if (cached?.every(isSafeTreePath)) return cached;
 
   const listing = await listTreeNative(repo, {

@@ -518,6 +518,31 @@ describe("listTreeNative", () => {
     expect((error as TreeTooLargeError).reason).toBe("entries");
   });
 
+  it("does not walk into a mode 160000 entry listed as a folder", async () => {
+    const { repo } = fakeRepo(CORPUS, { method: "none" });
+    const read = repo.readTree as (a: unknown) => Promise<ArtifactsTreeEntry[] | null>;
+    const reads: unknown[] = [];
+    const crafted = {
+      ...repo,
+      readTree: async (arg: unknown) => {
+        reads.push(arg);
+        const entries = await read(arg);
+        // The binding calls the submodule a folder, and its hash is a real tree.
+        return arg === "root" && entries
+          ? entries.map((e) =>
+              e.name === "src" ? { ...e, mode: "160000", type: "tree" as const } : e,
+            )
+          : entries;
+      },
+    } as unknown as ArtifactsRepo;
+    const listing = await listTreeNative(crafted, { commitHash: COMMIT });
+    expect(listing?.entries.find((e) => e.path === "src")?.type).toBe("gitlink");
+    expect(listing?.entries.some((e) => e.path.startsWith("src/"))).toBe(false);
+    expect(reads).not.toContain("root/src");
+    // Nor is a path through it read as a folder.
+    expect(await listTreeNative(crafted, { commitHash: COMMIT, path: "src/lib" })).toBeNull();
+  });
+
   it("fails a walk that reaches a missing tree", async () => {
     const { repo } = fakeRepo(CORPUS, { method: "none" });
     const holed = {

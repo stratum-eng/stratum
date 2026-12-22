@@ -669,7 +669,9 @@ async function walkTree(
   for (const segment of path === "" ? [] : path.split("/")) {
     const entries = await repo.readTree(tree);
     if (!entries) throw new Error("a tree the walk reached is missing");
-    const next = entries.find((entry) => entry.name === segment && entry.type === "tree");
+    const next = entries.find(
+      (entry) => entry.name === segment && entryType(entry.mode, entry.type) === "tree",
+    );
     if (!next) return null;
     tree = next.hash;
   }
@@ -699,7 +701,9 @@ async function walkTree(
             type: entryType(entry.mode, entry.type),
           });
           if (listed.length > maxEntries) throw new TreeTooLargeError("entries", listed);
-          if (entry.type === "tree") {
+          // The normalized type: a mode-160000 entry listed as a tree is a
+          // submodule, and the walk must not read into it.
+          if (entryType(entry.mode, entry.type) === "tree") {
             if (++found > maxTrees) throw new TreeTooLargeError("folders", listed);
             next.push({ hash: entry.hash, prefix: `${entryPath}/` });
           }

@@ -271,7 +271,7 @@ describe("scanForSubmoduleContentNative", () => {
     expect(native.success).toBe(false);
     if (native.success) return;
     expect(native.error.code).toBe(TREE_TOO_LARGE);
-    expect(MAX_SUBMODULE_SCAN_TREES).toBe(2_000);
+    expect(MAX_SUBMODULE_SCAN_TREES).toBe(500);
   });
 
   it("fails rather than reporting a scan with a hole in it when a tree is missing", async () => {
