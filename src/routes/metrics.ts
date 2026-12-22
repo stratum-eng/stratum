@@ -183,13 +183,14 @@ app.get("/health", async (c) => {
   }
 
   try {
-    // Get recent failure count
+    // Get recent failure count. datetime(?) puts the ISO boundary in the
+    // column's CURRENT_TIMESTAMP format, so the first day is not dropped (SI-376).
     const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const failuresResult = await c.env.DB.prepare(
       `SELECT COUNT(*) as count
          FROM import_metrics
          WHERE metric_type = 'import_failed'
-         AND recorded_at >= ?`,
+         AND recorded_at >= datetime(?)`,
     )
       .bind(last24h)
       .first<{ count: number }>();
