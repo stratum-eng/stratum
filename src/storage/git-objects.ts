@@ -88,61 +88,6 @@ export interface CommitInput {
   author?: { name: string; email: string };
 }
 
-export interface ParsedObject {
-  type: "blob" | "tree" | "commit";
-  content: Uint8Array;
-}
-
-/** Split a loose object (`<type> <len>\0<content>`) into its type and raw content. */
-export function parseLoose(bytes: Uint8Array): ParsedObject {
-  const nul = bytes.indexOf(0);
-  if (nul === -1) throw new Error("invalid loose object: no header NUL");
-  const header = new TextDecoder().decode(bytes.subarray(0, nul));
-  const type = header.split(" ")[0];
-  if (type !== "blob" && type !== "tree" && type !== "commit") {
-    throw new Error(`unsupported object type: ${type}`);
-  }
-  return { type, content: bytes.subarray(nul + 1) };
-}
-
-/** Decode a git tree object's content into its entries. */
-export function parseTree(content: Uint8Array): TreeEntry[] {
-  const entries: TreeEntry[] = [];
-  let i = 0;
-  while (i < content.length) {
-    const space = content.indexOf(0x20, i);
-    const nul = content.indexOf(0, space);
-    const mode = new TextDecoder().decode(content.subarray(i, space));
-    const name = new TextDecoder().decode(content.subarray(space + 1, nul));
-    const oidBytes = content.subarray(nul + 1, nul + 21);
-    const oid = Array.from(oidBytes)
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    entries.push({ mode, name, oid });
-    i = nul + 21;
-  }
-  return entries;
-}
-
-export interface ParsedCommit {
-  tree: string;
-  parents: string[];
-}
-
-/** Decode a git commit object's content into its tree + parent oids. */
-export function parseCommit(content: Uint8Array): ParsedCommit {
-  const text = new TextDecoder().decode(content);
-  let tree = "";
-  const parents: string[] = [];
-  for (const line of text.split("\n")) {
-    if (line === "") break; // headers end at the blank line before the message
-    const [key, value] = [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)];
-    if (key === "tree") tree = value;
-    else if (key === "parent") parents.push(value);
-  }
-  return { tree, parents };
-}
-
 export function commitObject(input: CommitInput): Promise<GitObject> {
   const who = input.author ?? { name: "Stratum", email: "system@usestratum.dev" };
   const stamp = `${who.name} <${who.email}> ${input.timestamp} +0000`;

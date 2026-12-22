@@ -1,6 +1,6 @@
 /**
- * `getProjectByGitHubRepo`, the one export of github-bridge.ts with a caller
- * (the webhook handlers): each way the lookup can end (SI-368).
+ * `getProjectByGitHubRepo`, the one export of github-bridge.ts (used by the
+ * webhook handlers): each way the lookup can end (SI-368).
  *
  * The authorization rules themselves live in `resolveInboundProject` and are
  * tested with it; here it is stubbed so each of its answers can be fed in.
