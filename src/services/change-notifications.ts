@@ -29,10 +29,11 @@
  * most once per change and kind an hour. The revision is claimed with a row in
  * `change_notification_sent` that only one delivery can insert (SI-354), so a
  * retried or duplicated event never sends twice; the hour is a KV key. Both
- * are taken before the send and given back if it fails, so a failed send is
- * not counted. A review that finishes after the last review read and before
- * the mail service accepts the email is not reflected in it: only building
- * the email sits in that window.
+ * are taken before the send and given back if a step before it fails. When
+ * the send itself errors, the revision stays marked sent (the mail service may
+ * have taken it) and only the hour is given back. A review that finishes after
+ * the last review read and before the mail service accepts the email is not
+ * reflected in it: only building the email sits in that window.
  *
  * Settings live in `change_notification_prefs`, one column per kind, so an
  * unsubscribe changes only its own kind (SI-354).
@@ -115,7 +116,7 @@ function errorText(error: unknown): string {
 }
 
 /** The KV record written before SI-354, or null when there is none. */
-async function readLegacyPrefs(
+export async function readLegacyPrefs(
   kv: KVNamespace,
   userId: string,
 ): Promise<ChangeNotificationPrefs | null> {
@@ -210,10 +211,11 @@ export async function setChangeNotificationPrefs(
 /**
  * Turn one kind off and leave the other as it is (the unsubscribe link).
  * One statement that sets only this kind's column, so two unsubscribes, or an
- * unsubscribe and a Settings save, cannot undo each other. For a person with
- * no row yet, the other kind is taken from their old KV record when the row is
- * made; a row made meanwhile wins, and only this kind's column changes in it.
- * Idempotent.
+ * unsubscribe and a Settings save, cannot undo each other. KV is read only for
+ * a person with no row yet, to seed the other kind from their old record; if
+ * that read fails the other kind is seeded off, since an email nobody asked for
+ * is the failure to avoid. A row made meanwhile wins, and only this kind's
+ * column changes in it. Idempotent.
  */
 export async function turnOffChangeNotification(
   env: Pick<Env, "DB" | "STATE">,
@@ -224,15 +226,30 @@ export async function turnOffChangeNotification(
 ): Promise<boolean> {
   const column = columnFor(kind);
   try {
-    const legacy = await readLegacyPrefs(env.STATE, userId);
-    const seed = { ...(legacy ?? DEFAULT_CHANGE_NOTIFICATION_PREFS), [prefFor(kind)]: false };
-    await env.DB.prepare(
-      `INSERT INTO change_notification_prefs (user_id, review_blocking, merged, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET ${column} = 0, updated_at = excluded.updated_at`,
+    const updated = await env.DB.prepare(
+      `UPDATE change_notification_prefs SET ${column} = 0, updated_at = ? WHERE user_id = ?`,
     )
-      .bind(userId, seed.reviewBlocking ? 1 : 0, seed.merged ? 1 : 0, now.toISOString())
+      .bind(now.toISOString(), userId)
       .run();
+    if ((updated.meta?.changes ?? 0) === 0) {
+      let legacy: ChangeNotificationPrefs | null = null;
+      try {
+        legacy = await readLegacyPrefs(env.STATE, userId);
+      } catch (error) {
+        logger.warn("Could not read old change notification settings; the other kind stays off", {
+          userId,
+          error: errorText(error),
+        });
+      }
+      const seed = { ...(legacy ?? DEFAULT_CHANGE_NOTIFICATION_PREFS), [prefFor(kind)]: false };
+      await env.DB.prepare(
+        `INSERT INTO change_notification_prefs (user_id, review_blocking, merged, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET ${column} = 0, updated_at = excluded.updated_at`,
+      )
+        .bind(userId, seed.reviewBlocking ? 1 : 0, seed.merged ? 1 : 0, now.toISOString())
+        .run();
+    }
   } catch (error) {
     logger.error("Could not turn off a change notification", undefined, {
       userId,
@@ -526,11 +543,20 @@ async function notifyOwner(
   if (!(await claimSent(env.DB, args.kind, change.id, revision, now))) return;
   const claimed = [revision];
   const hourEnds = now.getTime() + CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000;
+  // Gives back what this delivery took. The hourly key goes only while it
+  // still holds this delivery's value, so a give-back never lifts the hour
+  // another delivery started.
+  const releaseHour = async () => {
+    if ((await env.STATE.get(hourlyKey)) === String(hourEnds)) {
+      await env.STATE.delete(hourlyKey);
+    }
+  };
   const giveBack = () =>
     Promise.allSettled([
-      env.STATE.delete(hourlyKey),
+      releaseHour(),
       ...claimed.map((sha) => releaseSent(env.DB, args.kind, change.id, sha)),
     ]);
+  let content: ReturnType<typeof getChangeNotificationEmail>;
   try {
     await env.STATE.put(hourlyKey, String(hourEnds), {
       expirationTtl: CHANGE_NOTIFICATION_INTERVAL_SECONDS,
@@ -562,7 +588,7 @@ async function notifyOwner(
       }
     }
 
-    const content = getChangeNotificationEmail({
+    content = getChangeNotificationEmail({
       kind: args.kind,
       changeTitle: change.title ?? change.workspace,
       projectRef: projectDisplayName(project.data),
@@ -571,6 +597,16 @@ async function notifyOwner(
       ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
       ...details,
     });
+  } catch (error) {
+    await giveBack();
+    log.error("Change notification failed before sending", undefined, {
+      ownerId,
+      error: errorText(error),
+    });
+    return;
+  }
+
+  try {
     await sender.mail.send({
       to: user.data.email,
       from: { email: sender.from, name: "Stratum" },
@@ -579,8 +615,13 @@ async function notifyOwner(
       html: content.html,
     });
   } catch (error) {
-    await giveBack();
-    log.error("Change notification failed to send", undefined, {
+    // The mail service may have accepted the email before the error reached
+    // us (a timeout, a dropped answer), so the revision stays marked sent: at
+    // most one email per revision, even at the cost of one lost to a refusal.
+    // The hour is given back, so the next revision is not held up by an email
+    // that may never have gone.
+    await Promise.allSettled([releaseHour()]);
+    log.error("Change notification send failed; not retried, as it may have gone out", undefined, {
       ownerId,
       error: errorText(error),
     });

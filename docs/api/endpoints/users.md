@@ -148,11 +148,12 @@ and Wrong marks on AI review findings, and audit entries where the caller is
 the actor (action, subject and time; the detail is left out).
 
 Each list section is `{ "items": [...], "truncated": false }`, newest first,
-with at most 5,000 items; `truncated` is `true` when there were more. Two
+with at most 5,000 items; `truncated` is `true` when there were more. Three
 sections are single objects instead: `recoveryCodes` is `{ "total", "unused" }`,
 `githubConnection` is `{ "githubLogin", "connectedAt" }` or `null`, and
 `changeNotifications` is `{ "reviewBlocking", "merged", "updatedAt" }` or `null`
-(never saved: both off). Agent
+(never saved: both off; `updatedAt` is `null` for settings saved before they
+moved to the database). Agent
 tokens carry name, model, description and creation date (they have no scope or
 last-used time of their own).
 

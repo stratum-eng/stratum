@@ -438,13 +438,38 @@ describe("the hourly limit", () => {
     expect(sent).toHaveLength(3);
   });
 
-  it("does not count a send that failed", async () => {
+  it("never resends a revision whose send errored, but gives the hour back", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
-    send.mockRejectedValueOnce(new Error("mail provider down"));
+    // The mail service may have taken it before the error reached us.
+    send.mockRejectedValueOnce(new Error("mail provider timed out"));
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sentRevisions("chg_1", "merged")).toEqual(["merge-1"]);
+    expect(await kv.get(changeNotificationHourlyKey("merged", "chg_1"))).toBeNull();
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
-    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    // A later merge commit is not held up by the hour.
+    await handleChangeNotificationEvent(env, githubMerge("chg_1", "merge-2"), logger, T0);
     expect(sent).toHaveLength(1);
+  });
+
+  it("leaves the hour alone when another delivery started it", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    const hourKey = changeNotificationHourlyKey("review_blocking", "chg_1");
+    const realPut = kv.put.bind(kv);
+    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
+      await realPut(key, value, options);
+      // Another delivery writes its own hour right after this one, and then a
+      // clean review lands, so this delivery gives back what it took.
+      if (String(key) === hourKey) {
+        await realPut(hourKey, "another-delivery", options);
+        insertReview("chg_1", { sha: "sha-2", blocking: [] });
+      }
+    });
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(await kv.get(hourKey)).toBe("another-delivery");
+    expect(sentRevisions("chg_1")).toEqual([]);
   });
 
   it("gives the keys back when a step before the send fails", async () => {
@@ -741,6 +766,42 @@ describe("the settings store (SI-354)", () => {
       merged: false,
     });
     expect(await kv.get(legacyChangeNotificationPrefsKey("usr_jordan"))).toBeNull();
+  });
+
+  it("turns a kind off in a saved row even when KV cannot be read", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: true });
+    vi.spyOn(kv, "get").mockRejectedValue(new Error("KV unavailable"));
+    expect(await turnOffChangeNotification(env, "usr_jordan", "merged", logger, T0)).toBe(true);
+    vi.restoreAllMocks();
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: true,
+      merged: false,
+    });
+  });
+
+  it("seeds the other kind off when there is no row and KV cannot be read", async () => {
+    await kv.put(
+      legacyChangeNotificationPrefsKey("usr_jordan"),
+      JSON.stringify({ reviewBlocking: true, merged: true }),
+    );
+    const realGet = kv.get.bind(kv);
+    const failing = {
+      ...kv,
+      get: async (key: string) => {
+        if (key === legacyChangeNotificationPrefsKey("usr_jordan")) {
+          throw new Error("KV unavailable");
+        }
+        return realGet(key);
+      },
+    } as unknown as KVNamespace;
+    const withFailingKv = { ...env, STATE: failing };
+    expect(await turnOffChangeNotification(withFailingKv, "usr_jordan", "merged", logger, T0)).toBe(
+      true,
+    );
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: false,
+      merged: false,
+    });
   });
 
   it("reads as off with no row and no old record, and null when D1 cannot be read", async () => {
