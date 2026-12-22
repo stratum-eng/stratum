@@ -33,6 +33,13 @@ export interface ReserveOutcome {
  * A serialized fixed-window counter, one instance per rate-limit subject (an
  * email-address digest, or a source IP).
  *
+ * Despite the name it is not only for magic links: OAuth client registration
+ * (`POST /oauth/register`, SI-402) keeps its per-address hourly cap here too.
+ * Subject names are namespaced by prefix so the callers can never share a
+ * counter: `email:<digest>` and `ip:<address>` for magic-link sends, and
+ * `oauth-register:<address digest>` for registrations. A new caller must pick
+ * a prefix of its own.
+ *
  * This exists because the counter it replaces was a Workers KV
  * read-modify-write: concurrent magic-link sends read the same value and each
  * wrote back `value + 1`, so N simultaneous requests advanced the counter by

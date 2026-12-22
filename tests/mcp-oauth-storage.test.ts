@@ -375,6 +375,72 @@ describe("unused client sweep (SI-402)", () => {
     expect(second.success && second.data.deleted).toBe(20);
     expect(clientIds()).toHaveLength(0);
   });
+
+  describe("with audit retention", () => {
+    it("sweeps an old never-authorized client when retention is unset", async () => {
+      const ancient = await clientAged(400);
+
+      const result = await sweepUnusedClients(db, logger, NOW, null);
+
+      expect(result.success && result.data.deleted).toBe(1);
+      expect(clientIds()).not.toContain(ancient);
+    });
+
+    it("keeps a client created before the retention cutoff, and sweeps one inside the window", async () => {
+      // With 90 days kept, the purge may already have removed a consent for the
+      // 120-day-old client, so its lack of one proves nothing.
+      const beforeCutoff = await clientAged(120);
+      const inside = await clientAged(30);
+      const young = await clientAged(2);
+
+      const result = await sweepUnusedClients(db, logger, NOW, 90);
+
+      expect(result.success && result.data.deleted).toBe(1);
+      expect(clientIds()).toEqual([beforeCutoff, young].sort());
+      expect(clientIds()).not.toContain(inside);
+    });
+
+    it("keeps a client on the edge of the window, a day short of the cutoff", async () => {
+      const edge = await clientAged(89.5);
+      const inside = await clientAged(88.5);
+
+      await sweepUnusedClients(db, logger, NOW, 90);
+
+      expect(clientIds()).toEqual([edge]);
+      expect(clientIds()).not.toContain(inside);
+    });
+
+    it("does not let old kept clients fill the batch and starve newer ones", async () => {
+      const insert = raw.prepare(
+        `INSERT INTO oauth_clients (id, client_secret_hash, client_name, redirect_uris, scope,
+           token_endpoint_auth_method, created_at)
+         VALUES (?, NULL, 'Spam', '["https://e.example/cb"]', 'mcp:read', 'none', ?)`,
+      );
+      const old = new Date(NOW - 200 * DAY_MS).toISOString();
+      for (let i = 0; i < 510; i++) insert.run(`mcpc_old_${String(i).padStart(4, "0")}`, old);
+      const inside = await clientAged(30);
+
+      const result = await sweepUnusedClients(db, logger, NOW, 90);
+
+      expect(result.success && result.data.deleted).toBe(1);
+      expect(clientIds()).toHaveLength(510);
+      expect(clientIds()).not.toContain(inside);
+    });
+
+    it("keeps a client whose creation time cannot be read", async () => {
+      const unreadable = await clientAged(30);
+      raw
+        .prepare("UPDATE oauth_clients SET created_at = 'not a date' WHERE id = ?")
+        .run(unreadable);
+
+      await sweepUnusedClients(db, logger, NOW, 90);
+      expect(clientIds()).toEqual([unreadable]);
+
+      // Without retention there is nothing to doubt, so it goes.
+      await sweepUnusedClients(db, logger, NOW, null);
+      expect(clientIds()).toEqual([]);
+    });
+  });
 });
 
 describe("verifyClientSecret", () => {

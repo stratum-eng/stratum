@@ -23,8 +23,32 @@ import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { fakeCredential } from "./helpers/fake-credential";
-import { makeFakeKV } from "./helpers/fake-kv";
+import { makeMagicLinkLimiters } from "./helpers/magic-link-limiter";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
+
+/** Every line the routes log, so a test can check what an operator would see. */
+const recorded = vi.hoisted(() => ({ lines: [] as { level: string; msg: string }[] }));
+
+vi.mock("../src/utils/logger", async (importActual) => {
+  const actual = await importActual<typeof import("../src/utils/logger")>();
+  const make = (): Record<string, unknown> => {
+    const line =
+      (level: string) =>
+      (msg: string): void => {
+        recorded.lines.push({ level, msg });
+      };
+    return {
+      trace: line("trace"),
+      debug: line("debug"),
+      info: line("info"),
+      warn: line("warn"),
+      error: line("error"),
+      fatal: line("fatal"),
+      child: () => make(),
+    };
+  };
+  return { ...actual, createLogger: make, defaultLogger: make() };
+});
 
 const logger: Logger = {
   trace: vi.fn(),
@@ -132,7 +156,8 @@ async function codeFor(
 beforeEach(async () => {
   const made = makeSqliteD1();
   db = made.db;
-  env = { DB: db } as unknown as Env;
+  // A fresh limiter per test, so registrations never carry over between tests.
+  env = { DB: db, MAGIC_LINK_LIMITER: makeMagicLinkLimiters().namespace } as unknown as Env;
   CHALLENGE = await pkceChallenge(VERIFIER);
 
   app = new Hono<{ Bindings: Env }>();
@@ -206,7 +231,9 @@ describe("dynamic client registration", () => {
 });
 
 describe("registration limits (SI-402)", () => {
-  /** A registration from `address`, with KV bound so the limiter runs. */
+  let limiters: ReturnType<typeof makeMagicLinkLimiters>;
+
+  /** A registration from `address`, with the limiter bound. */
   async function registerFrom(address: string, body: Record<string, unknown> = {}) {
     const response = await app.fetch(
       new Request(`${ORIGIN}/oauth/register`, {
@@ -219,8 +246,16 @@ describe("registration limits (SI-402)", () => {
     return response;
   }
 
+  async function clientCount(): Promise<number> {
+    return Number(
+      ((await db.prepare("SELECT COUNT(*) AS n FROM oauth_clients").first()) as { n: number }).n,
+    );
+  }
+
   beforeEach(() => {
-    env = { ...env, STATE: makeFakeKV() } as unknown as Env;
+    recorded.lines.length = 0;
+    limiters = makeMagicLinkLimiters();
+    env = { ...env, MAGIC_LINK_LIMITER: limiters.namespace } as unknown as Env;
     // Mid-window, so all eleven requests fall in one hour.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-22T10:15:00.000Z"));
@@ -228,6 +263,7 @@ describe("registration limits (SI-402)", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("lets ten registrations from one address through and refuses the eleventh with Retry-After", async () => {
@@ -242,15 +278,42 @@ describe("registration limits (SI-402)", () => {
     expect(refused.headers.get("Cache-Control")).toBe("no-store");
     const json = (await refused.json()) as { error: string };
     expect(json.error).toBe("too_many_requests");
-    expect(
-      Number(
-        (
-          (await db.prepare("SELECT COUNT(*) AS n FROM oauth_clients").first()) as {
-            n: number;
-          }
-        ).n,
-      ),
-    ).toBe(10);
+    expect(await clientCount()).toBe(10);
+  });
+
+  it("admits exactly ten of eleven concurrent registrations from one address", async () => {
+    // Hold every reservation until all eleven requests have reached the
+    // limiter, then release them together, so they really do race: a
+    // read-then-write counter admits all eleven here.
+    const inner = limiters.namespace;
+    let arrived = 0;
+    let release: () => void = () => {};
+    const allArrived = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const racing = {
+      idFromName: (name: string) => inner.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = inner.get(id);
+        return {
+          reserve: async (limit: number, windowSeconds: number, nowMs: number) => {
+            arrived += 1;
+            if (arrived === 11) release();
+            await allArrived;
+            return stub.reserve(limit, windowSeconds, nowMs);
+          },
+        };
+      },
+    };
+    env = { ...env, MAGIC_LINK_LIMITER: racing } as unknown as Env;
+
+    const statuses = await Promise.all(
+      Array.from({ length: 11 }, async () => (await registerFrom("203.0.113.7")).status),
+    );
+
+    expect(statuses.filter((status) => status === 201)).toHaveLength(10);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(1);
+    expect(await clientCount()).toBe(10);
   });
 
   it("does not count one address's registrations against another", async () => {
@@ -266,12 +329,50 @@ describe("registration limits (SI-402)", () => {
     expect((await registerFrom("203.0.113.7")).status).toBe(201);
   });
 
-  it("keys the counter on a hash, never the address itself", async () => {
+  it("names the counter by a hash under its own prefix, never the address itself", async () => {
     await registerFrom("203.0.113.7");
-    const keys = [...(env.STATE as unknown as { store: Map<string, string> }).store.keys()];
-    expect(keys).toHaveLength(1);
-    expect(keys[0]).toMatch(/^ratelimit:oauth-register:[0-9a-f]{64}:\d+$/);
-    expect(keys[0]).not.toContain("203.0.113.7");
+    const names = [...limiters.instances.keys()];
+    expect(names).toEqual([`oauth-register:${await hashToken("203.0.113.7")}`]);
+    expect(names[0]).not.toContain("203.0.113.7");
+    // Apart from the magic-link subjects, so the two can never share a counter.
+    expect(names[0]).not.toMatch(/^(ip|email):/);
+  });
+
+  it("does not spend the magic-link counter for the same address", async () => {
+    for (let i = 0; i < 10; i++) await registerFrom("203.0.113.7");
+    expect(limiters.instances.has("ip:203.0.113.7")).toBe(false);
+  });
+
+  it("lets registration through when the limiter is not bound, and says so at error level", async () => {
+    env = { ...env, MAGIC_LINK_LIMITER: undefined } as unknown as Env;
+
+    for (let i = 0; i < 11; i++) {
+      expect((await registerFrom("203.0.113.7")).status).toBe(201);
+    }
+    expect(await clientCount()).toBe(11);
+    expect(recorded.lines).toContainEqual({
+      level: "error",
+      msg: "MAGIC_LINK_LIMITER is not bound; OAuth client registration rate limiting is disabled",
+    });
+  });
+
+  it("lets registration through when the reservation throws", async () => {
+    const failing = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        reserve: () => Promise.reject(new Error("storage unavailable")),
+      }),
+    };
+    env = { ...env, MAGIC_LINK_LIMITER: failing } as unknown as Env;
+
+    for (let i = 0; i < 11; i++) {
+      expect((await registerFrom("203.0.113.7")).status).toBe(201);
+    }
+    expect(await clientCount()).toBe(11);
+    expect(recorded.lines).toContainEqual({
+      level: "warn",
+      msg: "OAuth registration limit check failed - allowing request",
+    });
   });
 
   it("refuses a name that is too long or holds control characters, over HTTP", async () => {

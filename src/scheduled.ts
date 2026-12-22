@@ -23,7 +23,7 @@ import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { sweepOverdueReviewerJobs } from "./services/review-job";
 import { dispatchWorkshop } from "./services/workshop-dispatch";
 import { purgeExpiredAgentSignups } from "./storage/agent-signups";
-import { purgeExpiredAuditLog } from "./storage/audit-retention";
+import { auditRetentionDays, purgeExpiredAuditLog } from "./storage/audit-retention";
 import { purgeExpiredUploads } from "./storage/commit-uploads";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
@@ -173,7 +173,9 @@ const IMPORT_RETENTION_DAYS = 30;
  * `oauth-client-sweep` (SI-402) rides the 06:00 housekeeping too: one bounded
  * read of up to 500 registered OAuth clients that have no grant, no pending
  * authorization and no consent on record, then a conditional DELETE of those
- * over 7 days old. A client that was ever authorized is kept.
+ * over 7 days old. A client that was ever authorized is kept. With
+ * `AUDIT_LOG_RETENTION_DAYS` set, only clients created inside that window are
+ * swept, since the purge may have removed an older client's consent record.
  *
  * `invite-purge` (SI-249) rides the 06:00 housekeeping too: one bounded DELETE
  * of org invites finished over 30 days ago and of sign-up invites unused for
@@ -279,7 +281,13 @@ const JOB_RUNNERS: JobRunners = {
   "import-cleanup": (env, logger) => cleanupOldImports(env.DB, IMPORT_RETENTION_DAYS, logger),
   "oauth-code-sweep": (env, logger) => sweepExpiredAuthorizationCodes(env.DB, logger),
   // Registered OAuth clients nobody ever authorized, after a week (SI-402).
-  "oauth-client-sweep": (env, logger) => sweepUnusedClients(env.DB, logger),
+  "oauth-client-sweep": (env, logger) =>
+    sweepUnusedClients(
+      env.DB,
+      logger,
+      Date.now(),
+      auditRetentionDays(env.AUDIT_LOG_RETENTION_DAYS, logger),
+    ),
   // Reviewer jobs (SI-33) that never reported back ride the same sweep, and
   // so do agent reviews (SI-135) left pending or dispatched past their deadline.
   "evaluation-sweep": async (env, logger) => {

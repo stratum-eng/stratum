@@ -1419,6 +1419,29 @@ export interface UnusedClientSweepResult {
   deleted: number;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The earliest creation time a client may have and still be swept while audit
+ * retention is on, or null when it is off (SI-402).
+ *
+ * The third "ever authorized" record is an `oauth.authorized` audit entry, and
+ * with `AUDIT_LOG_RETENTION_DAYS` set the housekeeping purge deletes entries
+ * older than that many days. A client authorized long ago, whose grant and code
+ * have since gone, would then look never authorized. Every consent for a
+ * client is written after the client was created, so for a client created
+ * inside the window the audit trail still covers its whole life; for an older
+ * one we cannot tell, and it is kept.
+ *
+ * One day short of the window, so a purge in the same cron run, or one whose
+ * bare-date cutoff rounds the other way, can never have reached a consent for a
+ * client this lets through.
+ */
+function auditCoverageStart(now: number, auditRetentionDays: number | null): number | null {
+  if (auditRetentionDays === null) return null;
+  return now - Math.max(0, auditRetentionDays - 1) * DAY_MS;
+}
+
 /**
  * Delete registered clients that were never authorized and are older than
  * {@link UNUSED_CLIENT_MAX_AGE_MS} (SI-402).
@@ -1428,32 +1451,52 @@ export interface UnusedClientSweepResult {
  * was ever authorized is kept, whatever its age: deleting it would break an
  * editor install that a person approved.
  *
+ * With audit retention on (`auditRetentionDays`, as `auditRetentionDays()` in
+ * storage/audit-retention parses `AUDIT_LOG_RETENTION_DAYS`), only clients
+ * created inside the retained window are candidates; see
+ * {@link auditCoverageStart}. Older ones are kept because the record that
+ * would show they were authorized may have been purged. The bound is in the
+ * candidate read, so old kept clients cannot fill every run's batch.
+ *
  * Bounded: at most {@link CLIENT_SWEEP_LIMIT} candidates a run, oldest first.
  * Age is compared in JavaScript, per this module's rule; every `created_at` in
- * this table is ISO written by `registerClient`, so ordering by it in SQL is
- * safe. The never-authorized condition is repeated in the DELETE, so a client
- * someone authorizes between the read and the delete survives.
+ * this table is ISO written by `registerClient`, so ordering and bounding by it
+ * in SQL is safe. The never-authorized condition is repeated in the DELETE, so
+ * a client someone authorizes between the read and the delete survives.
  */
 export async function sweepUnusedClients(
   db: D1Database,
   logger: Logger,
   now: number = Date.now(),
+  auditRetentionDays: number | null = null,
 ): Promise<Result<UnusedClientSweepResult, AppError>> {
   try {
+    const coverageStart = auditCoverageStart(now, auditRetentionDays);
+    const createdBound = coverageStart === null ? "" : "AND created_at >= ?";
+    const binds: (string | number)[] =
+      coverageStart === null
+        ? [CLIENT_SWEEP_LIMIT]
+        : [new Date(coverageStart).toISOString(), CLIENT_SWEEP_LIMIT];
     const { results } = await db
       .prepare(
         `SELECT id, created_at FROM oauth_clients
           WHERE ${NEVER_AUTHORIZED_SQL}
+          ${createdBound}
           ORDER BY created_at ASC LIMIT ?`,
       )
-      .bind(CLIENT_SWEEP_LIMIT)
+      .bind(...binds)
       .all<{ id: string; created_at: string }>();
 
     const stale = results.filter((row) => {
       const at = Date.parse(row.created_at);
-      // An unparseable creation time cannot be shown to be young, and the row
-      // was never authorized either way, so it goes.
-      return !Number.isFinite(at) || now - at > UNUSED_CLIENT_MAX_AGE_MS;
+      if (!Number.isFinite(at)) {
+        // An unparseable creation time cannot be shown to be young, and the row
+        // was never authorized either way, so it goes, unless audit retention
+        // is on: then it cannot be shown to be inside the window either.
+        return coverageStart === null;
+      }
+      if (coverageStart !== null && at < coverageStart) return false;
+      return now - at > UNUSED_CLIENT_MAX_AGE_MS;
     });
 
     let deleted = 0;

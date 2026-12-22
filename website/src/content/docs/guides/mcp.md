@@ -128,7 +128,7 @@ Details worth knowing:
 | Scopes | `mcp:read`, `mcp:write` |
 | Client registration | At most **10 registrations an hour from one IP address**. The 11th gets `429` with a `Retry-After` header giving the seconds until the hour's window ends. An editor registers once per install, so this only stops scripts. |
 | Client name | 1 to 64 characters, with no control characters and no text-direction marks or overrides (`400 invalid_client_metadata` otherwise). The name is chosen by whoever registers the client, so the consent screen says so, and the name is shown as plain text everywhere it appears, including the email Stratum sends when an application is connected. |
-| Unused clients | A registered client that nobody has authorized is deleted once it is **7 days old**, by a daily cleanup. A client that was ever authorized is kept, even after you disconnect it. If an editor's client was deleted, the editor registers again the next time you connect it. |
+| Unused clients | A registered client that nobody has authorized is deleted once it is **7 days old**, by a daily cleanup. A client that was ever authorized is kept, even after you disconnect it. On a self-hosted deployment that sets `AUDIT_LOG_RETENTION_DAYS`, only clients created within that many days are deleted, because the record of an older client's consent may already be gone. If an editor's client was deleted, the editor registers again the next time you connect it. |
 
 Every metadata document is built from the request's own origin, so a self-hosted
 instance advertises itself with nothing to configure.
