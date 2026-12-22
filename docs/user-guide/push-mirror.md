@@ -436,4 +436,6 @@ gone, disabled, or healthy with GitHub on the project's head. That covers an
 alert whose close failed, one raised by a push that was already under way when
 the mirror was disabled, and one whose push could not record that it was open.
 An alert for a mirror that is still `failed`, `diverged`, retrying or behind
-stays open.
+stays open. Before it closes a project's second alert, it checks the mirror and
+the project's head again, so a failed push or a merge that lands between the two
+closes leaves the second alert open for the next look.
