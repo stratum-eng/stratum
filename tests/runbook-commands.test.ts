@@ -670,6 +670,15 @@ async function checkApiCall(fixture: Fixture, call: ApiCall): Promise<string[]> 
       problems.push(`${where}: no route answers it ${who} (${sent.status} ${sent.text})`);
     }
   }
+  // The test's credential is an org admin's, so a 401 or 403 with it means the
+  // documented way of signing the request (header name, scheme, token kind)
+  // no longer works, even though a route answers.
+  const sentCredential = call.bare || call.headers.some(([, value]) => /\$\w+/.test(value));
+  if (sentCredential && (authenticated.status === 401 || authenticated.status === 403)) {
+    problems.push(
+      `${where}: the runbook's credential is refused (${authenticated.status} ${authenticated.text})`,
+    );
+  }
   if (problems.length || body === undefined) return problems;
 
   if (authenticated.status === 400) {
@@ -871,6 +880,20 @@ describe("the checker", () => {
       expect.stringMatching(/\$CHANGE is never set in this runbook/),
       expect.stringMatching(/placeholder \$CHANGE has no sample value/),
       expect.stringMatching(/rules\/branches\/main: that route does not take PUT/),
+    ]);
+  });
+
+  it("reports a credential the app no longer accepts", async () => {
+    const snippet = [
+      "```bash",
+      "STAGING=https://staging.example",
+      "read -rs ADMIN_API_KEY",
+      'curl -s "$STAGING/api/admin/backup" -H "X-Admin-Key: $ADMIN_API_KEY"',
+      "```",
+    ].join("\n");
+    const problems = await check("fixture.md", snippet, fixture);
+    expect(problems).toEqual([
+      expect.stringMatching(/admin\/backup: the runbook's credential is refused \(40[13] /),
     ]);
   });
 
