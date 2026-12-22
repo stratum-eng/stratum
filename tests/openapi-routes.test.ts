@@ -28,13 +28,22 @@ import { parse } from "yaml";
 // candidates), so, as in token-binding-routes.test.ts, the route table is read
 // by recording every Hono instance as it is constructed and picking out the
 // root app. Behaviour is the real class's, untouched.
+// Handlers registered with `app.all` are recorded too: the route table gives
+// them the method `ALL`, as it does middleware (`app.use`), so without this a
+// real endpoint registered with `app.all` would look like middleware.
 const honoInstances = vi.hoisted((): Hono[] => []);
+const allHandlers = vi.hoisted(() => new Set<unknown>());
 vi.mock("hono", async (importActual) => {
   const actual = await importActual<typeof import("hono")>();
   class RecordingHono extends actual.Hono {
     constructor(...args: ConstructorParameters<typeof actual.Hono>) {
       super(...args);
       honoInstances.push(this as unknown as Hono);
+      const all = this.all;
+      this.all = ((...allArgs: unknown[]) => {
+        for (const arg of allArgs) if (typeof arg === "function") allHandlers.add(arg);
+        return (all as (...a: unknown[]) => unknown)(...allArgs);
+      }) as typeof this.all;
     }
   }
   return { ...actual, Hono: RecordingHono };
@@ -50,6 +59,25 @@ type Endpoint = string;
 interface RouteEntry {
   method: string;
   path: string;
+  handler?: unknown;
+}
+
+/**
+ * Whether a route-table entry's handler was registered with `app.all`. When a
+ * sub-router with its own error handler is mounted, Hono wraps each handler
+ * and keeps the original on `__COMPOSED_HANDLER` (hono's `COMPOSED_HANDLER`),
+ * so that chain is followed too, through nested mounts.
+ */
+function registeredWithAll(
+  handler: unknown,
+  registered: ReadonlySet<unknown> = allHandlers,
+): boolean {
+  let current = handler;
+  for (let depth = 0; depth < 16 && typeof current === "function"; depth += 1) {
+    if (registered.has(current)) return true;
+    current = (current as { __COMPOSED_HANDLER?: unknown }).__COMPOSED_HANDLER;
+  }
+  return false;
 }
 
 const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
@@ -111,19 +139,21 @@ function normaliseRoutePath(
 
 /**
  * The endpoints an app serves on the documented surfaces, from its route
- * table. `ALL` entries are skipped: in this table they are the middleware
- * chain (`app.use`), not endpoints. No router mounted under a documented
- * surface registers a handler with `app.all`; one that did would need adding
- * here explicitly.
+ * table. `ALL` entries are the middleware chain (`app.use`) and are skipped,
+ * except a handler registered with `app.all`: that is an endpoint, and it is
+ * reported as `ALL /path`, which no spec entry matches, so it fails until the
+ * route is given real methods or an exclusion with a reason.
  */
 function appEndpoints(
   routes: readonly RouteEntry[],
   wildcards: Readonly<Record<string, string>> = WILDCARD_PARAMS,
+  registered: ReadonlySet<unknown> = allHandlers,
 ): { endpoints: Set<Endpoint>; untranslatable: string[] } {
   const endpoints = new Set<Endpoint>();
   const untranslatable: string[] = [];
-  for (const { method, path } of routes) {
-    if (method === "ALL" || !isDocumentedSurface(path)) continue;
+  for (const { method, path, handler } of routes) {
+    if (!isDocumentedSurface(path)) continue;
+    if (method === "ALL" && !registeredWithAll(handler, registered)) continue;
     const normalised = normaliseRoutePath(path, wildcards);
     if (normalised === null) untranslatable.push(`${method} ${path}`);
     else endpoints.add(`${method} ${normalised}`);
@@ -395,6 +425,28 @@ describe("the comparison", () => {
   });
 });
 
+describe("routes registered with app.all", () => {
+  it("counts an app.all handler as an endpoint, and middleware as none", () => {
+    const sub = new Hono();
+    sub.use("*", async (_c, next) => next());
+    sub.all("/things", (c) => c.json({}));
+    const app = new Hono();
+    app.use("/api/*", async (_c, next) => next());
+    app.route("/api", sub);
+    // A mounted router with its own error handler wraps each handler.
+    const wrapped = new Hono();
+    wrapped.onError((_err, c) => c.json({}, 500));
+    wrapped.all("/other", (c) => c.json({}));
+    app.route("/api", wrapped);
+    const { endpoints } = appEndpoints(app.routes);
+    expect([...endpoints].sort()).toEqual(["ALL /api/other", "ALL /api/things"]);
+    expect(compareEndpoints(endpoints, new Set(), {}).undocumented).toEqual([
+      "ALL /api/other",
+      "ALL /api/things",
+    ]);
+  });
+});
+
 describe("docs/api/openapi.yml", () => {
   const spec: unknown = parse(readFileSync(SPEC_PATH, "utf8"));
   const root = honoInstances.find(
@@ -411,6 +463,20 @@ describe("docs/api/openapi.yml", () => {
 
   it("parses as an OpenAPI 3 document", () => {
     expect(openApiProblems(spec)).toEqual([]);
+  });
+
+  it("sees app.all handlers in the real route table", () => {
+    // The analytics proxy is the one app.all route today; it is not on a
+    // documented surface, so it is not compared, but it proves the recorder
+    // recognises app.all handlers in the real, mounted table.
+    expect(
+      root.routes.some(
+        (route) =>
+          route.method === "ALL" &&
+          route.path.startsWith("/_ph") &&
+          registeredWithAll(route.handler),
+      ),
+    ).toBe(true);
   });
 
   it("can name every served route's path", () => {
