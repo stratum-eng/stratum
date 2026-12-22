@@ -5535,21 +5535,38 @@ paths:
         (all kinds counted together) / 25 MiB per commit. Requires project
         write access AND workspace write access (creator or admin); failures
         return 404 to avoid leaking existence.
+
+        A request takes one of three forms:
+
+        - **File edits**: `files`, `patch`, `delete`, `rename` and `mode`, in
+          any mix, with `message`.
+        - **A whole diff**: `diff` (the output of `git diff --binary <base>`)
+          with `base` and `message`, and optionally `sha256` of the diff text.
+          Sent alone, with none of the file-edit fields.
+        - **A finished upload**: `upload`, `parts` and `sha256`, after sending
+          a large diff or a git bundle with
+          `POST /api/workspaces/{name}/commit-parts`. Sent alone. A diff upload
+          also needs `base` and `message`; a bundle upload lands its own
+          commits, so `message` is not used, and `ref` names the bundle's ref
+          to land when it has more than one.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [message, projectId]
-              # At least one edit, and not an empty one: the server refuses a
-              # commit with no entries.
+              required: [projectId]
+              # File edits (at least one, and not an empty one: the server
+              # refuses a commit with no entries), a whole diff, or a finished
+              # commit-parts upload.
               anyOf:
-                - { required: [files], properties: { files: { minProperties: 1 } } }
-                - { required: [patch], properties: { patch: { minProperties: 1 } } }
-                - { required: [delete], properties: { delete: { minItems: 1 } } }
-                - { required: [rename], properties: { rename: { minProperties: 1 } } }
-                - { required: [mode], properties: { mode: { minProperties: 1 } } }
+                - { required: [message, files], properties: { files: { minProperties: 1 } } }
+                - { required: [message, patch], properties: { patch: { minProperties: 1 } } }
+                - { required: [message, delete], properties: { delete: { minItems: 1 } } }
+                - { required: [message, rename], properties: { rename: { minProperties: 1 } } }
+                - { required: [message, mode], properties: { mode: { minProperties: 1 } } }
+                - { required: [message, diff, base] }
+                - { required: [upload, parts, sha256] }
               properties:
                 files:
                   type: object
@@ -5571,7 +5588,34 @@ paths:
                   type: object
                   additionalProperties: { type: string, enum: ["100644", "100755"] }
                   description: Path -> file mode, for a path the commit writes, patches or renames to, or a file already in the workspace. Without it a new file is 100644 and an existing file keeps its mode.
-                message: { type: string }
+                diff:
+                  type: string
+                  minLength: 1
+                  description: The whole output of `git diff --binary <base>`, applied as one commit. Sent alone, with `base`; at most the commit size limit together with the message.
+                base:
+                  type: string
+                  pattern: "^[0-9a-fA-F]{7,40}$"
+                  description: The commit id (or tree id) the diff was made against. Required with `diff` and with a diff upload; a base that is not the workspace head is refused (`409 STALE_BASE`).
+                sha256:
+                  type: string
+                  pattern: "^[0-9a-fA-F]{64}$"
+                  description: With `diff`, optional, the sha256 of the diff text. With `upload`, required, the sha256 of the whole diff text or of the bundle file.
+                upload:
+                  type: string
+                  pattern: "^upl_[0-9a-f]{32}$"
+                  description: The id that the first `commit-parts` answer gave. Finishes that upload as this commit; sent alone, with `parts` and `sha256`.
+                parts:
+                  type: integer
+                  minimum: 1
+                  description: With `upload`, how many parts were sent.
+                ref:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: With a bundle upload, the name of the bundle's ref to land. Needed only when the bundle has more than one ref and no `HEAD`.
+                message:
+                  type: string
+                  description: The commit message. Required for file edits, a diff and a diff upload; not used for a bundle upload.
                 projectId: { type: string, format: uuid }
       responses:
         "200":
@@ -5621,6 +5665,11 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: The diff's `base` is not the workspace head (`STALE_BASE`), or the workspace moved while a bundle was checked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -5641,7 +5690,10 @@ paths:
         then finish with `POST /api/workspaces/{name}/commit` naming the
         `upload` and the number of `parts`. Leave `upload` out of the first
         part; its answer gives the id to send with the rest. Sending a part
-        again with the same sha256 is a no-op, so a retry is safe.
+        that names `upload` again with the same sha256 is a no-op, so a retry
+        of any later part is safe. The first part has no id to repeat: sent
+        again, it starts another upload, which counts toward the limit on
+        unfinished uploads until it expires.
 
         At most 64 parts of 1 MiB each, 4 unfinished uploads per caller, and
         the commit's own size limit for all parts together. An upload expires
@@ -6619,9 +6671,10 @@ paths:
       summary: This month's AI review count and cost, for the org and each of its projects
       description: >-
         The figures the org usage page shows, for the calendar month so far in
-        UTC. Org admins and the owner only; an agent token counts as its owner.
-        Anyone else, a member included, gets the same `404` as for a missing
-        org. A review that recorded no dollars is counted in `notPriced`, not
+        UTC. Org admins only (members with the `admin` role); the org's owner
+        can read it only while they hold that role. An agent token counts as
+        the user who owns the agent. Anyone else, a member included, gets the
+        same `404` as for a missing org. A review that recorded no dollars is counted in `notPriced`, not
         as free.
       responses:
         "200":

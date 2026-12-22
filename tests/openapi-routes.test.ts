@@ -31,19 +31,32 @@ import { parse } from "yaml";
 // Handlers registered with `app.all` are recorded too: the route table gives
 // them the method `ALL`, as it does middleware (`app.use`), so without this a
 // real endpoint registered with `app.all` would look like middleware.
+// `basePath()` returns an instance that Hono builds from its own base class
+// (`new Hono(...)` inside hono-base, not `new this.constructor`), so it never
+// runs this constructor: its `all`, and the `basePath` of that instance, are
+// wrapped as it is returned. Its routes still land in the parent's table,
+// which the clone shares.
 const honoInstances = vi.hoisted((): Hono[] => []);
 const allHandlers = vi.hoisted(() => new Set<unknown>());
 vi.mock("hono", async (importActual) => {
   const actual = await importActual<typeof import("hono")>();
+  type Recordable = { all: unknown; basePath: unknown };
+  const record = <T extends object>(app: T): T => {
+    const target = app as unknown as Recordable;
+    const all = target.all as (...a: unknown[]) => unknown;
+    target.all = (...allArgs: unknown[]) => {
+      for (const arg of allArgs) if (typeof arg === "function") allHandlers.add(arg);
+      return all(...allArgs);
+    };
+    const basePath = (target.basePath as (path: string) => object).bind(app);
+    target.basePath = (path: string) => record(basePath(path));
+    return app;
+  };
   class RecordingHono extends actual.Hono {
     constructor(...args: ConstructorParameters<typeof actual.Hono>) {
       super(...args);
       honoInstances.push(this as unknown as Hono);
-      const all = this.all;
-      this.all = ((...allArgs: unknown[]) => {
-        for (const arg of allArgs) if (typeof arg === "function") allHandlers.add(arg);
-        return (all as (...a: unknown[]) => unknown)(...allArgs);
-      }) as typeof this.all;
+      record(this);
     }
   }
   return { ...actual, Hono: RecordingHono };
@@ -444,6 +457,26 @@ describe("routes registered with app.all", () => {
       "ALL /api/other",
       "ALL /api/things",
     ]);
+  });
+
+  it("counts an app.all handler registered through basePath()", () => {
+    // basePath() returns an instance built from Hono's own base class, not
+    // through the recording constructor.
+    const app = new Hono();
+    app.basePath("/api").all("/things", (c) => c.json({}));
+    app
+      .basePath("/api")
+      .basePath("/v2")
+      .all("/nested", (c) => c.json({}));
+    app.use("/api/*", async (_c, next) => next());
+    const { endpoints } = appEndpoints(app.routes);
+    expect([...endpoints].sort()).toEqual(["ALL /api/things", "ALL /api/v2/nested"]);
+  });
+
+  it("counts an app.all handler on a chained new Hono().basePath()", () => {
+    const app = new Hono().basePath("/api").all("/things", (c) => c.json({}));
+    const { endpoints } = appEndpoints(app.routes);
+    expect([...endpoints]).toEqual(["ALL /api/things"]);
   });
 });
 
