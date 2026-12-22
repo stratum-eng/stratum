@@ -1526,9 +1526,9 @@ describe("the D1 sync claim (SI-377)", () => {
       .run(NAMESPACE, SLUG, jobId, atMs);
   }
 
-  function failSync(during?: () => void) {
+  function failSync(during?: () => void | Promise<void>) {
     vi.mocked(syncOrImportProject).mockImplementation(async () => {
-      during?.();
+      await during?.();
       return { remote: REMOTE, error: new Error("fetch failed") } as Awaited<
         ReturnType<typeof syncOrImportProject>
       >;
@@ -1580,6 +1580,25 @@ describe("the D1 sync claim (SI-377)", () => {
     await deliver(message(syncMessage()));
 
     expect(claimRow()).toEqual({ claimed_by: "imp_other", claimed_at_ms: at });
+  });
+
+  it("leaves the status of the job holding the claim alone when it starts without it", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    putClaim("imp_other", Date.now());
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_other");
+    let claimedByDuringSync: string | undefined;
+    failSync(async () => {
+      claimedByDuringSync = (await syncStatus())?.claimedBy;
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect(claimedByDuringSync).toBe("imp_other");
+    expect(await syncStatus()).toMatchObject({
+      lastSyncStatus: "in_progress",
+      claimedBy: "imp_other",
+    });
   });
 
   it("takes over a claim older than any sync could run", async () => {
