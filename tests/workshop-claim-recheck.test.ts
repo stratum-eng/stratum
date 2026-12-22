@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BUILDER_CLAIMED_LABEL,
   CHANGES_PAGE,
+  COMMENT_ID,
   COOLING_OFF_MINUTES,
   checkPlan,
   coolingOff,
@@ -18,8 +19,10 @@ import {
   markedIssue,
   namesIssue,
   outsideWorkOn,
+  SKIPPED_FOR,
   SKIPPED_MARKER,
   STARTED_MARKER,
+  skippedFor,
   startedToday,
   workshopIssueNumber,
   // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
@@ -30,11 +33,14 @@ import {
   outsideFacts,
   BUILDER_CLAIMED_LABEL as RELAY_BUILDER_CLAIMED_LABEL,
   CHANGES_PAGE as RELAY_CHANGES_PAGE,
+  COMMENT_ID as RELAY_COMMENT_ID,
   LIVE_CHANGE_STATUSES as RELAY_LIVE_CHANGE_STATUSES,
+  SKIPPED_FOR as RELAY_SKIPPED_FOR,
   SKIPPED_MARKER as RELAY_SKIPPED_MARKER,
   STARTED_MARKER as RELAY_STARTED_MARKER,
   markedIssue as relayMarkedIssue,
   namesIssue as relayNamesIssue,
+  skippedFor as relaySkippedFor,
   restBase,
   runIssues,
   skippedLine,
@@ -239,6 +245,32 @@ describe("a skipped task gives back its start (SI-338)", () => {
     ).toBe(2);
     // A skipped line for a task not started today (a resume) gives back nothing.
     expect(startedToday([...started, line(skippedLine(90, ["x"]))], "usr_workflow")).toBe(2);
+    // Skipped lines that name the same start give it back once (SI-346).
+    const twice = [
+      { id: "icm_a", ...line(`${STARTED_MARKER} SI-67 (A) as builder`) },
+      { id: "icm_b", ...line(`${STARTED_MARKER} SI-67 (A) as builder`) },
+    ];
+    expect(startedToday(twice, "usr_workflow")).toBe(2);
+    expect(
+      startedToday(
+        [...twice, line(skippedLine(67, ["x"], "icm_b")), line(skippedLine(67, ["y"], "icm_b"))],
+        "usr_workflow",
+      ),
+    ).toBe(1);
+    // Naming each start gives each back.
+    expect(
+      startedToday(
+        [...twice, line(skippedLine(67, ["x"], "icm_a")), line(skippedLine(67, ["x"], "icm_b"))],
+        "usr_workflow",
+      ),
+    ).toBe(0);
+    // A name that isn't one of the issue's started lines gives back nothing.
+    expect(
+      startedToday([...twice, line(skippedLine(67, ["x"], "icm_other"))], "usr_workflow"),
+    ).toBe(2);
+    // An older line that names no start still gives back one.
+    expect(startedToday([...twice, line(skippedLine(67, ["x"]))], "usr_workflow")).toBe(1);
+    expect(skippedLine(67, ["x"], "bad id!")).toBe(skippedLine(67, ["x"]));
     // A started line with no issue number still counts.
     expect(startedToday([line(`${STARTED_MARKER} legacy line`)], "usr_workflow")).toBe(1);
   });
@@ -251,6 +283,17 @@ describe("the relay's rules match the plan step's (SI-338)", () => {
     expect(RELAY_CHANGES_PAGE).toBe(CHANGES_PAGE);
     expect(RELAY_STARTED_MARKER).toBe(STARTED_MARKER);
     expect(RELAY_SKIPPED_MARKER).toBe(SKIPPED_MARKER);
+    expect(RELAY_SKIPPED_FOR).toBe(SKIPPED_FOR);
+    expect(RELAY_COMMENT_ID.source).toBe(COMMENT_ID.source);
+    for (const body of [
+      skippedLine(5, ["x"], "icm_abc"),
+      skippedLine(5, ["x"]),
+      skippedLine(5, ["x"], "bad id!"),
+      `${SKIPPED_MARKER} SI-5 (x)${SKIPPED_FOR}`,
+      undefined,
+    ]) {
+      expect(relaySkippedFor(body)).toBe(skippedFor(body));
+    }
     expect(CLAIM_GATED_TOOLS).toEqual([
       "stratum_create_change",
       "stratum_update_change",
@@ -334,13 +377,17 @@ function fakeStratum(initial: {
   issue: Record<string, unknown>;
   changes?: Record<string, unknown[]>;
   others?: Record<number, unknown>;
-  comments?: { body: string; authorId: string }[];
+  comments?: { id?: string; body: string; authorId: string }[];
 }) {
   const state = {
     issue: initial.issue,
     changes: initial.changes ?? {},
     others: initial.others ?? {},
-    comments: initial.comments ?? [{ body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" }],
+    comments: initial.comments ?? [
+      { id: "icm_start", body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" },
+    ],
+    /** When set, comment reads wait for it: lets two relays read before either writes. */
+    readGate: null as Promise<void> | null,
     changesFail: false,
     issueFail: false,
     posted: [] as string[],
@@ -369,10 +416,12 @@ function fakeStratum(initial: {
       if ((init.method ?? "GET") === "POST") {
         const body = JSON.parse(String(init.body)).body;
         state.posted.push(body);
-        state.comments.push({ body, authorId: "usr_owner" });
+        state.comments.push({ id: `icm_${state.posted.length}`, body, authorId: "usr_owner" });
         return Response.json({ comment: {} });
       }
-      return Response.json({ comments: state.comments });
+      const snapshot = [...state.comments];
+      if (state.readGate) await state.readGate;
+      return Response.json({ comments: snapshot });
     }
     const number = Number(url.slice(issues.length));
     if (url.startsWith(issues) && number === 274) {
@@ -464,7 +513,7 @@ describe("the agent job checks the claim again (SI-338)", () => {
     );
     expect(fake.state.mcp).toHaveLength(0);
     expect(fake.state.posted).toEqual([
-      `${SKIPPED_MARKER} SI-274 (taken outside the workshop: labelled builder-claimed)`,
+      `${SKIPPED_MARKER} SI-274 (taken outside the workshop: labelled builder-claimed)${SKIPPED_FOR}icm_start`,
     ]);
   });
 
@@ -483,7 +532,7 @@ describe("the agent job checks the claim again (SI-338)", () => {
       expect((await post(server, call("stratum_update_change"))).json.error).toBeDefined();
       expect(fake.state.mcp).toHaveLength(0);
       expect(fake.state.posted).toEqual([
-        `${SKIPPED_MARKER} SI-274 (taken outside the workshop: labelled builder-claimed)`,
+        `${SKIPPED_MARKER} SI-274 (taken outside the workshop: labelled builder-claimed)${SKIPPED_FOR}icm_start`,
       ]);
       // Reading still works, so the agent can write its report.
       expect((await post(server, call("stratum_get_issue"))).status).toBe(200);
@@ -511,7 +560,7 @@ describe("the agent job checks the claim again (SI-338)", () => {
       );
       expect(fake.state.mcp).toHaveLength(1);
       expect(fake.state.posted).toEqual([
-        `${SKIPPED_MARKER} SI-274 (taken outside the workshop: open change chg_builder (open) from outside the workshop)`,
+        `${SKIPPED_MARKER} SI-274 (taken outside the workshop: open change chg_builder (open) from outside the workshop)${SKIPPED_FOR}icm_start`,
       ]);
     } finally {
       server.close();
@@ -561,7 +610,7 @@ describe("the agent job checks the claim again (SI-338)", () => {
     atStart.state.changesFail = true;
     await expect(start(atStart)).rejects.toThrow(/the Stratum changes couldn't be listed/);
     expect(atStart.state.posted).toEqual([
-      `${SKIPPED_MARKER} SI-274 (taken outside the workshop: the Stratum changes couldn't be listed)`,
+      `${SKIPPED_MARKER} SI-274 (taken outside the workshop: the Stratum changes couldn't be listed)${SKIPPED_FOR}icm_start`,
     ]);
 
     const unreadable = fakeStratum({ issue: ownerIssue(274) });
@@ -591,6 +640,39 @@ describe("the agent job checks the claim again (SI-338)", () => {
     expect(fake.state.posted).toHaveLength(1);
     // And the day's cap gets that start back.
     expect(startedToday(fake.state.comments, "usr_owner")).toBe(0);
+  });
+
+  it("gives a start back once when two relays read before either writes (SI-346)", async () => {
+    // An earlier task on the issue today ran to the end; this run's task is the second start.
+    const fake = fakeStratum({
+      issue: ownerIssue(274, { labels: [BUILDER_CLAIMED_LABEL] }),
+      comments: [
+        { id: "icm_first", body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" },
+        { id: "icm_second", body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" },
+      ],
+    });
+    let open = () => {};
+    let reads = 0;
+    fake.state.readGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const origin = fake.fetchImpl.getMockImplementation();
+    fake.fetchImpl.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.includes("/issues/700/comments") && (init.method ?? "GET") === "GET") {
+        reads++;
+        if (reads === 2) open();
+      }
+      return origin?.(url, init) as Promise<Response>;
+    });
+    await Promise.all([
+      expect(start(fake)).rejects.toThrow(),
+      expect(start(fake)).rejects.toThrow(),
+    ]);
+    // Both wrote, and both named this run's start.
+    expect(fake.state.posted).toHaveLength(2);
+    expect(fake.state.posted.map(skippedFor)).toEqual(["icm_second", "icm_second"]);
+    // So the day counts the first task's start and gives back the second once.
+    expect(startedToday(fake.state.comments, "usr_owner")).toBe(1);
   });
 
   it("refuses a batch that calls a gated tool as a whole", async () => {

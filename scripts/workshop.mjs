@@ -108,6 +108,14 @@ export const STARTED_MARKER = "workshop-started:";
  */
 export const SKIPPED_MARKER = "workshop-skipped:";
 /**
+ * What a skipped line puts before the id of the started line it gives back
+ * (SI-346). Two relays that race for one start name the same line, so it is
+ * given back once.
+ */
+export const SKIPPED_FOR = " · for ";
+/** A scoreboard comment id, as a skipped line names it. */
+export const COMMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/**
  * How long a new issue waits before the foreman may contract it or the plan
  * start it (SI-338): whoever filed it gets an hour to take it, with the
  * `builder-claimed` label or a change. On Dec 21 an issue filed at 18:13 was
@@ -446,32 +454,52 @@ export function markedIssue(body, marker) {
   return match ? Number(match[1]) : null;
 }
 
+/** The id of the started line a skipped line gives back, or null for an older line. */
+export function skippedFor(body) {
+  if (typeof body !== "string") return null;
+  const at = body.lastIndexOf(SKIPPED_FOR);
+  if (at < 0) return null;
+  const id = body.slice(at + SKIPPED_FOR.length).trim();
+  return COMMENT_ID.test(id) ? id : null;
+}
+
 /**
  * How many tasks the plan step has started today, from the day's scoreboard
  * comments. A `workshop-skipped:` line gives back one started line for the same
  * issue (SI-338): that task stopped before it opened anything, because someone
- * outside the workshop had the issue.
+ * outside the workshop had the issue. A skipped line that names its started
+ * line gives that line back once however many lines name it (SI-346); one
+ * that names none (an older line) gives back one start, as before.
  */
 export function startedToday(comments, authorId) {
   // Only the workflow's own lines count: it writes them with the same token that
   // opened the scoreboard, so they share its author. A marker anyone else typed
   // can't use up the day's cap, or give it back.
   const ours = comments.filter((comment) => comment?.authorId === authorId);
-  const started = new Map();
-  const skipped = new Map();
+  const started = new Map(); // issue -> ids of its started lines (null for a line with no id)
+  const named = new Map(); // issue -> started-line ids its skipped lines name
+  const unnamed = new Map(); // issue -> skipped lines that name no start
   let count = 0;
-  for (const { body } of ours) {
+  for (const { body, id } of ours) {
     if (typeof body !== "string") continue;
     if (body.startsWith(STARTED_MARKER)) {
       const issue = markedIssue(body, STARTED_MARKER);
       if (issue === null) count += 1;
-      else started.set(issue, (started.get(issue) ?? 0) + 1);
+      else started.set(issue, [...(started.get(issue) ?? []), typeof id === "string" ? id : null]);
     } else if (body.startsWith(SKIPPED_MARKER)) {
       const issue = markedIssue(body, SKIPPED_MARKER);
-      if (issue !== null) skipped.set(issue, (skipped.get(issue) ?? 0) + 1);
+      if (issue === null) continue;
+      const startedId = skippedFor(body);
+      if (startedId === null) unnamed.set(issue, (unnamed.get(issue) ?? 0) + 1);
+      else named.set(issue, new Set([...(named.get(issue) ?? []), startedId]));
     }
   }
-  for (const [issue, times] of started) count += Math.max(0, times - (skipped.get(issue) ?? 0));
+  for (const [issue, ids] of started) {
+    // A named start counts once, and only when it is one of this issue's started lines.
+    const namedHere = [...(named.get(issue) ?? [])].filter((startedId) => ids.includes(startedId));
+    const givenBack = namedHere.length + (unnamed.get(issue) ?? 0);
+    count += Math.max(0, ids.length - givenBack);
+  }
   return count;
 }
 

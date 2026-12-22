@@ -114,9 +114,10 @@ at a time: a run that is waiting is replaced by the next, never stacked.
    from outside the workshop since the plan, and it checks once more before
    each change it creates or updates and before it opens the pull request. A
    failed check counts as taken. A task stopped this way opens nothing, and
-   gets one `workshop-skipped: SI-<n> (taken outside the workshop: ...)` line
-   on the scoreboard, which gives back its start so the day's cap isn't used
-   up. The relay sees Stratum only: a pull request opened on GitHub directly
+   gets one `workshop-skipped: SI-<n> (taken outside the workshop: ...) · for
+   <id>` line on the scoreboard, which gives back its start so the day's cap
+   isn't used up. The line names the started line it gives back, so two relays
+   that write for the same start give it back once (SI-346). The relay sees Stratum only: a pull request opened on GitHub directly
    is seen by the plan's check alone.
 6. **After the agents** (no model): makes the GitHub writes the agents asked
    for, after checking each, and writes each agent run's token use to the

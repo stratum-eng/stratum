@@ -296,6 +296,10 @@ export const CHANGES_PAGE = 500;
 export const STARTED_MARKER = "workshop-started:";
 /** The line for a task stopped because someone outside the workshop has it. */
 export const SKIPPED_MARKER = "workshop-skipped:";
+/** What a skipped line puts before the id of the started line it gives back (SI-346). */
+export const SKIPPED_FOR = " · for ";
+/** A scoreboard comment id, as a skipped line names it. */
+export const COMMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** The tools that create or update a change or open its pull request. */
 export const CLAIM_GATED_TOOLS = [
   "stratum_create_change",
@@ -496,9 +500,26 @@ export function markedIssue(body, marker) {
   return match ? Number(match[1]) : null;
 }
 
-/** The scoreboard line for a task stopped because it is taken outside the workshop. */
-export function skippedLine(number, facts) {
-  return `${SKIPPED_MARKER} SI-${number} (taken outside the workshop: ${facts.join("; ")})`;
+/**
+ * The scoreboard line for a task stopped because it is taken outside the
+ * workshop. `startedId` names the started line it gives back (SI-346), so two
+ * relays that both write for one start give it back once (`startedToday` in
+ * scripts/workshop.mjs counts each named start once).
+ */
+export function skippedLine(number, facts, startedId = null) {
+  const line = `${SKIPPED_MARKER} SI-${number} (taken outside the workshop: ${facts.join("; ")})`;
+  return typeof startedId === "string" && COMMENT_ID.test(startedId)
+    ? `${line}${SKIPPED_FOR}${startedId}`
+    : line;
+}
+
+/** The id of the started line a skipped line gives back, or null for an older line. */
+export function skippedFor(body) {
+  if (typeof body !== "string") return null;
+  const at = body.lastIndexOf(SKIPPED_FOR);
+  if (at < 0) return null;
+  const id = body.slice(at + SKIPPED_FOR.length).trim();
+  return COMMENT_ID.test(id) ? id : null;
 }
 
 /**
@@ -506,10 +527,10 @@ export function skippedLine(number, facts) {
  * first time the issue is found taken, writes the scoreboard line; after that
  * it stays taken without asking again. The line is written once: not when the
  * scoreboard already has as many skipped lines for the issue as started lines
- * (at least one), by the same author. Two relays for the same issue at the
- * same moment can both read before either writes and so both write; the cost
- * is one start given back twice, one extra job that day at most. The foreman
- * gives an issue to one job at a time, so this needs two jobs on one issue.
+ * (at least one), by the same author. It names the newest started line for the
+ * issue that no skipped line names yet, so two relays that read at the same
+ * moment and both write name the same start, and `startedToday` gives it back
+ * once (SI-346).
  */
 export function claimGate({ stratum, issue, scoreboard, log = () => {} }) {
   let taken = null;
@@ -517,19 +538,27 @@ export function claimGate({ stratum, issue, scoreboard, log = () => {} }) {
   const writeOnce = () => {
     written ??= (async () => {
       if (!Number.isInteger(scoreboard) || scoreboard <= 0) return;
+      let startedId = null;
       try {
         const me = await stratum.me();
         const ours = (await stratum.comments(scoreboard)).filter(
           (comment) => comment?.authorId === me?.id,
         );
-        const count = (marker) =>
-          ours.filter((comment) => markedIssue(comment.body, marker) === issue).length;
-        if (count(SKIPPED_MARKER) >= Math.max(1, count(STARTED_MARKER))) return;
+        const lines = (marker) =>
+          ours.filter((comment) => markedIssue(comment.body, marker) === issue);
+        const skipped = lines(SKIPPED_MARKER);
+        const started = lines(STARTED_MARKER);
+        if (skipped.length >= Math.max(1, started.length)) return;
+        const named = new Set(skipped.map((comment) => skippedFor(comment.body)));
+        const open = started.filter(
+          (comment) => typeof comment.id === "string" && !named.has(comment.id),
+        );
+        startedId = open.at(-1)?.id ?? null;
       } catch {
-        // Can't tell: write it. A second line for one start gives back nothing more.
+        // Can't tell: write it, naming no start. A second line for one start gives back nothing more.
       }
       try {
-        await stratum.comment(scoreboard, skippedLine(issue, taken.facts));
+        await stratum.comment(scoreboard, skippedLine(issue, taken.facts, startedId));
       } catch (error) {
         log(`couldn't write the skipped line: ${error instanceof Error ? error.message : "error"}`);
       }
