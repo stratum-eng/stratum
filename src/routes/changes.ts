@@ -4149,6 +4149,9 @@ async function promoteToGitHub(
   // of the status write below: once it is recorded, the next promotion only
   // re-pushes to it and announces nothing, so this is the one chance.
   let newlyLinked = false;
+  // Set when the claim itself failed, so whether the link is recorded is
+  // decided by the status write below, which writes the same link (SI-396).
+  let claimFailed = false;
   if (!(storedPrMatchesTarget && change.githubPrNumber === pr.number)) {
     const claimed = await claimGithubPrLink(c.env.DB, logger, id, {
       ...prLink,
@@ -4157,9 +4160,11 @@ async function promoteToGitHub(
       githubRepo: repo.repo,
       githubPrNumber: pr.number,
     });
-    // A failed write announces nothing: nothing shows the link was recorded.
-    // The status write below still tries to record it.
+    // A failed write announces nothing yet: nothing shows the link was
+    // recorded. The status write below still tries to record it, and if it
+    // does, that write is what linked it, so it announces then (SI-396).
     newlyLinked = claimed.success && claimed.data.linked;
+    claimFailed = !claimed.success;
   }
   const announcePromotion = async (): Promise<void> => {
     if (!newlyLinked) return;
@@ -4194,6 +4199,11 @@ async function promoteToGitHub(
   });
   // The pull request is open and the change linked to it whatever the status
   // write did, held by a pending run or failed: announced on every path.
+  // When the claim failed, the status write's own success is what recorded
+  // the link (this request read no link to this pull request before), so it
+  // announces in the claim's place. A promotion racing this one could then
+  // announce too: one notice twice is better than none (SI-396).
+  if (claimFailed && updateResult.success) newlyLinked = true;
   await announcePromotion();
   if (!updateResult.success) {
     if (updateResult.error.code === "EVALUATION_PENDING") {

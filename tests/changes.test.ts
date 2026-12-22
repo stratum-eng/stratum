@@ -5745,6 +5745,15 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(promotedEmits()).toHaveLength(0);
     });
 
+    it("is emitted once when the link claim fails but the status write records the link (SI-396)", async () => {
+      vi.mocked(claimGithubPrLink).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("write failed", "DATABASE_ERROR", 500),
+      });
+      expect((await promote()).status).toBe(200);
+      expect(promotedEmits()).toHaveLength(1);
+    });
+
     it("is emitted when the status write fails after the link was recorded, since a retry only re-pushes", async () => {
       vi.mocked(updateChangeStatus).mockResolvedValue({
         success: false,
