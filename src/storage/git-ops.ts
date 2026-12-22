@@ -20,6 +20,7 @@ import {
 } from "./fork-search";
 import { commitObject } from "./git-objects";
 import { MODE_SYMLINK, MemoryFS } from "./memory-fs";
+import { type RepoToken, readRefsPreferNative, repoTokenValue } from "./native-reads";
 import { packObjects, placeLooseObject, unpackObjects } from "./object-loader";
 import { disposeRpc } from "./rpc-dispose";
 
@@ -107,7 +108,7 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
   };
 }
 
-type HttpClient = ReturnType<typeof createHttpClient>;
+export type HttpClient = ReturnType<typeof createHttpClient>;
 
 /**
  * `client`, with `signal` on every request it makes. isomorphic-git has no way
@@ -5609,6 +5610,10 @@ export type TagDetailResolver = (oids: string[]) => Promise<Map<string, TagDetai
  * `<name>^{}` entries: a remote that left those out would otherwise turn every
  * annotated tag into a lightweight one pointing at its tag object, with
  * nothing to show for it.
+ *
+ * Refs read through `listRefs` are the exception (SI-348): Artifacts reads each
+ * tag object to list it, so a tag there without a peeled hash is lightweight
+ * and needs no details, and an annotated tag's commit is its peeled hash.
  */
 async function tagsFromAdvertisement(
   names: string[],
@@ -5619,14 +5624,26 @@ async function tagsFromAdvertisement(
   remote: string,
 ): Promise<{ tags: RepoTagEntry[]; resolvedNatively: number } | null> {
   if (names.length === 0) return { tags: [], resolvedNatively: 0 };
-  if (!cache && !resolve) return null;
   const found = new Map<string, TagDetails>();
+  // From `listRefs` (SI-348), a tag with no peeled hash is lightweight: its ref
+  // is the target and there is nothing else to read. Only annotated tags need
+  // the cache or the resolver, for their message and tagger.
+  const pending: string[] = [];
+  for (const name of names) {
+    const oid = advertised.tags[name] as string;
+    if (advertised.native && advertised.peeledTags[name] === undefined) {
+      found.set(oid, { annotated: false, targetSha: oid });
+    } else {
+      pending.push(name);
+    }
+  }
+  if (pending.length > 0 && !cache && !resolve) return null;
   const missing: string[] = [];
   // In batches. Without a resolver, stop at the first miss: one uncached tag
   // sends the whole listing to the clone, so reads past it are paid for and
   // thrown away. With one, read on and resolve every miss together.
-  for (let start = 0; cache && start < names.length; start += TAG_DETAIL_READ_BATCH) {
-    const batchNames = names.slice(start, start + TAG_DETAIL_READ_BATCH);
+  for (let start = 0; cache && start < pending.length; start += TAG_DETAIL_READ_BATCH) {
+    const batchNames = pending.slice(start, start + TAG_DETAIL_READ_BATCH);
     // Bounded like the store below: a cache that stalls must not hold the
     // listing. A batch that does not answer in time counts as misses.
     const read = await fromPromise(
@@ -5644,7 +5661,7 @@ async function tagsFromAdvertisement(
       else missing.push(oid);
     }
   }
-  if (!cache) missing.push(...names.map((name) => advertised.tags[name] as string));
+  if (!cache) missing.push(...pending.map((name) => advertised.tags[name] as string));
 
   let resolvedNatively = 0;
   const unique = [...new Set(missing)];
@@ -5672,7 +5689,16 @@ async function tagsFromAdvertisement(
     const oid = advertised.tags[name] as string;
     const details = found.get(oid);
     if (details === undefined) return null;
-    tags.push({ name, oid, ...details, unresolvable: false });
+    // `listRefs` peels each annotated tag itself, so its commit is taken from
+    // there; the tag object (cached or resolved) still gives the message.
+    const peeled = advertised.native ? advertised.peeledTags[name] : undefined;
+    tags.push({
+      name,
+      oid,
+      ...details,
+      ...(peeled !== undefined && details.annotated ? { targetSha: peeled } : {}),
+      unresolvable: false,
+    });
   }
   return { tags, resolvedNatively };
 }
@@ -5724,20 +5750,30 @@ async function storeTagDetails(
  * highest-sorting names; a remote with more comes back with `truncated: true`
  * rather than silently dropping the excess.
  *
+ * With `opts.artifacts`, an Artifacts repository's tags are read with
+ * `listRefs` (SI-348) and the token is minted only for the clone.
+ *
  * @param remote - The repository's remote URL
- * @param token - The authentication token for the remote
+ * @param token - The authentication token for the remote, or its minter
  * @returns The repository's tag entries, plus truncation info
  */
 export async function listRepoTags(
   remote: string,
-  token: string,
+  token: RepoToken,
   logger: Logger,
   httpClient: HttpClient = http,
-  opts: { detailCache?: TagDetailCache; resolveDetails?: TagDetailResolver } = {},
+  opts: {
+    detailCache?: TagDetailCache;
+    resolveDetails?: TagDetailResolver;
+    artifacts?: ArtifactsNamespace;
+  } = {},
 ): Promise<Result<ListRepoTagsResult, AppError>> {
   logger.debug("Listing repo tags", { remote });
 
-  const advertised = await readAdvertisedRefs(remote, token, logger, httpClient);
+  const advertised = await readRefs(remote, token, logger, {
+    artifacts: opts.artifacts,
+    httpClient,
+  });
   if (!advertised.success) return err(advertised.error);
 
   // Same order and same truncation rule as the `includeTags` clone, so the two
@@ -5772,7 +5808,15 @@ export async function listRepoTags(
     return ok({ tags: fromAdvertisement.tags, truncated: capped, totalTagCount: advertisedTotal });
   }
 
-  const cloneResult = await cloneRepo(remote, token, logger, { includeTags: true }, httpClient);
+  const cloneToken = await repoTokenValue(token);
+  if (!cloneToken.success) return err(cloneToken.error);
+  const cloneResult = await cloneRepo(
+    remote,
+    cloneToken.data,
+    logger,
+    { includeTags: true },
+    httpClient,
+  );
   if (!cloneResult.success) return err(cloneResult.error);
 
   const collected = await fromPromise(
@@ -5859,8 +5903,11 @@ export interface ListRepoBranchesResult {
   totalBranchCount: number;
 }
 
-/** Branch and tag names a remote currently advertises, from one handshake. */
-interface AdvertisedRefs {
+/**
+ * Branch and tag names a remote currently holds, from one git ref handshake or
+ * one `listRefs` listing (SI-348).
+ */
+export interface AdvertisedRefs {
   branches: Record<string, string>;
   /** Tag name -> the oid `refs/tags/<name>` points at. For an annotated tag
    * that is the TAG OBJECT, not the commit — see {@link AdvertisedRefs.peeledTags}. */
@@ -5869,6 +5916,13 @@ interface AdvertisedRefs {
    * `<name>^{}` advertisement. Absent for a lightweight tag, whose `tags` entry
    * is already the commit. */
   peeledTags: Record<string, string>;
+  /**
+   * Set when the refs were read through the Artifacts binding's `listRefs`,
+   * which reads every tag object: `peeledTags` then holds an entry for every
+   * annotated tag, so a tag without one is lightweight. A handshake makes no
+   * such promise (a remote may leave its `^{}` lines out).
+   */
+  native?: true;
 }
 
 /**
@@ -5919,6 +5973,21 @@ export async function readAdvertisedRefs(
 }
 
 /**
+ * {@link readAdvertisedRefs}, or the binding's `listRefs` when `artifacts` is
+ * given for an Artifacts remote (SI-348); see `readRefsPreferNative`.
+ */
+async function readRefs(
+  remote: string,
+  token: RepoToken,
+  logger: Logger,
+  opts: { artifacts?: ArtifactsNamespace | undefined; httpClient: HttpClient },
+): Promise<Result<AdvertisedRefs, AppError>> {
+  return readRefsPreferNative(remote, token, logger, opts.artifacts, (value) =>
+    readAdvertisedRefs(remote, value, logger, opts.httpClient),
+  );
+}
+
+/**
  * Whether `name` may be used as a branch name on a project repo.
  *
  * Git's own ref rules ({@link isValidRefName}) plus one Stratum restriction:
@@ -5943,14 +6012,18 @@ export function isValidBranchName(name: unknown): name is string {
  */
 export async function listRepoBranches(
   remote: string,
-  token: string,
+  token: RepoToken,
   logger: Logger,
   defaultBranch: string,
   httpClient: HttpClient = http,
+  opts: { artifacts?: ArtifactsNamespace } = {},
 ): Promise<Result<ListRepoBranchesResult, AppError>> {
   logger.debug("Listing repo branches", { remote });
 
-  const advertised = await readAdvertisedRefs(remote, token, logger, httpClient);
+  const advertised = await readRefs(remote, token, logger, {
+    artifacts: opts.artifacts,
+    httpClient,
+  });
   if (!advertised.success) return err(advertised.error);
 
   const entries = Object.entries(advertised.data.branches)
@@ -6004,14 +6077,18 @@ export type RefResolutionFailure =
  */
 export async function resolveBranchRef(
   remote: string,
-  token: string,
+  token: RepoToken,
   logger: Logger,
   name: string,
   httpClient: HttpClient = http,
+  opts: { artifacts?: ArtifactsNamespace } = {},
 ): Promise<Result<RepoBranchEntry, RefResolutionFailure | AppError>> {
   if (!isValidBranchName(name)) return err({ kind: "invalid", name } as const);
 
-  const advertised = await readAdvertisedRefs(remote, token, logger, httpClient);
+  const advertised = await readRefs(remote, token, logger, {
+    artifacts: opts.artifacts,
+    httpClient,
+  });
   if (!advertised.success) return err(advertised.error);
 
   const oid = advertised.data.branches[name];
@@ -6093,12 +6170,17 @@ export type BranchWriteFailure =
  */
 export async function createBranchRef(
   remote: string,
-  token: string,
+  token: RepoToken,
   logger: Logger,
   opts: {
     name: string;
     startPoint?: string;
     defaultBranch: string;
+    /**
+     * Reads the refs with the binding's `listRefs` (SI-348), so a minter
+     * passed as `token` is minted once, for the clone or push alone.
+     */
+    artifacts?: ArtifactsNamespace;
     /**
      * Answers whether a raw sha is on the default branch's history without a
      * clone (SI-211): the route passes the Artifacts native read. Only
@@ -6109,10 +6191,10 @@ export async function createBranchRef(
   },
   httpClient: HttpClient = http,
 ): Promise<Result<RepoBranchEntry, BranchWriteFailure | AppError>> {
-  const { name, startPoint, defaultBranch, startPointInHistory } = opts;
+  const { name, startPoint, defaultBranch, startPointInHistory, artifacts } = opts;
   if (!isValidBranchName(name)) return err({ kind: "invalid-name", name } as const);
 
-  const advertised = await readAdvertisedRefs(remote, token, logger, httpClient);
+  const advertised = await readRefs(remote, token, logger, { artifacts, httpClient });
   if (!advertised.success) return err(advertised.error);
   if (advertised.data.branches[name] !== undefined) {
     return err({ kind: "exists", name } as const);
@@ -6150,7 +6232,9 @@ export async function createBranchRef(
     // isomorphic-git's push would walk the local object graph from it and find
     // nothing, so the ref command goes out by hand with an empty pack.
     const { oid } = resolved.data;
-    const pushed = await pushRefWithoutObjects(remote, token, ref, oid, httpClient);
+    const pushToken = await repoTokenValue(token);
+    if (!pushToken.success) return err(pushToken.error);
+    const pushed = await pushRefWithoutObjects(remote, pushToken.data, ref, oid, httpClient);
     if (pushed.success) {
       logger.info("Created branch", { remote, name, oid, from: "history" });
       return ok({ name, oid });
@@ -6160,7 +6244,7 @@ export async function createBranchRef(
       // most often a branch someone made after the pre-check. The remote can
       // also refuse for its own reasons, which a different name won't fix, so
       // the answer is "exists" only when the branch is there now.
-      const now = await readAdvertisedRefs(remote, token, logger, httpClient);
+      const now = await readRefs(remote, token, logger, { artifacts, httpClient });
       if (now.success && now.data.branches[name] !== undefined) {
         logger.warn("Remote refused the branch ref update; the branch exists now", {
           remote,
@@ -6190,6 +6274,9 @@ export async function createBranchRef(
     return err(new ExternalServiceError("Git", "Failed to write branch ref", written.error));
   }
 
+  const pushToken = await repoTokenValue(token);
+  if (!pushToken.success) return err(pushToken.error);
+
   // Set when the push's own advertisement shows the branch already exists.
   let createdMeanwhile = false;
   const pushed = await fromPromise(
@@ -6213,7 +6300,7 @@ export async function createBranchRef(
         createdMeanwhile = !/^0{40}$/.test(target.oid);
         return !createdMeanwhile;
       },
-      onAuth: makeAuth(token),
+      onAuth: makeAuth(pushToken.data),
     }),
   );
   if (!pushed.success) {
@@ -6282,7 +6369,7 @@ export async function createBranchRef(
  */
 async function resolveStartPoint(
   remote: string,
-  token: string,
+  token: RepoToken,
   logger: Logger,
   ctx: {
     name: string;
@@ -6359,9 +6446,11 @@ async function resolveStartPoint(
     });
   }
 
+  const cloneToken = await repoTokenValue(token);
+  if (!cloneToken.success) return err(cloneToken.error);
   const clone = await cloneRepo(
     remote,
-    token,
+    cloneToken.data,
     logger,
     { ref: defaultBranch, fullHistory: true },
     httpClient,
@@ -6506,22 +6595,25 @@ async function pushRefWithoutObjects(
  */
 export async function deleteBranchRef(
   remote: string,
-  token: string,
+  token: RepoToken,
   logger: Logger,
-  opts: { name: string; defaultBranch: string },
+  /** `artifacts` reads the refs with `listRefs` (SI-348); the token is then minted for the push alone. */
+  opts: { name: string; defaultBranch: string; artifacts?: ArtifactsNamespace },
   httpClient: HttpClient = http,
 ): Promise<Result<void, BranchWriteFailure | AppError>> {
-  const { name, defaultBranch } = opts;
+  const { name, defaultBranch, artifacts } = opts;
   if (!isValidBranchName(name)) return err({ kind: "invalid-name", name } as const);
   // Refused before the advertisement so the answer does not depend on a network
   // call: every internal op resolves this ref, and deleting it would break
   // browse, merge, sync and backup at once.
   if (name === defaultBranch) return err({ kind: "default-branch", name } as const);
 
-  const advertised = await readAdvertisedRefs(remote, token, logger, httpClient);
+  const advertised = await readRefs(remote, token, logger, { artifacts, httpClient });
   if (!advertised.success) return err(advertised.error);
   const oid = advertised.data.branches[name];
   if (oid === undefined) return err({ kind: "not-found", name } as const);
+  const pushToken = await repoTokenValue(token);
+  if (!pushToken.success) return err(pushToken.error);
 
   const repo = await refOnlyRepo(name, oid);
   if (!repo.success) {
@@ -6540,7 +6632,7 @@ export async function deleteBranchRef(
       ref,
       remoteRef: ref,
       delete: true,
-      onAuth: makeAuth(token),
+      onAuth: makeAuth(pushToken.data),
     }),
   );
   if (!pushed.success) {

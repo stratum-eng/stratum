@@ -31,6 +31,7 @@ export type NativeReadHelper =
   | "tip-date"
   | "review-delta"
   | "deploy-tree"
+  | "list-refs"
   | "other";
 
 export type NativeReadOutcome = "native" | "fallback";
@@ -72,7 +73,9 @@ export function setNativeReadSink(
 export function fallbackReason(message: string): FallbackReason {
   if (/time(?:d)?\s?out|deadline|budget|aborted/i.test(message)) return "timeout";
   if (
-    /is not a function|not supported|unsupported|could not derive|not implemented/i.test(message)
+    /is not a function|not supported|unsupported|could not derive|not implemented|does not implement/i.test(
+      message,
+    )
   ) {
     return "unsupported";
   }

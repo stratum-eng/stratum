@@ -118,12 +118,16 @@ describe("GET /api/projects/:namespace/:slug/branches", () => {
     // The project's own default, not a hardcoded "main".
     expect(body.defaultBranch).toBe("trunk");
     expect(body.branches).toHaveLength(2);
+    // A token minter, not a token: refs are read with `listRefs` (SI-348).
     expect(listRepoBranches).toHaveBeenCalledWith(
       project.remote,
-      "tok",
+      expect.any(Function),
       expect.any(Object),
       "trunk",
+      undefined,
+      { artifacts: env.ARTIFACTS },
     );
+    expect(freshRepoToken).not.toHaveBeenCalled();
   });
 
   it("surfaces truncation rather than presenting a partial list as complete", async () => {
@@ -145,10 +149,11 @@ describe("GET /api/projects/:namespace/:slug/branches", () => {
 
 describe("POST /api/projects/:namespace/:slug/branches", () => {
   it("creates a branch, mints a WRITE token, and audits it", async () => {
-    vi.mocked(createBranchRef).mockResolvedValue({
-      success: true,
-      data: { name: "feature/x", oid: "a".repeat(40) },
-    } as never);
+    // The git layer mints the token when its push needs it (SI-348).
+    vi.mocked(createBranchRef).mockImplementation((async (_remote: string, token: unknown) => {
+      await (token as () => Promise<unknown>)();
+      return { success: true, data: { name: "feature/x", oid: "a".repeat(40) } };
+    }) as never);
 
     const res = await makeApp().fetch(
       req("POST", "/api/projects/@alice/api/branches", { name: "feature/x" }),
@@ -181,13 +186,19 @@ describe("POST /api/projects/:namespace/:slug/branches", () => {
       env,
       ctx,
     );
-    expect(createBranchRef).toHaveBeenCalledWith(project.remote, "tok", expect.any(Object), {
-      name: "x",
-      startPoint: "trunk",
-      defaultBranch: "trunk",
-      // SI-211: a raw sha start point is checked natively before any clone.
-      startPointInHistory: expect.any(Function),
-    });
+    expect(createBranchRef).toHaveBeenCalledWith(
+      project.remote,
+      expect.any(Function),
+      expect.any(Object),
+      {
+        name: "x",
+        artifacts: env.ARTIFACTS,
+        startPoint: "trunk",
+        defaultBranch: "trunk",
+        // SI-211: a raw sha start point is checked natively before any clone.
+        startPointInHistory: expect.any(Function),
+      },
+    );
   });
 
   it("credits an agent's write to the agent, not to a bare user", async () => {
@@ -353,10 +364,16 @@ describe("DELETE /api/projects/:namespace/:slug/branches/*", () => {
       ctx,
     );
     expect(res.status).toBe(200);
-    expect(deleteBranchRef).toHaveBeenCalledWith(project.remote, "tok", expect.any(Object), {
-      name: "stale",
-      defaultBranch: "trunk",
-    });
+    expect(deleteBranchRef).toHaveBeenCalledWith(
+      project.remote,
+      expect.any(Function),
+      expect.any(Object),
+      {
+        name: "stale",
+        defaultBranch: "trunk",
+        artifacts: env.ARTIFACTS,
+      },
+    );
     expect(recordAudit).toHaveBeenCalledWith(
       env.DB,
       expect.any(Object),
@@ -369,7 +386,7 @@ describe("DELETE /api/projects/:namespace/:slug/branches/*", () => {
     await makeApp().fetch(req("DELETE", "/api/projects/@alice/api/branches/release/2.x"), env, ctx);
     expect(deleteBranchRef).toHaveBeenCalledWith(
       project.remote,
-      "tok",
+      expect.any(Function),
       expect.any(Object),
       expect.objectContaining({ name: "release/2.x" }),
     );
@@ -385,7 +402,7 @@ describe("DELETE /api/projects/:namespace/:slug/branches/*", () => {
     await makeApp().fetch(req("DELETE", "/api/projects/@alice/branches/branches/stale"), env, ctx);
     expect(deleteBranchRef).toHaveBeenCalledWith(
       project.remote,
-      "tok",
+      expect.any(Function),
       expect.any(Object),
       expect.objectContaining({ name: "stale" }),
     );
@@ -400,7 +417,7 @@ describe("DELETE /api/projects/:namespace/:slug/branches/*", () => {
     );
     expect(deleteBranchRef).toHaveBeenCalledWith(
       project.remote,
-      "tok",
+      expect.any(Function),
       expect.any(Object),
       expect.objectContaining({ name: "refs/branches/x" }),
     );
@@ -420,7 +437,7 @@ describe("DELETE /api/projects/:namespace/:slug/branches/*", () => {
     expect(res.status).toBe(200);
     expect(deleteBranchRef).toHaveBeenCalledWith(
       project.remote,
-      "tok",
+      expect.any(Function),
       expect.any(Object),
       expect.objectContaining({ name: "stale" }),
     );
@@ -437,7 +454,7 @@ describe("DELETE /api/projects/:namespace/:slug/branches/*", () => {
     // Either encoding names the same branch.
     expect(deleteBranchRef).toHaveBeenCalledWith(
       project.remote,
-      "tok",
+      expect.any(Function),
       expect.any(Object),
       expect.objectContaining({ name: "release/2.x" }),
     );

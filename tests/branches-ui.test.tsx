@@ -322,11 +322,14 @@ describe("UI GET /:namespace/:slug/branches", () => {
 
     await app.fetch(req("/@owner/repo/branches"), env);
 
+    // A token minter, not a token: the page reads refs with `listRefs` (SI-348).
     expect(vi.mocked(listRepoBranches)).toHaveBeenCalledWith(
       expect.any(String),
-      "mock-token",
+      expect.any(Function),
       expect.anything(),
       "trunk",
+      undefined,
+      { artifacts: env.ARTIFACTS },
     );
   });
 
@@ -437,6 +440,8 @@ describe("UI GET /:namespace/:slug — ?ref=", () => {
       "mock-token",
       expect.anything(),
       "release/2.x",
+      undefined,
+      { artifacts: env.ARTIFACTS },
     );
   });
 

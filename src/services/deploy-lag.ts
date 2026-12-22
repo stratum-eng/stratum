@@ -29,9 +29,9 @@
 import { BUILD_COMMIT } from "../generated/build-commit";
 import { resolveGitHubToken } from "../github/app-auth";
 import { resolveGitHubRepo } from "../github/sync";
-import { freshRepoToken, readAdvertisedRefs } from "../storage/git-ops";
 import { projectPrincipal } from "../storage/github-installations";
 import { getPushMirror } from "../storage/push-mirrors";
+import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
 import { getProjectByPath } from "../storage/state";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { Logger } from "../utils/logger";
@@ -342,9 +342,9 @@ export async function readStratumHead(
   logger: Logger,
   project: ProjectEntry,
 ): Promise<string | null> {
-  const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
-  if (!token.success) return null;
-  const refs = await readAdvertisedRefs(project.remote, token.data, logger);
+  // `listRefs` needs no token (SI-348); one is minted only for the handshake fallback.
+  const token = lazyRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+  const refs = await readRepoRefs(project.remote, token, logger, { artifacts: env.ARTIFACTS });
   if (!refs.success) return null;
   return refs.data.branches[projectDefaultBranch(project)] ?? null;
 }

@@ -16,7 +16,7 @@
  *   can't be read: someone may still be working there.
  * A workspace with any open change never reaches this: the sweep keeps it first.
  */
-import { freshRepoToken, readAdvertisedRefs } from "../storage/git-ops";
+import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
 import { type Env, type ProjectEntry, type WorkspaceEntry, projectDefaultBranch } from "../types";
 import type { Logger } from "../utils/logger";
 
@@ -48,10 +48,11 @@ export type ReadWorkspaceTip = (
   logger: Logger,
 ) => Promise<string | null>;
 
-const readTip: ReadWorkspaceTip = async (env, remote, branch, logger) => {
-  const token = await freshRepoToken(env.ARTIFACTS, remote, "read", logger);
-  if (!token.success) return null;
-  const refs = await readAdvertisedRefs(remote, token.data, logger);
+/** The default {@link ReadWorkspaceTip}: the branch's tip from the workspace repo's refs. */
+export const readWorkspaceTip: ReadWorkspaceTip = async (env, remote, branch, logger) => {
+  // `listRefs` needs no token (SI-348); one is minted only for the handshake fallback.
+  const token = lazyRepoToken(env.ARTIFACTS, remote, "read", logger);
+  const refs = await readRepoRefs(remote, token, logger, { artifacts: env.ARTIFACTS });
   if (!refs.success) return null;
   return refs.data.branches[branch] ?? null;
 };
@@ -66,7 +67,7 @@ export async function finishedWorkspaceVerdict(
   project: ProjectEntry,
   logger: Logger,
   now: Date = new Date(),
-  deps: { readTip: ReadWorkspaceTip } = { readTip },
+  deps: { readTip: ReadWorkspaceTip } = { readTip: readWorkspaceTip },
 ): Promise<FinishedWorkspaceVerdict> {
   if (!deletesFinishedWorkspaces(project)) return { delete: false, reason: "setting_off" };
 

@@ -61,7 +61,7 @@ import { handlePullRequest } from "../src/github/webhooks";
 import worker from "../src/index";
 import { syncAllProjects } from "../src/routes/sync";
 import { mirrorLagKey } from "../src/services/deploy-lag";
-import { freshRepoToken } from "../src/storage/git-ops";
+import { freshRepoToken, readAdvertisedRefs } from "../src/storage/git-ops";
 import { getProjectByGitHubRepo } from "../src/storage/github-bridge";
 import { linkInstallation, upsertInstallation } from "../src/storage/github-installations";
 import { MemoryFS } from "../src/storage/memory-fs";
@@ -1062,6 +1062,40 @@ describe("mirroring merges", () => {
 
     expect(cloneCalls).toEqual([]);
     expect(github.pushCount()).toBe(pushes);
+    expect(await mirrorRow()).toMatchObject({ state: "ok" });
+  });
+
+  it("reads the project's refs with listRefs, and mints no token when already current", async () => {
+    await configureMirror();
+    const remote = "https://acct.artifacts.cloudflare.net/git/x/acme__app.git";
+    const heads = await source.refs("refs/heads");
+    // A binding with `listRefs` (SI-348): the up-to-date check needs neither a
+    // token nor the ref handshake.
+    env.ARTIFACTS = {
+      get: async () => ({
+        info: async () => ({ name: "acme__app", remote, defaultBranch: "main" }),
+        listRefs: async () => ({
+          head: null,
+          refs: Object.entries(heads).map(([name, hash]) => ({
+            name: `refs/heads/${name}`,
+            shortName: name,
+            kind: "branch",
+            hash,
+          })),
+        }),
+      }),
+    } as unknown as Env["ARTIFACTS"];
+    vi.mocked(freshRepoToken).mockClear();
+    vi.mocked(readAdvertisedRefs).mockClear();
+    cloneCalls = [];
+
+    const res = await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    expect(res.status).toBe(202);
+    await drain();
+
+    expect(freshRepoToken).not.toHaveBeenCalled();
+    expect(readAdvertisedRefs).not.toHaveBeenCalled();
+    expect(cloneCalls).toEqual([]);
     expect(await mirrorRow()).toMatchObject({ state: "ok" });
   });
 });

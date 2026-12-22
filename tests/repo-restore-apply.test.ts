@@ -278,9 +278,43 @@ describe("a real restore", () => {
     expect(mockPush).toHaveBeenCalled();
     expect(artifacts.delete).not.toHaveBeenCalled();
     // The repo handle and the token result are RPC objects, released once read.
-    expect(repoDisposed).toHaveBeenCalledTimes(1);
+    // The second handle is the one the verification reads the refs back with
+    // (`listRefs`, SI-348), released too.
+    expect(repoDisposed).toHaveBeenCalledTimes(2);
     expect(tokenDisposed).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith(expect.objectContaining({ url: project.remote }));
+  });
+});
+
+describe("reading the restored refs back (SI-348)", () => {
+  it("reads them with listRefs, with no ref handshake", async () => {
+    const { env, artifacts, c1, c2 } = await makeEnv({ existing: true });
+    const listRefs = vi.fn(async () => ({
+      head: { target: "refs/heads/main", hash: c2 },
+      refs: [
+        { name: "refs/heads/feature/x", shortName: "feature/x", kind: "branch", hash: c1 },
+        { name: "refs/heads/main", shortName: "main", kind: "branch", hash: c2 },
+      ],
+    }));
+    artifacts.get.mockImplementation(async (name: string) =>
+      name === LIVE_REPO
+        ? ({
+            name: LIVE_REPO,
+            remote: project.remote,
+            info: async () => ({ name: LIVE_REPO, remote: project.remote, defaultBranch: "main" }),
+            createToken: vi.fn(async () => ({ plaintext: "tok", [DISPOSE]: tokenDisposed })),
+            listRefs,
+            [DISPOSE]: repoDisposed,
+          } as never)
+        : null,
+    );
+
+    const result = await applyRepoRestore(env, RUN, PROJECT_ID, { force: true }, logger);
+
+    if (!result.success) throw result.error;
+    expect(result.data).toMatchObject({ verification: { ok: true } });
+    expect(listRefs).toHaveBeenCalled();
+    expect(mockGetRemoteInfo).not.toHaveBeenCalled();
   });
 });
 
