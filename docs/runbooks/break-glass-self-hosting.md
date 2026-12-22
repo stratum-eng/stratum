@@ -126,11 +126,15 @@ gh api "repos/$REPO/rulesets/$PROTECT_MAIN_ID" > protect-main-before-incident.js
 # the force-push block is in its own ruleset: otherwise the team's bypass would
 # cover force pushes too. The check refuses unless "Block force pushes on main"
 # is active with non_fast_forward as its only rule and an empty bypass list, and
-# Protect Main holds no non_fast_forward rule.
+# Protect Main holds no non_fast_forward rule, and GitHub applies the block to main.
 FORCE_OK=$( [ -n "$FORCE_ID" ] && gh api "repos/$REPO/rulesets/$FORCE_ID" \
   --jq '(.enforcement == "active") and ([.rules[].type] == ["non_fast_forward"]) and (.bypass_actors == [])' )
 PROTECT_HAS_FORCE=$(jq '[.rules[].type] | index("non_fast_forward") != null' protect-main-before-incident.json)
-if [ "$FORCE_OK" = "true" ] && [ "$PROTECT_HAS_FORCE" = "false" ]; then
+# And GitHub's own answer for main: non_fast_forward applies to it, and comes
+# from that ruleset alone.
+MAIN_FORCE_FROM_IT=$( [ -n "$FORCE_ID" ] && gh api "repos/$REPO/rules/branches/main" \
+  | jq --argjson f "$FORCE_ID" '[.[] | select(.type == "non_fast_forward") | .ruleset_id] | unique == [$f]' )
+if [ "$FORCE_OK" = "true" ] && [ "$PROTECT_HAS_FORCE" = "false" ] && [ "$MAIN_FORCE_FROM_IT" = "true" ]; then
   jq --argjson team "$TEAM_ID" '{name, target, enforcement, conditions, rules,
        bypass_actors: (.bypass_actors + [{"actor_id": $team, "actor_type": "Team", "bypass_mode": "always"}])}' \
     protect-main-before-incident.json \
