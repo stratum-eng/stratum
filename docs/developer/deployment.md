@@ -923,6 +923,13 @@ check recovers. It is deliberately not `ADMIN_EMAIL`: that secret also makes
 the matching account an instance administrator (`src/utils/admin.ts`), so it
 must not be set just to receive mail.
 
+`REVIEW_EVAL_SOURCE_PROJECTS` decides which private projects' marked AI review
+findings the Monday list in `OPS_ALERT_PROJECT` may show (SI-386; see
+[Review evals](review-evals.md#candidates-from-marks)). Name them as
+comma-separated `"@namespace/slug"`. Public projects and the ops project itself
+are always shown; any other private project's marks are counted with nothing
+about them shown. Unset, the default, that is the ops project only.
+
 `DEPLOY_LAG_PROJECT` turns on an alert for production falling behind the
 branch it deploys from (`src/services/deploy-lag.ts`). Name the Stratum project,
 as `"@namespace/slug"`, that is linked to the GitHub repository the instance is

@@ -309,7 +309,32 @@ Triage decides what counts, so an agent may propose entries but a person confirm
 ## Candidates from marks
 
 People mark AI review findings Useful or Wrong on the change page (SI-263). Those marks are the best
-source of new cases, so `npm run eval:candidates` (SI-320) turns them into candidate cases:
+source of new cases.
+
+**Start with the weekly list (SI-386).** Each Monday the instance adds one comment to the standing
+issue "Review findings marked this week" in `OPS_ALERT_PROJECT`, the project the weekly AI review
+cost report posts in. It needs no token and no checkout: read it there to see which changes have marks
+worth turning into cases, then run `eval:candidates` below for the project and week it shows.
+
+- One line per marked finding from the week just ended (Monday to Sunday, UTC), grouped into Useful
+  and Wrong: the project, the change (linked), the file and line, the severity, the model that made
+  it and the finding's title, the marker's note when a Wrong mark has one, and how many people marked
+  it when it is more than one. A finding marked both ways is on both lists.
+- At most 100 lines; each group keeps up to 50 and gives what it doesn't need to the other, and the
+  rest are counted. A week with no marks says "No findings were marked this week".
+- Findings on public projects are shown. A private project's are shown only when it is
+  `OPS_ALERT_PROJECT` itself or is named in `REVIEW_EVAL_SOURCE_PROJECTS` (comma-separated
+  `@namespace/slug`; unset, that is the ops project only). Any other mark is counted under its group
+  with nothing about it shown, not its project, change, file or text, and its review run is not read.
+  A project with no visibility set counts as private, as the access checks read it.
+- Finding titles and notes are model and person text, so they are shown as plain text: no link,
+  image, HTML or `@` mention survives.
+- It runs from the daily 06:00 housekeeping job (`review-marks-report`,
+  `src/billing/review-marks-report.ts`) and works on Mondays only. A week already on the issue is
+  not posted again. With no `OPS_ALERT_PROJECT` it does nothing. The issue is created the first
+  time and is otherwise never edited or closed; closing it starts a new one.
+
+`npm run eval:candidates` (SI-320) then turns the marks into candidate cases:
 
 ```bash
 npm run eval:candidates -- --project @stratum/stratum --since 2026-12-01 --token-file ~/.stratum-token

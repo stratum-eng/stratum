@@ -291,12 +291,23 @@ export async function listFindingFeedbackSince(
 /** The note a voter left on a Wrong vote, or undefined when there is none. */
 export async function readFeedbackNote(
   kv: KVNamespace,
-  vote: { changeId: string; findingKey: string; voter: FeedbackVoter },
+  vote: {
+    changeId: string;
+    findingKey: string;
+    voter: FeedbackVoter;
+    verdict?: FindingVerdict;
+    at?: string;
+  },
 ): Promise<string | undefined> {
   const raw = await kv.get(voteKey(vote.changeId, vote.findingKey, vote.voter));
   if (raw === null) return undefined;
   try {
-    const note = (JSON.parse(raw) as { note?: unknown } | null)?.note;
+    const stored = JSON.parse(raw) as { note?: unknown; verdict?: unknown; at?: unknown } | null;
+    // A caller that listed the vote passes what it listed: a vote cast again
+    // since then is another vote, and its note isn't this one's.
+    if (vote.verdict !== undefined && stored?.verdict !== vote.verdict) return undefined;
+    if (vote.at !== undefined && stored?.at !== vote.at) return undefined;
+    const note = stored?.note;
     return typeof note === "string" ? normalizeFeedbackNote(note) : undefined;
   } catch {
     return undefined;

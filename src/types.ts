@@ -402,6 +402,15 @@ export interface Env {
    */
   OPS_ALERT_PROJECT?: string;
   /**
+   * Private projects, as comma-separated `@namespace/slug`, whose marked AI
+   * review findings the weekly list in `OPS_ALERT_PROJECT` may show (SI-386).
+   * Public projects and the ops project itself are always shown; any other
+   * private project's marks are counted with nothing about them shown. Unset,
+   * the default, that is the ops project only. See
+   * `src/billing/review-marks-report.ts`.
+   */
+  REVIEW_EVAL_SOURCE_PROJECTS?: string;
+  /**
    * The Stratum project, as `@namespace/slug`, linked to the GitHub repository
    * this instance is built and deployed from. Set, a 5-minute check raises an
    * operational alert when production has trailed the branch head for longer

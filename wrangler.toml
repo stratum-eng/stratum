@@ -555,6 +555,15 @@ ENTITLEMENTS_ENFORCE = "0"
 # Needs the EMAIL binding and EMAIL_FROM_ADDRESS. It is not ADMIN_EMAIL, which
 # also decides who is an instance administrator.
 #
+# Each Monday a comment on the issue "Review findings marked this week" in
+# OPS_ALERT_PROJECT lists the AI review findings people marked Useful or Wrong
+# over the week (SI-386), the place to start before `npm run eval:candidates`.
+# Findings on public projects and on OPS_ALERT_PROJECT itself are shown; a
+# private project's are shown only if it is listed here, comma-separated, and
+# are otherwise counted with nothing about them shown. Unset, the default, that
+# is the ops project only. Per-env, like every var here.
+# REVIEW_EVAL_SOURCE_PROJECTS = "@your-org/api, @your-org/web"
+#
 # Alert when production falls behind the branch it deploys from (SI-81). Name
 # the Stratum project linked to the GitHub repository this instance is built
 # from, and every 5 minutes it compares the deployed commit with the branch
