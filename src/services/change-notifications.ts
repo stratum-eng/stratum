@@ -401,8 +401,12 @@ async function alreadySent(
 
 /**
  * Whether an email of this kind for this change went out less than an hour
- * ago: a live row in `change_notification_hourly`, or a live hourly KV key
- * from before SI-362. Only a cheap early check: {@link claimHour} decides.
+ * ago: a live row in `change_notification_hourly` whose delivery got to the
+ * send or started it less than {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS}
+ * ago, or a live hourly KV key from before SI-362. An hour whose delivery
+ * stopped before the send, and is that old, holds nothing back, so it can't
+ * delay taking over that delivery's stale claim. Only a cheap early check:
+ * {@link claimHour} decides.
  */
 async function heldThisHour(
   env: Pick<Env, "DB" | "STATE">,
@@ -411,11 +415,14 @@ async function heldThisHour(
   now: Date,
 ): Promise<boolean> {
   const row = await env.DB.prepare(
-    "SELECT until_ms FROM change_notification_hourly WHERE change_id = ? AND kind = ?",
+    "SELECT until_ms, sent FROM change_notification_hourly WHERE change_id = ? AND kind = ?",
   )
     .bind(changeId, kind)
-    .first<{ until_ms: number }>();
-  if (row && Number(row.until_ms) > now.getTime()) return true;
+    .first<{ until_ms: number; sent: number }>();
+  if (row && Number(row.until_ms) > now.getTime()) {
+    if (Number(row.sent) === 1) return true;
+    if (Number(row.until_ms) > staleHourEndsBefore(now)) return true;
+  }
   // The value is when the hour ends, so the limit holds even where KV keeps a
   // key a little past its TTL, and ends on time where it is read early.
   const legacy = await env.STATE.get(legacyChangeNotificationHourlyKey(kind, changeId));
@@ -423,9 +430,23 @@ async function heldThisHour(
 }
 
 /**
+ * An hour that has not reached the send ends before this when it started more
+ * than {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS} ago: its delivery stopped
+ * and could not give it back.
+ */
+function staleHourEndsBefore(now: Date): number {
+  return (
+    now.getTime() -
+    CHANGE_NOTIFICATION_RECLAIM_AFTER_MS +
+    CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000
+  );
+}
+
+/**
  * Start this change and kind's hour, as one statement: true only when no live
- * hour exists, so of two deliveries at once exactly one wins. Made only while
- * the change exists, like a claim.
+ * hour exists, so of two deliveries at once exactly one wins. An hour whose
+ * delivery never reached the send counts as over once it is as old as a stale
+ * claim. Made only while the change exists, like a claim.
  */
 async function claimHour(
   db: D1Database,
@@ -440,10 +461,31 @@ async function claimHour(
       `INSERT INTO change_notification_hourly (change_id, kind, until_ms, token)
        SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)
        ON CONFLICT(change_id, kind) DO UPDATE SET
-         until_ms = excluded.until_ms, token = excluded.token
-       WHERE change_notification_hourly.until_ms <= ?`,
+         until_ms = excluded.until_ms, token = excluded.token, sent = 0
+       WHERE change_notification_hourly.until_ms <= ?
+          OR (change_notification_hourly.sent = 0 AND change_notification_hourly.until_ms <= ?)`,
     )
-    .bind(changeId, kind, until, token, changeId, now.getTime())
+    .bind(changeId, kind, until, token, changeId, now.getTime(), staleHourEndsBefore(now))
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/**
+ * Mark this delivery's hour as reaching the send, right before its claims are
+ * marked sent. True only while the hour is still this delivery's.
+ */
+async function markHourSent(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  token: string,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE change_notification_hourly SET sent = 1
+       WHERE change_id = ? AND kind = ? AND token = ?`,
+    )
+    .bind(changeId, kind, token)
     .run();
   return (result.meta?.changes ?? 0) === 1;
 }
@@ -746,6 +788,9 @@ async function notifyOwner(
     // Last step before the send: from here on the revision counts as sent,
     // so a row still 'claimed' always means the send never started. If any
     // claim is no longer this delivery's, nothing is sent.
+    if (!(await markHourSent(env.DB, args.kind, change.id, hourToken))) {
+      throw new Error("the hour was taken over before the send");
+    }
     if (!(await markSent(env.DB, args.kind, change.id, claimed, now))) {
       throw new Error("a claim was taken over before the send");
     }

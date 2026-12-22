@@ -20,13 +20,17 @@
 ALTER TABLE change_notification_sent
   ADD COLUMN state TEXT NOT NULL DEFAULT 'sent' CHECK (state IN ('claimed', 'sent'));
 
--- One row per change and kind: when its current hour ends (epoch ms) and the
--- random token of the delivery that started it. Deleted with the change's
--- project.
+-- One row per change and kind: when its current hour ends (epoch ms), the
+-- random token of the delivery that started it, and whether that delivery got
+-- as far as the send (1) or not yet (0). An hour whose delivery never got to
+-- the send and could not give it back is taken over on the same terms as a
+-- stale claim, so it can't hold back the retry of that claim. Deleted with the
+-- change's project.
 CREATE TABLE IF NOT EXISTS change_notification_hourly (
   change_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('review_blocking', 'merged')),
   until_ms INTEGER NOT NULL,
   token TEXT NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0 CHECK (sent IN (0, 1)),
   PRIMARY KEY (change_id, kind)
 );

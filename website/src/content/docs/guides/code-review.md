@@ -128,7 +128,12 @@ under **Notifications** in Settings (`/settings#notifications`):
 
 Each kind is sent at most once an hour for the same change. A later commit
 whose review also blocks within that hour gets no email of its own; the next
-one goes out for the first blocking review after the hour ends. They go only to
+one goes out for the first blocking review after the hour ends. If Stratum
+fails while getting one of these emails ready, a later attempt for the same
+commit (a retried or repeated event) can send it once ten minutes have passed,
+and that failed attempt doesn't count toward the hour. An email already handed
+to the mail service is never sent again, even if the mail service reported an
+error. They go only to
 the change's owner, at the account's email address, and only while that account
 can still read the project. Each email ends with a link that turns that kind off
 without signing in, when the instance serves over HTTPS and has

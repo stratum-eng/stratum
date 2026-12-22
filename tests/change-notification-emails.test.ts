@@ -174,12 +174,14 @@ function insertSentRow(
 }
 
 /** The hourly rows for a change (SI-362). */
-function hourRows(changeId: string): Array<{ kind: string; until_ms: number; token: string }> {
+function hourRows(
+  changeId: string,
+): Array<{ kind: string; until_ms: number; token: string; sent: number }> {
   return raw
     .prepare(
-      "SELECT kind, until_ms, token FROM change_notification_hourly WHERE change_id = ? ORDER BY kind",
+      "SELECT kind, until_ms, token, sent FROM change_notification_hourly WHERE change_id = ? ORDER BY kind",
     )
-    .all(changeId) as Array<{ kind: string; until_ms: number; token: string }>;
+    .all(changeId) as Array<{ kind: string; until_ms: number; token: string; sent: number }>;
 }
 
 /**
@@ -374,6 +376,50 @@ describe("a blocking AI review", () => {
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, later);
     expect(sent).toHaveLength(1);
     expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "sent" });
+  });
+
+  it("doesn't let a stuck hour from a delivery that never sent delay taking over its claim (SI-362)", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    vi.spyOn(logger, "child").mockReturnValue(logger);
+    // The hour is taken, then building the email fails and both give-backs fail.
+    const prepare = db.prepare.bind(db);
+    const failing = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("DELETE FROM change_notification_sent")) throw new Error("D1 down");
+      if (sql.includes("DELETE FROM change_notification_hourly")) throw new Error("D1 down");
+      if (sql.includes("UPDATE change_notification_hourly SET sent"))
+        throw new Error("template broke");
+      return prepare(sql);
+    });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    failing.mockRestore();
+    expect(sent).toHaveLength(0);
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "claimed" });
+    expect(hourRows("chg_1")).toEqual([expect.objectContaining({ kind: "merged", sent: 0 })]);
+
+    // Inside the window the stuck hour still holds.
+    await handleChangeNotificationEvent(
+      env,
+      githubMerge("chg_1"),
+      logger,
+      new Date(T0.getTime() + CHANGE_NOTIFICATION_RECLAIM_AFTER_MS - MINUTE),
+    );
+    expect(sent).toHaveLength(0);
+    // Past it, well inside the hour, the claim and the hour are both taken over.
+    const later = new Date(T0.getTime() + CHANGE_NOTIFICATION_RECLAIM_AFTER_MS + MINUTE);
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, later);
+    expect(sent).toHaveLength(1);
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "sent" });
+    expect(hourRows("chg_1")).toEqual([
+      expect.objectContaining({ sent: 1, until_ms: later.getTime() + 60 * MINUTE }),
+    ]);
+    // An hour that reached the send holds for the full hour.
+    await handleChangeNotificationEvent(
+      env,
+      githubMerge("chg_1", "merge-2"),
+      logger,
+      new Date(later.getTime() + 30 * MINUTE),
+    );
+    expect(sent).toHaveLength(1);
   });
 
   it("remembers an emailed revision for good, not for 30 days", async () => {
