@@ -214,6 +214,13 @@ export class FakeGitRemote {
   rejectWith: string | null = null;
   /** When set, every request is answered with this HTTP status. */
   down: number | null = null;
+  /**
+   * Advertise and honour `deepen-relative`, which a fetch with `relative: true`
+   * needs: the window then grows from the client's shallow edge, not from the
+   * wants. Off by default, so existing tests see the server they were written
+   * against.
+   */
+  deepenRelative = false;
 
   /** Creates the empty repository. */
   async init(): Promise<void> {
@@ -241,7 +248,7 @@ export class FakeGitRemote {
     const caps =
       service === "git-receive-pack"
         ? "report-status side-band-64k delete-refs"
-        : "side-band-64k shallow no-done ofs-delta";
+        : `side-band-64k shallow no-done ofs-delta${this.deepenRelative ? " deepen-relative" : ""}`;
     const lines: Uint8Array[] = [encodePktLine(`# service=${service}\n`), FLUSH_PKT];
     const refs = await this.allRefs();
     const head = refs["refs/heads/main"];
@@ -301,7 +308,9 @@ export class FakeGitRemote {
     const haves: string[] = [];
     const clientShallow = new Set<string>();
     let depth: number | null = null;
+    let relative = false;
     for (const line of pktLines(body)) {
+      if (line.startsWith("want ") && line.split(" ").includes("deepen-relative")) relative = true;
       const [verb, value] = line.split(" ");
       if (verb === "want" && value) wants.push(value);
       else if (verb === "have" && value) haves.push(value);
@@ -317,8 +326,16 @@ export class FakeGitRemote {
     const send: string[] = [];
     const newShallow: string[] = [];
     const unshallow: string[] = [];
-    const seen = new Set<string>(wants);
-    let level = [...wants];
+    // A relative deepen measures the window from the client's shallow edge:
+    // the edge commits (which the client has) are the first level, so their
+    // parents arrive and the new edge sits `depth` commits further back.
+    const relativeStart =
+      relative && this.deepenRelative && depth !== null
+        ? [...clientShallow, ...wants.filter((oid) => !has.has(oid))]
+        : null;
+    if (relativeStart !== null && depth !== null) depth += 1;
+    const seen = new Set<string>(relativeStart ?? wants);
+    let level = [...(relativeStart ?? wants)];
     for (let d = 1; level.length > 0; d++) {
       const next: string[] = [];
       for (const oid of level) {
