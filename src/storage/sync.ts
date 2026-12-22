@@ -10,6 +10,11 @@ import { err, ok, type Result } from "../utils/result";
 import type { ProviderAuthConfig } from "./git-providers";
 import { detectProvider, getProvider, parseRepoUrl } from "./git-providers";
 import { setProject } from "./state";
+import {
+  SYNC_HISTORY_REASONS,
+  type SyncHistoryReason,
+  toSyncHistoryReason,
+} from "./sync-history-reason";
 
 // Sync job tracking in KV (for quick lookup)
 const SYNC_STATUS_PREFIX = "sync-status:";
@@ -528,10 +533,14 @@ export async function setSyncSettings(
 // Sync history (D1)
 // ---------------------------------------------------------------------------
 
+export { SYNC_HISTORY_REASONS, type SyncHistoryReason, toSyncHistoryReason };
+
 export interface SyncHistoryEntry {
   namespace: string;
   slug: string;
   trigger: "manual" | "webhook" | "auto";
+  /** Why an automatic sync ran, e.g. "missed webhook" (SI-380). */
+  reason?: SyncHistoryReason;
   status: "success" | "failed" | "skipped";
   commitsSynced?: number;
   syncedCommit?: string;
@@ -559,8 +568,8 @@ export async function recordSyncHistory(
       .prepare(
         `INSERT INTO sync_history
            (namespace, slug, trigger, status, commits_synced, synced_commit,
-            error_message, duration_ms, started_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            error_message, duration_ms, started_at, completed_at, reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         entry.namespace,
@@ -573,6 +582,7 @@ export async function recordSyncHistory(
         entry.durationMs ?? null,
         entry.startedAt,
         entry.completedAt ?? null,
+        toSyncHistoryReason(entry.reason) ?? null,
       )
       .run();
   } catch (error) {
@@ -601,7 +611,7 @@ export async function getSyncHistory(
     const result = await db
       .prepare(
         `SELECT id, namespace, slug, trigger, status, commits_synced, synced_commit,
-                error_message, duration_ms, started_at, completed_at
+                error_message, duration_ms, started_at, completed_at, reason
          FROM sync_history
          WHERE namespace = ? AND slug = ?
          ORDER BY started_at DESC
@@ -620,20 +630,25 @@ export async function getSyncHistory(
         duration_ms: number | null;
         started_at: string;
         completed_at: string | null;
+        reason?: string | null;
       }>();
-    return (result.results ?? []).map((row) => ({
-      id: row.id,
-      namespace: row.namespace,
-      slug: row.slug,
-      trigger: row.trigger,
-      status: row.status,
-      commitsSynced: row.commits_synced,
-      syncedCommit: row.synced_commit ?? undefined,
-      errorMessage: row.error_message ?? undefined,
-      durationMs: row.duration_ms ?? undefined,
-      startedAt: row.started_at,
-      completedAt: row.completed_at ?? undefined,
-    }));
+    return (result.results ?? []).map((row) => {
+      const reason = toSyncHistoryReason(row.reason);
+      return {
+        id: row.id,
+        namespace: row.namespace,
+        slug: row.slug,
+        trigger: row.trigger,
+        ...(reason !== undefined ? { reason } : {}),
+        status: row.status,
+        commitsSynced: row.commits_synced,
+        syncedCommit: row.synced_commit ?? undefined,
+        errorMessage: row.error_message ?? undefined,
+        durationMs: row.duration_ms ?? undefined,
+        startedAt: row.started_at,
+        completedAt: row.completed_at ?? undefined,
+      };
+    });
   } catch (error) {
     // Table may not exist yet if Worker was deployed before the migration ran.
     logger.warn("Failed to get sync history (table may not exist yet)", {

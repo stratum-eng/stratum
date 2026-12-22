@@ -40,13 +40,13 @@ function renderSync(overrides: Partial<typeof syncStatus> & Record<string, unkno
       syncStatus={{ ...syncStatus, ...overrides }}
       syncHistory={[
         {
-          id: "s1",
+          id: 1,
           startedAt: "2026-01-02T03:04:05.000Z",
           completedAt: "2026-01-02T03:04:41.000Z",
           status: "success",
           commitsSynced: 3,
         },
-        { id: "s2", startedAt: "2026-01-01T00:00:00.000Z", status: "failed", commitsSynced: 0 },
+        { id: 2, startedAt: "2026-01-01T00:00:00.000Z", status: "failed", commitsSynced: 0 },
       ]}
       user={user}
       nonce="n"
@@ -72,7 +72,6 @@ describe("sync page", () => {
       "Latest commit",
       "Last checked",
       "Auto-sync settings",
-      "Sync frequency",
       "Save settings",
       "Sync history",
     ]) {
@@ -123,6 +122,25 @@ describe("sync page", () => {
     const html = renderSync();
     expect(html).toMatch(/badge-success">\s*Succeeded\s*</);
     expect(html).toMatch(/badge-failed">\s*Failed\s*</);
+  });
+
+  it("says when syncs run instead of offering a frequency nothing reads (SI-380)", () => {
+    const html = renderSync({ autoSyncEnabled: true, syncFrequency: 15 });
+    expect(html).toContain(
+      "Pushes sync as they happen. Stratum also checks hourly for a missed push, and runs a full sync daily at 06:00 UTC.",
+    );
+    for (const gone of [
+      'id="syncFrequency"',
+      'name="syncFrequency"',
+      "Sync frequency",
+      "Every 5 minutes",
+      "Every 15 minutes",
+      "Every 30 minutes",
+      "Every hour",
+      "syncFrequency",
+    ]) {
+      expect(html).not.toContain(gone);
+    }
   });
 });
 

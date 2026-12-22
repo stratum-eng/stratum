@@ -3,9 +3,12 @@ import {
   getSyncHistory,
   getSyncStatus,
   recordSyncHistory,
+  type SyncHistoryReason,
   setSyncSettings,
+  toSyncHistoryReason,
 } from "../src/storage/sync";
 import { createLogger } from "../src/utils/logger";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger = createLogger({ component: "test" });
 
@@ -325,5 +328,90 @@ describe("getSyncHistory", () => {
       syncedCommit: "aaa",
       durationMs: 100,
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The reason column (SI-380), against the real schema
+// ---------------------------------------------------------------------------
+
+describe("sync history reason (SI-380)", () => {
+  const base = {
+    namespace: "@user",
+    slug: "repo",
+    status: "success" as const,
+    startedAt: "2026-12-22T10:30:00.000Z",
+  };
+
+  it("knows only the fixed reasons", () => {
+    expect(toSyncHistoryReason("missed webhook")).toBe("missed webhook");
+    expect(toSyncHistoryReason("Missed webhook")).toBeUndefined();
+    expect(toSyncHistoryReason("anything else")).toBeUndefined();
+    expect(toSyncHistoryReason(undefined)).toBeUndefined();
+    expect(toSyncHistoryReason(null)).toBeUndefined();
+    expect(toSyncHistoryReason(42)).toBeUndefined();
+  });
+
+  it("writes and reads back a missed-webhook catch-up", async () => {
+    const { db, raw } = makeSqliteD1();
+    await recordSyncHistory(db, { ...base, trigger: "auto", reason: "missed webhook" }, logger);
+
+    expect(raw.prepare("SELECT trigger, reason FROM sync_history").all()).toEqual([
+      { trigger: "auto", reason: "missed webhook" },
+    ]);
+    const rows = await getSyncHistory(db, "@user", "repo", 10, 0, logger);
+    expect(rows[0]).toMatchObject({ trigger: "auto", reason: "missed webhook" });
+    raw.close();
+  });
+
+  it("stores NULL and reads no reason for a sync that has none", async () => {
+    const { db, raw } = makeSqliteD1();
+    await recordSyncHistory(db, { ...base, trigger: "webhook" }, logger);
+
+    expect(raw.prepare("SELECT reason FROM sync_history").all()).toEqual([{ reason: null }]);
+    const rows = await getSyncHistory(db, "@user", "repo", 10, 0, logger);
+    expect(rows[0]?.trigger).toBe("webhook");
+    expect(rows[0]).not.toHaveProperty("reason");
+    raw.close();
+  });
+
+  it("never stores a reason that is not one of the fixed strings", async () => {
+    const { db, raw } = makeSqliteD1();
+    await recordSyncHistory(
+      db,
+      { ...base, trigger: "auto", reason: "drop table" as unknown as SyncHistoryReason },
+      logger,
+    );
+
+    expect(raw.prepare("SELECT reason FROM sync_history").all()).toEqual([{ reason: null }]);
+    raw.close();
+  });
+
+  it("does not show a stored reason it does not know", async () => {
+    const { db, raw } = makeSqliteD1();
+    raw
+      .prepare(
+        `INSERT INTO sync_history (namespace, slug, trigger, status, started_at, reason)
+         VALUES ('@user', 'repo', 'auto', 'success', '2026-12-22T10:30:00.000Z', 'later reason')`,
+      )
+      .run();
+
+    const rows = await getSyncHistory(db, "@user", "repo", 10, 0, logger);
+    expect(rows[0]).not.toHaveProperty("reason");
+    raw.close();
+  });
+
+  it("leaves rows written before the migration as they were", () => {
+    const { raw } = makeSqliteD1();
+    const columns = raw.prepare("PRAGMA table_info(sync_history)").all() as Array<{
+      name: string;
+      notnull: number;
+      dflt_value: unknown;
+    }>;
+    expect(columns.find((column) => column.name === "reason")).toMatchObject({
+      notnull: 0,
+      dflt_value: null,
+    });
+    raw.close();
   });
 });

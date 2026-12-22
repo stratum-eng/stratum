@@ -23,11 +23,42 @@ function validateSafeUrl(url: string | undefined): string | null {
 }
 
 /** What a past sync run is called on the page; the stored status is an enum. */
-const RUN_STATUS_LABELS: Record<"success" | "failed" | "cancelled", string> = {
+const RUN_STATUS_LABELS: Record<"success" | "failed" | "cancelled" | "skipped", string> = {
   success: "Succeeded",
   failed: "Failed",
   cancelled: "Cancelled",
+  skipped: "Skipped",
 };
+
+/**
+ * When syncs run, as the scheduler actually runs them (SI-380). Replaces a
+ * frequency selector whose value nothing read.
+ */
+export const SYNC_SCHEDULE_TEXT =
+  "Pushes sync as they happen. Stratum also checks hourly for a missed push, and runs a full sync daily at 06:00 UTC.";
+
+const TRIGGER_LABELS: Record<"manual" | "webhook" | "auto", string> = {
+  manual: "Manual",
+  webhook: "Webhook",
+  auto: "Auto",
+};
+
+/**
+ * How a past sync was started, with its reason when it has one: "Webhook",
+ * "Auto", "Auto (missed webhook)".
+ *
+ * @param trigger - The stored trigger, if the row has one
+ * @param reason - The stored reason, if any
+ * @returns The label, or an empty string for a row with no trigger
+ */
+export function syncTriggerLabel(
+  trigger: "manual" | "webhook" | "auto" | undefined,
+  reason: string | undefined,
+): string {
+  if (!trigger) return "";
+  const base = TRIGGER_LABELS[trigger] ?? trigger;
+  return reason ? `${base} (${reason})` : base;
+}
 
 interface SyncStatus {
   namespace: string;
@@ -42,7 +73,8 @@ interface SyncStatus {
   commitsBehind?: number;
   latestCommit?: string;
   autoSyncEnabled: boolean;
-  syncFrequency?: number; // Minutes between auto-syncs
+  /** Still stored by the API for compatibility; nothing reads it (SI-380). */
+  syncFrequency?: number;
   lastCheckedAt: string;
 }
 
@@ -55,12 +87,17 @@ interface SyncPageProps {
   };
   syncStatus: SyncStatus;
   syncHistory: Array<{
-    id: string;
+    /** The sync history row's id, an integer as the API returns it. */
+    id: number;
     startedAt: string;
     completedAt?: string;
-    status: "success" | "failed" | "cancelled";
+    status: "success" | "failed" | "cancelled" | "skipped";
     commitsSynced: number;
     error?: string;
+    /** How the sync was started (SI-380). */
+    trigger?: "manual" | "webhook" | "auto";
+    /** Why an automatic sync ran, e.g. "missed webhook" (SI-380). */
+    reason?: string;
   }>;
   user?: { id: string; email: string; username: string } | null;
   /** Per-request CSP nonce — required so the page script passes `script-src`. */
@@ -216,46 +253,14 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                   Enable automatic sync
                 </label>
                 <p class="help-text">
-                  When enabled, the project will automatically sync when new commits are detected.
+                  When enabled, the daily sync pulls in new commits even if this project gets no
+                  push webhooks.
                 </p>
               </div>
 
-              <div class="form-group">
-                <label for="syncFrequency">Sync frequency</label>
-                <select
-                  id="syncFrequency"
-                  name="syncFrequency"
-                  disabled={!syncStatus.autoSyncEnabled}
-                >
-                  <option
-                    value="5"
-                    selected={
-                      syncStatus.syncFrequency === 5 ||
-                      (!syncStatus.syncFrequency && syncStatus.autoSyncEnabled)
-                    }
-                  >
-                    Every 5 minutes
-                  </option>
-                  <option value="15" selected={syncStatus.syncFrequency === 15}>
-                    Every 15 minutes
-                  </option>
-                  <option value="30" selected={syncStatus.syncFrequency === 30}>
-                    Every 30 minutes
-                  </option>
-                  <option value="60" selected={syncStatus.syncFrequency === 60}>
-                    Every hour
-                  </option>
-                  <option value="360" selected={syncStatus.syncFrequency === 360}>
-                    Every 6 hours
-                  </option>
-                  <option value="720" selected={syncStatus.syncFrequency === 720}>
-                    Every 12 hours
-                  </option>
-                  <option value="1440" selected={syncStatus.syncFrequency === 1440}>
-                    Every 24 hours
-                  </option>
-                </select>
-              </div>
+              <p class="help-text" id="sync-schedule">
+                {SYNC_SCHEDULE_TEXT}
+              </p>
 
               <button type="submit" class="btn btn-secondary" data-original-class="btn-secondary">
                 Save settings
@@ -275,6 +280,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 <thead>
                   <tr>
                     <th scope="col">Started</th>
+                    <th scope="col">Trigger</th>
                     <th scope="col">Status</th>
                     <th scope="col">Commits</th>
                     <th scope="col">Duration</th>
@@ -287,6 +293,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                       <td class="cell-primary">
                         <Timestamp iso={sync.startedAt} />
                       </td>
+                      <td data-label="Trigger">{syncTriggerLabel(sync.trigger, sync.reason)}</td>
                       <td>
                         <span class={`badge badge-${sync.status}`}>
                           {RUN_STATUS_LABELS[sync.status] ?? sync.status}
@@ -400,13 +407,6 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 const data = {
                   autoSyncEnabled,
                 };
-                // Only include syncFrequency when autoSyncEnabled is true
-                if (autoSyncEnabled) {
-                  const frequencyValue = formData.get('syncFrequency');
-                  if (frequencyValue) {
-                    data.syncFrequency = parseInt(frequencyValue);
-                  }
-                }
                 
                 button.disabled = true;
                 button.textContent = 'Saving…';
@@ -469,13 +469,6 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 }
               }
               
-              function toggleSyncFrequency(checkbox) {
-                const select = document.getElementById('syncFrequency');
-                if (select) {
-                  select.disabled = !checkbox.checked;
-                }
-              }
-
               // Event wiring (replaces the former inline onsubmit/onchange
               // attributes, which a nonce-based script-src would block).
               (function () {
@@ -491,12 +484,6 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                   settingsForm.addEventListener('submit', function (event) {
                     event.preventDefault();
                     handleSettingsSubmit(settingsForm);
-                  });
-                }
-                var autoSyncCheckbox = document.getElementById('autoSyncEnabled');
-                if (autoSyncCheckbox) {
-                  autoSyncCheckbox.addEventListener('change', function () {
-                    toggleSyncFrequency(autoSyncCheckbox);
                   });
                 }
               })();

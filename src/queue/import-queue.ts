@@ -38,6 +38,7 @@ import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectByPath, setProject } from "../storage/state";
 import { recordSyncHistory, setSyncInProgress, settleSyncStatus } from "../storage/sync";
 import { claimSync, releaseSyncClaim } from "../storage/sync-claims";
+import { toSyncHistoryReason } from "../storage/sync-history-reason";
 import type {
   EmailMessage,
   Env,
@@ -172,6 +173,8 @@ function validateSyncMessage(body: unknown): SyncJobMessage | null {
       msg.trigger === "webhook" || msg.trigger === "auto" || msg.trigger === "manual"
         ? msg.trigger
         : undefined,
+    // Only a known reason is kept (SI-380); anything else is dropped.
+    reason: toSyncHistoryReason(msg.reason),
   };
 }
 
@@ -936,6 +939,7 @@ async function processSyncJob(
           namespace,
           slug,
           trigger: message.trigger ?? "manual",
+          ...(message.reason !== undefined ? { reason: message.reason } : {}),
           status: "failed",
           errorMessage: syncError.message,
           durationMs: Date.now() - startedAt,
@@ -1032,6 +1036,7 @@ async function processSyncJob(
         namespace,
         slug,
         trigger: message.trigger ?? "manual",
+        ...(message.reason !== undefined ? { reason: message.reason } : {}),
         status: "success",
         syncedCommit: latestCommitSha,
         durationMs: duration,
@@ -1124,6 +1129,7 @@ async function processSyncJob(
           namespace,
           slug,
           trigger: message.trigger ?? "manual",
+          ...(message.reason !== undefined ? { reason: message.reason } : {}),
           status: "failed",
           errorMessage: err.message,
           durationMs: Date.now() - startedAt,
@@ -1308,6 +1314,7 @@ export async function queueSyncJob(
     depth: params.depth ?? DEFAULT_CLONE_DEPTH,
     timestamp: new Date().toISOString(),
     trigger: params.trigger,
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
   };
 
   await (queue as Queue<SyncJobMessage | ImportJobMessage>).send(message);

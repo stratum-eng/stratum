@@ -18,6 +18,7 @@ import { runEvaluationHealthCheck } from "./services/evaluation-health";
 import { runQueueWaitCheck } from "./services/evaluation-queue-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
 import { sweepMirrorAlerts } from "./services/mirror-alert-sweep";
+import { catchUpMissedPushes } from "./services/missed-push-catch-up";
 import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { sweepOverdueReviewerJobs } from "./services/review-job";
 import { dispatchWorkshop } from "./services/workshop-dispatch";
@@ -67,7 +68,8 @@ export type ScheduledJob =
   | "promotion-reminder-sweep"
   | "deploy-lag-check"
   | "deployed-notes"
-  | "workshop-dispatch";
+  | "workshop-dispatch"
+  | "missed-push-check";
 
 /** How long a finished import job is kept before `import-cleanup` prunes it. */
 const IMPORT_RETENTION_DAYS = 30;
@@ -180,6 +182,14 @@ const IMPORT_RETENTION_DAYS = 30;
  * workflow's newest run and at most one dispatch, within the workshop's working
  * hours, because GitHub starts that repository's own hourly schedule hours late
  * or not at all. Off unless `WORKSHOP_DISPATCH_PROJECT` is set.
+ *
+ * `missed-push-check` (SI-380) rides the hourly trigger: for each layer-mode
+ * project that follows a GitHub repository, one GitHub read of the default
+ * branch head compared with the commit Stratum last synced, a second read (the
+ * compare) only when they differ, and the normal queued sync only when GitHub
+ * is ahead, recorded in the sync history as a missed webhook. No Artifacts
+ * operation. At most `CATCH_UP_PROJECT_LIMIT` projects a run, oldest check
+ * first; a GitHub rate limit or `CATCH_UP_RUN_DEADLINE_MS` ends the run early.
  */
 export function jobsForCron(cron: string): ScheduledJob[] {
   switch (cron) {
@@ -204,6 +214,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "commit-upload-purge",
         "magic-link-purge",
         "workshop-dispatch",
+        "missed-push-check",
       ];
     case "0 4 * * *":
       return ["backup"];
@@ -302,6 +313,9 @@ const JOB_RUNNERS: JobRunners = {
   "deploy-lag-check": (env, logger) => checkDeployLag(env, logger),
   "deployed-notes": (env, logger) => noteDeployedChanges(env, logger),
   "workshop-dispatch": (env, logger) => dispatchWorkshop(env, logger),
+  // A push webhook GitHub never delivered (SI-380): one GitHub read per
+  // following project, and a sync only when GitHub is ahead.
+  "missed-push-check": (env, logger) => catchUpMissedPushes(env, logger),
 };
 
 /**

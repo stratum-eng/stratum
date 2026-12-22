@@ -91,7 +91,7 @@ describe("CSP nonce sweep — pages", () => {
         }}
         syncHistory={[
           {
-            id: "s1",
+            id: 1,
             startedAt: "2024-01-01T00:00:00Z",
             completedAt: "2024-01-01T00:00:10Z",
             status: "failed",

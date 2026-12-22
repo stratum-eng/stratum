@@ -1681,3 +1681,104 @@ describe("the D1 sync claim (SI-377)", () => {
     expect((await syncStatus())?.lastSyncStatus).toBe("failed");
   });
 });
+
+// ============================================================================
+// A catch-up sync after a missed push (SI-380)
+// ============================================================================
+
+describe("a sync started by the hourly missed-push check (SI-380)", () => {
+  function historyWithReason() {
+    return raw
+      .prepare("SELECT status, trigger, reason, error_message FROM sync_history ORDER BY id")
+      .all() as Array<{
+      status: string;
+      trigger: string;
+      reason: string | null;
+      error_message: string | null;
+    }>;
+  }
+
+  function stubHead(sha: string) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              sha,
+              commit: { message: "m", author: { name: "a", email: "e", date: "d" } },
+              html_url: "u",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      ),
+    );
+  }
+
+  it("records its success as auto with the reason missed webhook", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    stubHead("c0ffee");
+
+    const msg = message(syncMessage({ trigger: "auto", reason: "missed webhook" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(historyWithReason()).toEqual([
+      { status: "success", trigger: "auto", reason: "missed webhook", error_message: null },
+    ]);
+  });
+
+  it("records its failure with the same reason", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockResolvedValue({
+      remote: REMOTE,
+      error: new Error("Branch not found on the source"),
+    } as Awaited<ReturnType<typeof syncOrImportProject>>);
+
+    await deliver(message(syncMessage({ trigger: "auto", reason: "missed webhook" })));
+
+    expect(historyWithReason()).toEqual([
+      expect.objectContaining({ status: "failed", trigger: "auto", reason: "missed webhook" }),
+    ]);
+  });
+
+  it("records the reason when the sync throws on its last delivery", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockRejectedValue(new Error("connection reset"));
+
+    await deliver(message(syncMessage({ trigger: "auto", reason: "missed webhook" }), 4));
+
+    expect(historyWithReason()).toEqual([
+      expect.objectContaining({ status: "failed", trigger: "auto", reason: "missed webhook" }),
+    ]);
+  });
+
+  it("stores no reason for a message whose reason is not a known one", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    stubHead("c0ffee");
+
+    await deliver(
+      message({ ...syncMessage({ trigger: "auto" }), reason: "<script>alert(1)</script>" }),
+    );
+
+    expect(historyWithReason()).toEqual([
+      expect.objectContaining({ status: "success", trigger: "auto", reason: null }),
+    ]);
+  });
+
+  it("stores no reason for a webhook sync", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    stubHead("c0ffee");
+
+    await deliver(message(syncMessage()));
+
+    expect(historyWithReason()).toEqual([
+      expect.objectContaining({ status: "success", trigger: "webhook", reason: null }),
+    ]);
+  });
+});

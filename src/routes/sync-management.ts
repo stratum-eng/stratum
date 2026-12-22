@@ -165,7 +165,7 @@ app.post("/projects/:namespace/:slug/sync", async (c) => {
 
 /**
  * POST /projects/:namespace/:slug/sync/settings
- * Update sync settings (auto-sync, frequency)
+ * Update sync settings (auto-sync; `syncFrequency` is accepted and ignored)
  */
 app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
   const userId = c.get("userId");
@@ -245,7 +245,9 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
   }
 
   // Mirror autoSyncEnabled onto ProjectEntry so the scheduled runner picks it up.
-  // syncFrequency is intentionally NOT mirrored — the runner reads the sync-status blob.
+  // syncFrequency is still accepted and stored for compatibility, but nothing
+  // reads it (SI-380): pushes sync as they arrive, the hourly check catches a
+  // missed push, and auto-sync runs daily at 06:00 UTC.
   if (settings.autoSyncEnabled !== undefined) {
     const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
     if (projectResult.success) {
