@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { WEBHOOK_FORMAT_LABELS, webhookFormat } from "../../services/webhook-chat";
 import {
   WEBHOOK_MAX_ATTEMPTS,
   WEBHOOK_PAUSE_AFTER_FAILED_EVENTS,
@@ -109,7 +110,8 @@ export const WebhooksPage: FC<WebhooksPageProps> = ({
         <h3 style={{ marginTop: 0 }}>Add webhook</h3>
         <p class="webhook-help">
           Stratum will POST a JSON payload to this URL for each subscribed event, signed with an
-          HMAC-SHA256 <code>X-Stratum-Signature</code> header.
+          HMAC-SHA256 <code>X-Stratum-Signature</code> header. A Slack or Discord incoming webhook
+          URL gets a short, unsigned message instead, for changes opened, evaluated and merged.
         </p>
         {/* `novalidate`: the create route checks the URL (including what only
             the server can, such as a private host) and sends the form back
@@ -217,7 +219,8 @@ export const WebhooksPage: FC<WebhooksPageProps> = ({
                 </p>
               )}
               <p class="webhook-meta">
-                Events: <code>{webhook.events}</code> · Secret:{" "}
+                Format: {WEBHOOK_FORMAT_LABELS[webhookFormat(webhook.url)]} · Events:{" "}
+                <code>{webhook.events}</code> · Secret:{" "}
                 <code>shown once on creation or regeneration</code>
               </p>
               {deliveries.length > 0 && (
