@@ -972,6 +972,33 @@ describe("a message whose own job is gone", () => {
     expect(await syncStatus()).toEqual(claim);
   });
 
+  it("releases its own claim, made when it was queued, when its job was deleted", async () => {
+    const entry = await seedDeletedJob();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_old");
+    const before = written();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("leaves a newer sync's claim when its job was deleted", async () => {
+    const entry = await seedDeletedJob();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_new");
+    const claim = await syncStatus();
+    const before = written();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+    expect(await syncStatus()).toEqual(claim);
+  });
+
   it("does no import and writes nothing when its job is on another path", async () => {
     const entry = await seedJobOnAnotherPath();
     const before = written();
@@ -1012,7 +1039,7 @@ describe("a message whose own job is gone", () => {
     expect(raw.prepare("SELECT id FROM import_jobs").all()).toEqual([]);
   });
 
-  it("acks rather than retries a sync that threw after its job was deleted", async () => {
+  it("acks rather than retries a sync that threw after its job was deleted, releasing its claim", async () => {
     await seedProject();
     await seedJob("imp_1");
     await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger);
@@ -1028,7 +1055,183 @@ describe("a message whose own job is gone", () => {
     expect(msg.retry).not.toHaveBeenCalled();
     expect(failedImports()).toEqual([]);
     expect(syncHistory()).toEqual([]);
+    // The claim the job made when it started is its own, so it goes.
+    expect((await syncStatus())?.lastSyncStatus).toBe("idle");
   });
+
+  it("releases its own claim when its job is deleted while the sync fails", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      return {
+        remote: REMOTE,
+        error: new AppError("clone interrupted", "GIT_ERROR", 500),
+      } as Awaited<ReturnType<typeof syncOrImportProject>>;
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(failedImports()).toEqual([]);
+    expect(syncHistory()).toEqual([]);
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("leaves a newer sync's claim when its job is deleted while the sync fails", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_2");
+      return {
+        remote: REMOTE,
+        error: new AppError("clone interrupted", "GIT_ERROR", 500),
+      } as Awaited<ReturnType<typeof syncOrImportProject>>;
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("in_progress");
+    expect(status?.claimedBy).toBe("imp_2");
+  });
+
+  it("leaves a newer sync's claim when its job is deleted and the sync throws", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_2");
+      throw new Error("connection reset");
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("in_progress");
+    expect(status?.claimedBy).toBe("imp_2");
+  });
+});
+
+describe("a cancelled sync beside a newer sync's claim", () => {
+  /** imp_old, cancelled, and the newer imp_new at the same path. */
+  async function seedCancelledOlder() {
+    await seedProject();
+    await seedJob("imp_old", "2020-01-01T00:00:00.000Z");
+    await seedJob("imp_new");
+    raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_old'").run();
+    return job("imp_new");
+  }
+
+  /**
+   * The sync cancels part-way: imp_old is marked cancelled and the claim is
+   * written over, for `claimant` or for no job, before the sync fails or throws.
+   */
+  function cancelMidSync(how: "fails" | "throws", claimant?: string) {
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_old'").run();
+      await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, claimant);
+      if (how === "throws") throw new Error("aborted mid-fetch");
+      return { remote: REMOTE, error: new Error("aborted") } as Awaited<
+        ReturnType<typeof syncOrImportProject>
+      >;
+    });
+  }
+
+  it("leaves a newer sync's claim in progress when cancelled before it started", async () => {
+    const newer = await seedCancelledOlder();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_new");
+    const claim = await syncStatus();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(syncOrImportProject).not.toHaveBeenCalled();
+    expect(await syncStatus()).toEqual(claim);
+    expect(await job("imp_new")).toEqual(newer);
+  });
+
+  it("releases its own claim when cancelled before it started", async () => {
+    await seedCancelledOlder();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_old");
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("releases a claim that names no job when cancelled before it started", async () => {
+    await seedCancelledOlder();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger);
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect((await syncStatus())?.lastSyncStatus).toBe("idle");
+  });
+
+  it.each(["fails", "throws"] as const)(
+    "leaves a newer sync's claim in progress when cancelled while the sync %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      cancelMidSync(how, "imp_new");
+
+      const msg = message(syncMessage({ importId: "imp_old" }));
+      await deliver(msg);
+
+      expect(failedImports()).toEqual([]);
+      const status = await syncStatus();
+      expect(status?.lastSyncStatus).toBe("in_progress");
+      expect(status?.claimedBy).toBe("imp_new");
+    },
+  );
+
+  it.each(["fails", "throws"] as const)(
+    "releases its own claim when cancelled while the sync %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      cancelMidSync(how, "imp_old");
+
+      const msg = message(syncMessage({ importId: "imp_old" }));
+      await deliver(msg);
+
+      const status = await syncStatus();
+      expect(status?.lastSyncStatus).toBe("idle");
+      expect(status?.claimedBy).toBeUndefined();
+    },
+  );
+
+  it.each(["fails", "throws"] as const)(
+    "releases a claim that names no job when cancelled while the sync %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      cancelMidSync(how);
+
+      const msg = message(syncMessage({ importId: "imp_old" }));
+      await deliver(msg);
+
+      expect((await syncStatus())?.lastSyncStatus).toBe("idle");
+    },
+  );
 });
 
 describe("updateImportStatus with a job id", () => {

@@ -2850,8 +2850,10 @@ app.post("/:namespace/:slug/sync", async (c) => {
     return badRequest("A sync is already in progress for this project");
   }
 
-  // Set sync in progress
-  await setSyncInProgress(c.env.STATE, namespace, slug, logger);
+  // Set sync in progress, named for the job about to be made, so the job can
+  // tell this claim from a newer sync's (SI-370).
+  const importId = generateProjectId();
+  await setSyncInProgress(c.env.STATE, namespace, slug, logger, importId);
 
   // GitHub resolves per repo (App installation token, else GITHUB_TOKEN), so
   // it needs the owner/repo; an unparseable URL keeps the static credential.
@@ -2884,8 +2886,7 @@ app.post("/:namespace/:slug/sync", async (c) => {
     });
   }
 
-  // Create a new import job for the sync
-  const importId = generateProjectId();
+  // Create a new import job for the sync, under the id the claim above names.
   const branch = projectDefaultBranch(project);
   // Read BEFORE creating the job below: this looks up the most recent import
   // job for the project, and the one about to be created would become that,

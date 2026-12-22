@@ -699,6 +699,32 @@ export async function finishImport(
 }
 
 /**
+ * Release a sync's claim when its job stops without syncing, cancelled or
+ * dropped (its job is gone). Either way the claim is released only while it
+ * names this job: the claim made when it was queued or when it started. A
+ * claim naming another job is a newer sync's and is left alone, or an older
+ * cancelled sync would let a second sync start beside the newer one (SI-370).
+ * A claim that names no job was written before claims named their job: a
+ * cancelled job releases it, as it always did, so it does not hold the project
+ * until it lapses; a dropped job leaves it, as it cannot tell whose it is.
+ */
+async function abandonSync(
+  env: Env,
+  namespace: string,
+  slug: string,
+  importId: string,
+  check: Exclude<JobCheck, "run">,
+): Promise<void> {
+  await settleSyncStatus(
+    env.STATE,
+    namespace,
+    slug,
+    { status: "abandoned", claimedBy: importId, releaseUnnamed: check === "cancelled" },
+    logger,
+  );
+}
+
+/**
  * Process a GitHub sync job (re-sync existing project)
  * Updates project with latest commit info after successful sync
  */
@@ -746,10 +772,7 @@ async function processSyncJob(
     // Check cancellation before starting
     const startCheck = await checkAndHandleCancellation(env, namespace, slug, importId);
     if (startCheck !== "run") {
-      // A dropped message leaves the claim alone: it may be a newer sync's.
-      if (startCheck === "cancelled") {
-        await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
-      }
+      await abandonSync(env, namespace, slug, importId, startCheck);
       msg.ack();
       return;
     }
@@ -759,7 +782,7 @@ async function processSyncJob(
     // the queue for part of that: without this, a job that started late would
     // still be running when its claim lapsed, and the next push would start a
     // second sync beside it.
-    await setSyncInProgress(env.STATE, namespace, slug, logger);
+    await setSyncInProgress(env.STATE, namespace, slug, logger, importId);
 
     // Forge mode (#417), checked again HERE and not only where the job was
     // queued: an admin can enable the mirror between the two, and this job
@@ -847,9 +870,7 @@ async function processSyncJob(
       // Check if it was cancelled during the operation
       const failCheck = await checkAndHandleCancellation(env, namespace, slug, importId);
       if (failCheck !== "run") {
-        if (failCheck === "cancelled") {
-          await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
-        }
+        await abandonSync(env, namespace, slug, importId, failCheck);
         msg.ack();
         return;
       }
@@ -1027,9 +1048,10 @@ async function processSyncJob(
     const err = error instanceof Error ? error : new Error(String(error));
 
     // A job that went away while this ran has nothing left to record, and a
-    // retry would only be dropped too, so ack. The claim is left alone: it
-    // may be a newer sync's.
+    // retry would only be dropped too, so ack, releasing the claim only if it
+    // is still this job's own.
     if (await jobIsGone(env, namespace, slug, importId)) {
+      await abandonSync(env, namespace, slug, importId, "dropped");
       msg.ack();
       return;
     }
@@ -1048,7 +1070,7 @@ async function processSyncJob(
       );
       await recordImportCancelled(env.DB, namespace, slug, logger);
       await deleteImportJob(env.DB, namespace, slug, logger, importId);
-      await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
+      await abandonSync(env, namespace, slug, importId, "cancelled");
     } else {
       // Handle failure with logging and metrics
       await handleImportFailure(env, {
