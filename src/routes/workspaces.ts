@@ -275,12 +275,14 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
  * be written (SI-372). The repo is named from the fork's remote, as the
  * workspace delete names it, or else by the name it was just forked as.
  *
- * Only a re-read that finds no record (`NOT_FOUND`) deletes it. A record that
- * landed after all (a write that failed after it went through) keeps its fork,
- * and so does a re-read that fails for any other reason: the record may be
- * there, and deleting a recorded workspace's repository loses its work. A kept
- * fork is logged with the workspace's name for an operator. A failure is
- * logged, never thrown: the caller's 500 is already the answer.
+ * Only a re-read that confirms no record (`NOT_FOUND`) deletes it. Any record
+ * found keeps the fork: one that landed after all (a write that failed after
+ * it went through), and one that points at another repository, since the name
+ * is then in use and the fork may be what a racing create recorded. A re-read
+ * that fails for any other reason keeps it too: the record may be there, and
+ * deleting a recorded workspace's repository loses its work. A kept fork is
+ * logged with the workspace's name for an operator. A failure is logged,
+ * never thrown: the caller's 500 is already the answer.
  */
 async function deleteOrphanedFork(
   c: Context<{ Bindings: Env }>,
@@ -298,9 +300,15 @@ async function deleteOrphanedFork(
       logger.warn("The workspace record landed despite the failed write; its fork stays", {
         workspaceName,
       });
-      return;
+    } else {
+      logger.warn("The workspace's record points at another repository; keeping the fork it made", {
+        workspaceName,
+        repoName,
+      });
     }
-  } else if (!(recorded.error instanceof AppError && recorded.error.code === "NOT_FOUND")) {
+    return;
+  }
+  if (!(recorded.error instanceof AppError && recorded.error.code === "NOT_FOUND")) {
     logger.warn("Could not check for the workspace's record; keeping its fork", {
       workspaceName,
       repoName,

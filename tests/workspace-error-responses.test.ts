@@ -12,6 +12,7 @@
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authMiddleware } from "../src/middleware/auth";
+import { requestIdMiddleware } from "../src/middleware/request-id";
 import { workspacesRouter } from "../src/routes/workspaces";
 import type { Env, ProjectEntry } from "../src/types";
 import { AppError, ExternalServiceError } from "../src/utils/errors";
@@ -117,6 +118,8 @@ interface KVOptions {
    * throwing, or by answering an entry that cannot be parsed.
    */
   rereadFails?: "throw" | "corrupt";
+  /** After a failed write, the re-read finds a record that names another repository. */
+  rereadFindsOther?: boolean;
 }
 
 /** KV over a Map, failing as {@link KVOptions} says. */
@@ -128,6 +131,16 @@ function makeKV(opts: KVOptions = {}): KVNamespace {
       if (putFailed && opts.failPut && key.startsWith(opts.failPut)) {
         if (opts.rereadFails === "throw") throw new Error(`kv read failed near ${key}`);
         if (opts.rereadFails === "corrupt") return "{not json";
+        if (opts.rereadFindsOther) {
+          const name = key.slice(key.lastIndexOf(":") + 1);
+          return JSON.stringify({
+            name,
+            remote: `${HOST}/someone-else.git`,
+            parent: PROJECT_ID,
+            createdAt: new Date().toISOString(),
+            createdByUserId: "user_other",
+          });
+        }
       }
       return store.get(key) ?? null;
     },
@@ -367,6 +380,17 @@ describe("request ids on workspace answers (SI-372)", () => {
     expect(a.headers.get("X-Request-Id")).not.toBe(b.headers.get("X-Request-Id"));
   });
 
+  it("replaces a 5xx body's own request id, so the body and header match", async () => {
+    const app = new Hono<{ Bindings: Env }>();
+    app.use("*", requestIdMiddleware);
+    app.get("/boom", (c) => c.json({ error: "Internal error", requestId: "stale-id" }, 500));
+    const res = await app.fetch(new Request("http://localhost/boom"), {} as Env);
+    expect(res.status).toBe(500);
+    const body = await bodyWithId(res);
+    expect(body).toEqual({ error: "Internal error", requestId: res.headers.get("X-Request-Id") });
+    expect(body.requestId).not.toBe("stale-id");
+  });
+
   it("puts the header on a success too", async () => {
     const { env } = await makeEnv();
     const res = await create(env, "fresh");
@@ -405,6 +429,14 @@ describe("a create whose workspace record could not be written (SI-372)", () => 
     const { env, artifacts } = await makeEnv({ failPut: "workspace:", landThenFail: true });
     const res = await create(env, "fresh");
     expect(res.status).toBe(500);
+    expect(artifacts.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeps the fork when the re-read finds a record naming another repository", async () => {
+    const { env, artifacts } = await makeEnv({ failPut: "workspace:", rereadFindsOther: true });
+    const res = await create(env, "fresh");
+    expect(res.status).toBe(500);
+    expect((await bodyWithId(res)).error).toBe("Internal error");
     expect(artifacts.delete).not.toHaveBeenCalled();
   });
 

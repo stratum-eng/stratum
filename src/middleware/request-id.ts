@@ -22,9 +22,11 @@ export function requestIdOf(c: Context<{ Bindings: Env }>): string {
 }
 
 /**
- * The body of a 5xx answer with the request id added, or null to leave it as
- * it is: only a JSON object is changed, and one that already names an id keeps
- * its own. The message itself is never touched.
+ * The body of a 5xx answer carrying this request's id, or null to leave it as
+ * it is: only a JSON object is changed. A body that already names another id
+ * has it replaced, so the body and the `X-Request-Id` header always match and
+ * both name the id the routes logged with. The message itself is never
+ * touched.
  */
 async function bodyWithRequestId(res: Response, requestId: string): Promise<string | null> {
   if (res.status < 500 || res.body === null) return null;
@@ -37,7 +39,7 @@ async function bodyWithRequestId(res: Response, requestId: string): Promise<stri
     return null;
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if ("requestId" in parsed) return null;
+  if ((parsed as { requestId?: unknown }).requestId === requestId) return null;
   return JSON.stringify({ ...parsed, requestId });
 }
 

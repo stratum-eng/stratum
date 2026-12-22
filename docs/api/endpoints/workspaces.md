@@ -44,9 +44,11 @@ timestamp). Answers `201` with the workspace's name and git remote.
 - **Record failure:** `500` when the repository was created but the workspace
   could not be recorded. The server then checks for the record: when it is
   confirmed missing, the new repository is deleted again. Deleting it is best
-  effort. If the delete fails, or the record cannot be checked, the repository
-  is kept and logged with the workspace's name, and an operator may need to
-  remove it; until then its name stays taken. Try again, with another name if
+  effort. A record that landed after all keeps its repository: the workspace
+  exists. If the delete fails, the record cannot be checked, or the record
+  found names another repository, the new repository is kept and logged with
+  the workspace's name, and an operator may need to remove it; until then its
+  name stays taken. Try again, with another name if
   the first answers `409 WORKSPACE_NAME_TAKEN`.
 
 ## Commit Changes
