@@ -9,6 +9,7 @@ a ruleset change on `main`.
 | Dependency audit | `.github/workflows/security.yml`, `npm run security:audit` | PRs, `main`, Mondays | High or critical npm advisory in any lockfile, not in the allowlist |
 | Secret scan | `.github/workflows/security.yml`, gitleaks with `.gitleaks.toml` | PRs (their commits), `main` (pushed commits), Mondays (whole history) | Any secret gitleaks recognises outside the allowed fixtures and placeholders |
 | CodeQL | `.github/workflows/codeql.yml` | PRs, `main`, Mondays | Reports to the Security tab and annotates the PR |
+| Daily CVE scan | `.github/workflows/cve-scan.yml`, `scripts/cve-scan.ts` | Daily, and by hand | Never fails on a finding: files a Stratum issue per new advisory |
 | Dependabot | `.github/dependabot.yml` | Mondays | Opens grouped update PRs |
 | Stratum's secret scan | `src/evaluation/secret-scanner.ts` | Every Stratum change | Always on and blocking, tests included |
 | AI review security pass | `.stratum/review.md`, `AGENTS.md` "Security" | Every review | Advisory findings with a severity |
@@ -114,3 +115,33 @@ repository's Security settings, not in `dependabot.yml`.
 ## Reporting a vulnerability in Stratum
 
 Never in a public issue, PR or commit message. See [`SECURITY.md`](../../SECURITY.md).
+
+## The daily CVE scan
+
+OSV-Scanner reads every lockfile against the OSV database each day and files one
+Stratum issue per new advisory (SI-360). No model runs in the scan; only fixing a
+filed issue spends tokens.
+
+- **What gets filed.** One issue per advisory, titled `Dependency advisory <id>
+  (<severity>): <packages>`, labelled `security`, `cve-scan` and
+  `severity:<level>`. Critical and high advisories with a published fix also get
+  `builder-claimed`, so the builder takes them first and the workshop skips them;
+  medium, low and unfixable ones are left for the workshop. At most 20 are filed
+  a run; the rest wait for the next.
+- **Dedupe.** An advisory with an open issue is not filed again. Add the
+  `risk-accepted` label to stop the scan filing an advisory at all, open or
+  closed.
+- **Closing.** The scan closes its own issues (`cve-scan` label) once the
+  advisory no longer matches any lockfile, with a comment. It closes nothing
+  when the scan read no packages or its findings were cut short.
+- **Summary.** Each run writes one line (new, still open, closed) to the run's
+  summary, for the daily health report.
+- **Dry run.** Run the workflow by hand with **Dry run** ticked (the default):
+  it reads the issues and prints what it would file and close, changing nothing.
+  Locally: `osv-scanner scan source --recursive --format json . > osv.json`, then
+  `node --experimental-strip-types scripts/cve-scan.ts reduce --input osv.json`
+  and pass its output as `CVE_SCAN_FINDINGS` to `scripts/cve-scan.ts file --dry-run`.
+- **Off switch.** Set the repository variable `CVE_SCAN` to `off`.
+- **Advisory text is untrusted.** Issue bodies carry only a cleaned, shortened
+  summary and the osv.dev link built from the advisory id. A vulnerability in
+  our own code (not a dependency) is reported privately, never as a public issue.
