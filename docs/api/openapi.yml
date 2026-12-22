@@ -7846,8 +7846,12 @@ paths:
                   totals: { type: object }
                   rates: { type: object }
                   performance: { type: object }
-                  timeWindows: { type: object }
-                  queue: { type: object }
+                  timeWindows:
+                    type: object
+                    description: Import counts for the last 24 hours, 7 days and 30 days, each counting from that moment back (rows from the window's first day included).
+                  queue:
+                    type: object
+                    description: Imports active now (queued, cloning, processing, syncing or cancelling).
                   errors: { type: object }
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -7872,8 +7876,12 @@ paths:
                 properties:
                   status: { type: string }
                   timestamp: { type: string, format: date-time }
-                  recentFailures24h: { type: integer }
-                  activeImports: { type: integer }
+                  recentFailures24h:
+                    type: integer
+                    description: Imports that failed in the last 24 hours.
+                  activeImports:
+                    type: integer
+                    description: Imports active now (queued, cloning, processing, syncing or cancelling).
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":

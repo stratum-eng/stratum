@@ -205,7 +205,12 @@ export async function getMetricsSummary(
   logger: Logger,
 ): Promise<Result<ImportMetricsSummary, AppError>> {
   try {
-    // Calculate time boundaries
+    // Calculate time boundaries. They are bound as ISO strings and turned into
+    // SQLite's own timestamp format with datetime(?) in each query, because
+    // recorded_at and created_at hold CURRENT_TIMESTAMP text ("2026-12-21
+    // 07:24:16"). Compared as text against an ISO boundary, the space sorts
+    // before "T", so every row on the window's first day was left out. The
+    // columns stay bare so their indexes still serve the range (SI-376).
     const now = new Date();
     const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
     const last7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -246,7 +251,7 @@ export async function getMetricsSummary(
             COUNT(*) as count
            FROM import_metrics
            WHERE metric_type IN ('import_started', 'import_completed', 'import_failed', 'import_cancelled')
-           AND recorded_at >= ?
+           AND recorded_at >= datetime(?)
            GROUP BY metric_type`,
         )
         .bind(since)
@@ -289,7 +294,7 @@ export async function getMetricsSummary(
           error_type,
           COUNT(*) as count
          FROM failed_imports
-         WHERE created_at >= ?
+         WHERE created_at >= datetime(?)
          GROUP BY error_type
          ORDER BY count DESC
          LIMIT 10`,
@@ -528,7 +533,12 @@ export async function getCommitMetrics(
 }
 
 /**
- * Get current queue depth (active imports)
+ * Get current queue depth (active imports).
+ *
+ * The status list matches the partial index idx_import_jobs_status (migration
+ * 043) exactly, so the count reads the index. 'syncing' is a job the consumer is
+ * actively syncing. 'checking' is declared in ImportStatus but never written,
+ * and naming it here would stop SQLite from using that index (SI-376).
  */
 export async function getQueueDepth(
   db: D1Database,
@@ -539,7 +549,7 @@ export async function getQueueDepth(
       .prepare(
         `SELECT COUNT(*) as count
          FROM import_jobs
-         WHERE status IN ('queued', 'cloning', 'processing', 'cancelling')`,
+         WHERE status IN ('queued', 'cloning', 'processing', 'cancelling', 'syncing')`,
       )
       .first<{ count: number }>();
 

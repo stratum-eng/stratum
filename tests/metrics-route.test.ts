@@ -163,6 +163,7 @@ const pushOk = (): PushResult => ({ success: true, data: "b".repeat(40) }) as Pu
 interface HealthDb {
   db: D1Database;
   binds: unknown[][];
+  sqls: string[];
   setRow(row: { count: number } | null): void;
   fail(): void;
 }
@@ -176,9 +177,11 @@ function makeHealthDb(): HealthDb {
   let row: { count: number } | null = { count: 0 };
   let failing = false;
   const binds: unknown[][] = [];
+  const sqls: string[] = [];
   const db = {
     prepare(sql: string) {
       if (!sql.includes("FROM import_metrics")) throw new Error("unexpected query in test");
+      sqls.push(sql);
       return {
         bind(...args: unknown[]) {
           binds.push(args);
@@ -195,6 +198,7 @@ function makeHealthDb(): HealthDb {
   return {
     db,
     binds,
+    sqls,
     setRow: (r) => {
       row = r;
     },
@@ -652,6 +656,8 @@ describe("GET /api/admin/metrics/health", () => {
     });
     // The window is bound as a parameter, never spliced into the SQL.
     expect(health.binds).toEqual([["2026-12-16T12:00:00.000Z"]]);
+    // datetime(?) puts the ISO boundary in the column's own format (SI-376).
+    expect(health.sqls[0]).toContain("recorded_at >= datetime(?)");
   });
 
   it("ignores query parameters (nothing in the request reaches the query)", async () => {

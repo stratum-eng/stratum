@@ -294,6 +294,37 @@ describe("getMetricsSummary", () => {
     expect(s.last30d).toEqual({ started: 3, completed: 2, failed: 1, cancelled: 1 });
   });
 
+  it("counts rows from the first day of each window, stored in SQLite's own format (SI-376)", async () => {
+    // Each pair straddles a boundary by an hour or more, and each "inside" row
+    // falls on the window's first UTC day, which a text comparison against an
+    // ISO boundary used to drop (a space sorts before "T").
+    insertImportMetric("import_started", sqliteTimestampDaysAgo(23 / 24));
+    insertImportMetric("import_completed", sqliteTimestampDaysAgo(25 / 24));
+    insertImportMetric("import_failed", sqliteTimestampDaysAgo(6.5));
+    insertImportMetric("import_cancelled", sqliteTimestampDaysAgo(7 + 1 / 24));
+    insertImportMetric("import_started", sqliteTimestampDaysAgo(29.5));
+    insertImportMetric("import_completed", sqliteTimestampDaysAgo(30 + 1 / 24));
+
+    const result = await getMetricsSummary(db, logger);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.last24h).toEqual({ started: 1, completed: 0, failed: 0, cancelled: 0 });
+    expect(result.data.last7d).toEqual({ started: 1, completed: 1, failed: 1, cancelled: 0 });
+    expect(result.data.last30d).toEqual({ started: 2, completed: 1, failed: 1, cancelled: 1 });
+  });
+
+  it("lists error types from the first day of the 30-day window, and none older (SI-376)", async () => {
+    insertFailedImport("inside", sqliteTimestampDaysAgo(29.5));
+    insertFailedImport("outside", sqliteTimestampDaysAgo(30 + 1 / 24));
+
+    const result = await getMetricsSummary(db, logger);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.errorTypes).toEqual([{ errorType: "inside", count: 1 }]);
+  });
+
   it("lists the top ten error types of the last 30 days, most frequent first", async () => {
     const recent = sqliteTimestampDaysAgo(1);
     for (let i = 0; i < 3; i++) insertFailedImport("clone_failed", recent);
@@ -575,16 +606,28 @@ describe("getQueueDepth", () => {
     expect(await getQueueDepth(db, logger)).toEqual({ success: true, data: 0 });
   });
 
-  it("counts queued, cloning, processing and cancelling jobs only", async () => {
+  it("counts queued, cloning, processing, cancelling and syncing jobs only", async () => {
     insertJob("j1", "queued");
     insertJob("j2", "cloning");
     insertJob("j3", "processing");
     insertJob("j4", "cancelling");
-    insertJob("j5", "completed");
-    insertJob("j6", "failed");
-    insertJob("j7", "cancelled");
+    insertJob("j5", "syncing");
+    insertJob("j6", "completed");
+    insertJob("j7", "failed");
+    insertJob("j8", "cancelled");
+    // Declared in ImportStatus but never written; left out to match the index.
+    insertJob("j9", "checking");
 
-    expect(await getQueueDepth(db, logger)).toEqual({ success: true, data: 4 });
+    expect(await getQueueDepth(db, logger)).toEqual({ success: true, data: 5 });
+  });
+
+  it("reads the active-imports partial index", () => {
+    const plan = raw
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT COUNT(*) as count FROM import_jobs WHERE status IN ('queued', 'cloning', 'processing', 'cancelling', 'syncing')",
+      )
+      .all() as Array<{ detail: string }>;
+    expect(plan.map((r) => r.detail).join(" ")).toContain("idx_import_jobs_status");
   });
 
   it("is zero when the count query returns no row", async () => {
