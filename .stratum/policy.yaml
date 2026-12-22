@@ -7,22 +7,24 @@ evaluators:
   - type: diff
     maxLines: 5000
     maxFiles: 200
-  # LLM review on GPT-5.6 Luna at high effort (SI-33): on the review eval suite
-  # it placed 15.7 of 65 findings at about $0.011 a review, where Scout placed
-  # none. Advisory while it soaks: it also failed 31 of 45 changes that should
-  # pass, so its verdict is reported ("Advisory, would have failed: ...") and
-  # never blocks the merge. Make it blocking again by deleting `advisory` once
-  # the soak shows its findings get fixed more often than dismissed.
-  # It runs through AI Gateway on the account's Cloudflare credits; the diff
-  # window covers all but the largest changes.
+  # LLM review on GPT-6 Luna at high effort (Dec 22), the newest Luna, at under
+  # half of GPT-5.6 Luna's price ($0.10 in, $0.50 out per million tokens). It
+  # replaced GPT-5.6 Luna (SI-33), which placed 15.7 of 65 findings on the
+  # review eval suite at about $0.011 a review. Advisory while it soaks: its
+  # verdict is reported ("Advisory, would have failed: ...") and never blocks
+  # the merge. Make it blocking again by deleting `advisory` once the soak shows
+  # its findings get fixed more often than dismissed.
+  # It runs through AI Gateway on the account's Cloudflare credits. The 100,000
+  # character window reads nearly every change in one numbered part, so docs
+  # and the code they describe are reviewed together.
   - type: llm
-    model: openai/gpt-5.6-luna
+    model: openai/gpt-6-luna
     reasoningEffort: high
     timeoutMs: 120000
     maxOutputTokens: 16000
     advisory: true
     threshold: 0.6
-    maxDiffChars: 48000
+    maxDiffChars: 100000
   # Lint, type check and tests run on free GitHub Actions (SI-301). In forge
   # mode Stratum pushes each evaluated change to the mirror as
   # stratum/checks/<change id>, opens a draft pull request so these workflows
