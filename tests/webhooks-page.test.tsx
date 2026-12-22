@@ -74,3 +74,70 @@ describe("webhooks management page — regenerate secret", () => {
     expect(render(false)).not.toContain("webhook-regenerate-form");
   });
 });
+
+describe("webhooks management page — paused after repeated failures (SI-384)", () => {
+  const hook = {
+    id: "wh_1",
+    project: "api",
+    projectId: "proj_alice",
+    url: "https://alice.example.com/hook",
+    events: "*",
+    active: false,
+    createdBy: "user_test",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const page = (entry: { pausedAt?: string; active?: boolean }) =>
+    renderToString(
+      <WebhooksPage
+        project={project}
+        webhooks={[
+          {
+            webhook: { ...hook, active: entry.active ?? false },
+            deliveries: [
+              {
+                id: "whd_1",
+                webhookId: "wh_1",
+                eventId: "evt_1",
+                eventType: "change.merged",
+                status: "failed",
+                attempt: 3,
+                statusCode: 503,
+                createdAt: "2026-01-01T00:00:00.000Z",
+              },
+            ],
+            ...(entry.pausedAt !== undefined ? { pausedAt: entry.pausedAt } : {}),
+          },
+        ]}
+        subscribableEvents={["change.created"]}
+        user={{ id: "user_test", email: "t@x.io", username: "test" }}
+        nonce="test-nonce"
+      />,
+    );
+
+  it("shows the paused banner with a Resume button in place of Enable", () => {
+    const html = page({ pausedAt: "2026-01-01T00:00:00.000Z" });
+    expect(html).toContain("Paused after repeated failures");
+    expect(html).toContain('action="/api/projects/@alice/api/webhooks/wh_1/resume"');
+    expect(html).toContain("Resume");
+    expect(html).not.toContain('action="/api/projects/@alice/api/webhooks/wh_1/toggle"');
+    expect(html).toContain("20 events in a row failed");
+  });
+
+  it("shows a webhook turned off by hand as Disabled, with Enable", () => {
+    const html = page({});
+    expect(html).not.toContain("Paused after repeated failures");
+    expect(html).toContain("Disabled");
+    expect(html).toContain('action="/api/projects/@alice/api/webhooks/wh_1/toggle"');
+    expect(html).not.toContain("/resume");
+  });
+
+  it("ignores a stale pause marker on an active webhook", () => {
+    const html = page({ active: true, pausedAt: "2026-01-01T00:00:00.000Z" });
+    expect(html).not.toContain("Paused after repeated failures");
+    expect(html).toContain("Disable");
+  });
+
+  it("labels a retry in the delivery log with its attempt number", () => {
+    expect(page({})).toContain("attempt 3 of 5");
+  });
+});

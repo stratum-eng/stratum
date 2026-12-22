@@ -13,9 +13,9 @@ import type { Env, Message, MessageBatch } from "../types";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 import { forwardDeployRequest, isInternalEventType } from "./deploy-queue";
-import type { EventQueueMessage } from "./events";
+import { type EventQueueMessage, type EventsQueueBody, isWebhookRetryMessage } from "./events";
 import { autoCloseLinkedIssues } from "./issue-autoclose";
-import { deliverEventToWebhooks } from "./webhook-delivery";
+import { deliverEventToWebhooks, handleWebhookRetry } from "./webhook-delivery";
 
 /** Attempts after which a pending event is abandoned and marked failed. */
 export const MAX_EVENT_ATTEMPTS = 5;
@@ -142,11 +142,27 @@ export async function processEvent(env: Env, event: EventRecord, logger: Logger)
   }
 }
 
-async function consumeOne(
-  env: Env,
-  msg: Message<EventQueueMessage>,
-  logger: Logger,
-): Promise<void> {
+async function consumeOne(env: Env, msg: Message<EventsQueueBody>, logger: Logger): Promise<void> {
+  // A webhook retry (SI-384) rides this queue with a delay. It is about one
+  // webhook, not the event: the event row was settled when it first ran.
+  if (isWebhookRetryMessage(msg.body)) {
+    try {
+      const outcome = await handleWebhookRetry(env, msg.body, logger, isInternalEventType);
+      if (outcome === "retry") msg.retry();
+      else msg.ack();
+    } catch (error) {
+      // Nothing in a retry should throw; if something does, the delivery is
+      // recorded or not, and redelivering could send it twice. Drop it.
+      logger.error(
+        "Webhook retry failed",
+        error instanceof Error ? error : new Error(String(error)),
+        { webhookId: msg.body.webhookId, eventId: msg.body.eventId },
+      );
+      msg.ack();
+    }
+    return;
+  }
+
   const eventId = msg.body?.eventId;
   if (typeof eventId !== "string" || !eventId) {
     logger.warn("Event queue message without eventId; dropping", { messageId: msg.id });
@@ -209,7 +225,7 @@ async function consumeOne(
 }
 
 export async function handleEventQueue(
-  batch: MessageBatch<EventQueueMessage>,
+  batch: MessageBatch<EventsQueueBody>,
   env: Env,
 ): Promise<void> {
   const logger = createLogger({ component: "EventConsumer" });

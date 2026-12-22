@@ -2,6 +2,7 @@ import { type Context, Hono } from "hono";
 import type { StratumEvent } from "../queue/events";
 import { recordAudit } from "../storage/audit";
 import { getProjectByPath } from "../storage/state";
+import { clearWebhookHealth, readWebhookHealth } from "../storage/webhook-health";
 import {
   createWebhook,
   deleteWebhook,
@@ -324,9 +325,16 @@ app.get("/:namespace/:slug/webhooks", async (c) => {
     return internalError(webhooksResult.error.message);
   }
 
-  return ok({
-    webhooks: webhooksResult.data.map(({ secret: _secret, ...webhook }) => webhook),
-  });
+  // An inactive webhook that Stratum paused for repeated failures (SI-384)
+  // says when; one turned off by hand has no `pausedAt`.
+  const webhooks = await Promise.all(
+    webhooksResult.data.map(async ({ secret: _secret, ...webhook }) => {
+      if (webhook.active) return webhook;
+      const health = await readWebhookHealth(c.env.STATE, webhook.id);
+      return health?.pausedAt !== undefined ? { ...webhook, pausedAt: health.pausedAt } : webhook;
+    }),
+  );
+  return ok({ webhooks });
 });
 
 // GET /api/projects/:namespace/:slug/webhooks/:id/deliveries — Delivery log
@@ -383,6 +391,9 @@ app.post("/:namespace/:slug/webhooks/:id/toggle", async (c) => {
   if (!updateResult.success) {
     return internalError(updateResult.error.message);
   }
+  // Turning a webhook back on starts its failure count again (SI-384), and
+  // clears a pause, exactly as Resume does.
+  if (!webhookResult.data.active) await clearWebhookHealth(c.env.STATE, id);
 
   await recordAudit(c.env.DB, logger, {
     action: "webhook.toggled",
@@ -398,6 +409,61 @@ app.post("/:namespace/:slug/webhooks/:id/toggle", async (c) => {
     return c.redirect(`/${project.namespace}/${project.slug}/webhooks`, 302);
   }
   return ok({ id, active: !webhookResult.data.active });
+});
+
+// POST /api/projects/:namespace/:slug/webhooks/:id/resume — Turn a paused webhook back on
+//
+// SI-384: Stratum pauses a webhook after too many events in a row fail to
+// reach it. Resume sets it active and starts its failure count from zero.
+// Same access as every other webhook edit (project writers), and the same
+// cross-site checks as the rest of the page (the app-wide CSRF middleware).
+// Idempotent: resuming an active webhook only clears its count.
+app.post("/:namespace/:slug/webhooks/:id/resume", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+
+  const access = await requireProjectAdmin(c, logger);
+  if ("response" in access) return access.response;
+  const { project } = access;
+  const id = c.req.param("id");
+
+  const webhookResult = await getWebhook(c.env.DB, logger, id);
+  if (!webhookResult.success) {
+    if (webhookResult.error.code === "NOT_FOUND") return notFound("Webhook", id);
+    return internalError(webhookResult.error.message);
+  }
+  if (!webhookBelongsToProject(webhookResult.data, project)) return notFound("Webhook", id);
+
+  const health = await readWebhookHealth(c.env.STATE, id);
+  const updateResult = await setWebhookActive(c.env.DB, logger, id, true);
+  if (!updateResult.success) {
+    return internalError(updateResult.error.message);
+  }
+  await clearWebhookHealth(c.env.STATE, id);
+
+  if (!webhookResult.data.active) {
+    await recordAudit(c.env.DB, logger, {
+      action: "webhook.resumed",
+      actorType: "user",
+      actorId: c.get("userId"),
+      subject: id,
+      project,
+      detail: {
+        project: project.name,
+        ...(health?.pausedAt !== undefined ? { pausedAt: health.pausedAt } : {}),
+      },
+    });
+  }
+
+  const contentType = c.req.header("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    return c.redirect(`/${project.namespace}/${project.slug}/webhooks`, 302);
+  }
+  return ok({ id, active: true });
 });
 
 // POST /api/projects/:namespace/:slug/webhooks/:id/regenerate-secret — Rotate the signing secret
@@ -478,6 +544,7 @@ app.delete("/:namespace/:slug/webhooks/:id", async (c) => {
   if (!deleteResult.success) {
     return internalError(deleteResult.error.message);
   }
+  await clearWebhookHealth(c.env.STATE, id);
 
   await recordAudit(c.env.DB, logger, {
     action: "webhook.deleted",
@@ -516,6 +583,7 @@ app.post("/:namespace/:slug/webhooks/:id/delete", async (c) => {
   if (!deleteResult.success) {
     return internalError(deleteResult.error.message);
   }
+  await clearWebhookHealth(c.env.STATE, id);
 
   await recordAudit(c.env.DB, logger, {
     action: "webhook.deleted",

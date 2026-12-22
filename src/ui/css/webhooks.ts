@@ -10,6 +10,7 @@ export const WEBHOOKS_CSS = `/* Webhooks */
 .webhook-card-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .webhook-url { font-size: var(--text-base); color: var(--accent-text); margin-right: var(--space-2); word-break: break-all; }
 .webhook-actions { display: flex; gap: 0.5rem; }
+.webhook-paused-note { font-size: var(--text-sm); color: var(--warning-text); margin: var(--space-2) 0 0; }
 .webhook-meta { font-size: var(--text-sm); color: var(--text-muted); margin: var(--space-2) 0 0; word-break: break-all; }
 .webhook-deliveries { margin-top: var(--space-3); font-size: var(--text-sm); }
 .webhook-deliveries summary { cursor: pointer; color: var(--text-muted); }

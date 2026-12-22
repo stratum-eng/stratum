@@ -47,6 +47,12 @@ export type AuditAction =
   | "webhook.toggled"
   | "webhook.deleted"
   | "webhook.secret_rotated"
+  // Stratum set a webhook inactive after too many events in a row failed to
+  // reach it (SI-384). A system entry: records how many and the last status
+  // code, never the receiver's response.
+  | "webhook.paused"
+  // A writer turned a paused webhook back on from the webhooks page or API.
+  | "webhook.resumed"
   | "merge.forced"
   | "conflict.resolved_manually"
   | "review.approvals_dismissed"

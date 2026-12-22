@@ -192,6 +192,32 @@ describe("handleEventQueue", () => {
     expect(msg.acked).toBe(true);
   });
 
+  it("routes a webhook retry (SI-384) to the retry path, not the event's handlers", async () => {
+    const eventId = await seedEvent();
+    const retry = makeMessage({ kind: "webhook.retry", webhookId: "wh_1", eventId, attempt: 2 });
+    const missing = makeMessage({
+      kind: "webhook.retry",
+      webhookId: "wh_1",
+      eventId: "evt_gone",
+      attempt: 3,
+    });
+    const batch = {
+      queue: "stratum-events",
+      messages: [retry, missing],
+    } as unknown as MessageBatch<{
+      eventId: string;
+    }>;
+
+    await handleEventQueue(batch, makeEnv(db));
+
+    expect(retry.acked).toBe(true);
+    expect(missing.acked).toBe(true);
+    expect(retry.retried || missing.retried).toBe(false);
+    // The event itself is left as it was: a retry is about one webhook.
+    expect(rows[0]?.status).toBe("pending");
+    expect(rows[0]?.attempts).toBe(0);
+  });
+
   it("acks a malformed message without an eventId", async () => {
     const msg = makeMessage({});
     const batch = { queue: "stratum-events", messages: [msg] } as unknown as MessageBatch<{

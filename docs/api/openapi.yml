@@ -1959,6 +1959,9 @@ paths:
       operationId: toggleWebhook
       tags: [webhooks]
       summary: Enable or disable a webhook (flips the current state)
+      description: |
+        Enabling a webhook also starts its failure count from zero, as
+        resuming a paused one does.
       responses:
         "200":
           description: New state
@@ -1969,6 +1972,47 @@ paths:
                 properties:
                   id: { type: string }
                   active: { type: boolean }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/projects/{namespace}/{slug}/webhooks/{id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: resumeWebhook
+      tags: [webhooks]
+      summary: Resume a webhook paused after repeated failures
+      description: |
+        Requires project write access. Stratum pauses a webhook (sets it
+        inactive) after 20 events in a row fail to reach it, counting each
+        event once, after its last attempt; the list then shows its
+        `pausedAt`. Resuming sets it active
+        and starts its failure count from zero, and records a
+        `webhook.resumed` audit entry when it was inactive. Events from while
+        it was paused are not sent. Resuming an active webhook only resets its
+        count. A request without a JSON `Content-Type` (the management page's
+        form post) is redirected back to the webhooks page.
+      responses:
+        "200":
+          description: The webhook is active
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  active: { type: boolean }
+        "302":
+          description: Redirect back to the project's webhooks page (form post)
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -10624,6 +10668,12 @@ components:
           type: string
           description: Comma-separated event types, or "*" for all
         active: { type: boolean }
+        pausedAt:
+          type: string
+          format: date-time
+          description: |
+            Present on an inactive webhook that Stratum paused after 20 events
+            in a row failed to reach it. Absent on one turned off by hand.
         createdBy: { type: string }
         createdAt: { type: string, format: date-time }
 
@@ -10811,7 +10861,12 @@ components:
 
     WebhookDelivery:
       type: object
-      required: [id, webhookId, eventId, eventType, status, createdAt]
+      description: |
+        One attempt at delivering an event to a webhook. A failed attempt
+        with a network error, a timeout, or a 5xx, 408 or 429 answer is
+        retried after about 1 minute, 5 minutes, 30 minutes and 2 hours (5
+        attempts in all); each attempt is its own entry.
+      required: [id, webhookId, eventId, eventType, status, attempt, createdAt]
       properties:
         id: { type: string }
         webhookId: { type: string }
@@ -10820,6 +10875,11 @@ components:
         status:
           type: string
           enum: [success, failed]
+        attempt:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: Which attempt this was; 1 for the first
         statusCode: { type: integer }
         error: { type: string }
         durationMs: { type: number }

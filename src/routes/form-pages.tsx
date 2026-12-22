@@ -16,6 +16,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { ImportSizeCheck } from "../services/import-size-check";
 import { listOrgsForUser } from "../storage/orgs";
 import { getUser } from "../storage/users";
+import { readWebhookHealth } from "../storage/webhook-health";
 import { listDeliveries, listWebhooks } from "../storage/webhooks";
 import type { Env, ProjectEntry } from "../types";
 import { acceptsHtml } from "../ui/pages/error";
@@ -136,8 +137,16 @@ export async function renderWebhooksPage(
     // Strip the signing secret before it reaches the HTML — it is shown once on
     // creation via the JSON API and must never render in the management page.
     webhooksResult.data.map(async ({ secret: _secret, ...webhook }) => {
-      const deliveriesResult = await listDeliveries(c.env.DB, logger, webhook.id, 5);
-      return { webhook, deliveries: deliveriesResult.success ? deliveriesResult.data : [] };
+      const [deliveriesResult, health] = await Promise.all([
+        listDeliveries(c.env.DB, logger, webhook.id, 5),
+        // Only an inactive webhook can be paused (SI-384); an active one costs no read.
+        webhook.active ? null : readWebhookHealth(c.env.STATE, webhook.id),
+      ]);
+      return {
+        webhook,
+        deliveries: deliveriesResult.success ? deliveriesResult.data : [],
+        ...(health?.pausedAt !== undefined ? { pausedAt: health.pausedAt } : {}),
+      };
     }),
   );
 
