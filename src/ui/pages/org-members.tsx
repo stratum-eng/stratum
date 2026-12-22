@@ -92,6 +92,9 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({
           <a class="btn" href={`/orgs/${org.slug}/invites`}>
             Invites
           </a>
+          <a class="btn" href={`/orgs/${org.slug}/settings`}>
+            Settings
+          </a>
         </div>
       </div>
 

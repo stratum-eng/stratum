@@ -26,6 +26,7 @@ import {
   withEvalRunCost,
   withEvalRunOutcome,
 } from "./eval-runs";
+import { policyAbsentColumn } from "./policy-source-column";
 import { supersedeReviewerJobsStatement } from "./reviewer-jobs";
 
 /**
@@ -274,7 +275,7 @@ export async function finalizeEvaluationRun(
       "touches_github_config",
       opts.touchesGitHubConfig !== undefined ? (opts.touchesGitHubConfig ? 1 : 0) : undefined,
     );
-    set("policy_absent", opts.policyAbsent !== undefined ? (opts.policyAbsent ? 1 : 0) : undefined);
+    set("policy_absent", policyAbsentColumn(opts));
     const updateIndex = statements.length;
     statements.push(
       db

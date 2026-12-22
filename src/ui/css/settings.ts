@@ -96,6 +96,12 @@ export const PROJECT_SETTINGS_CSS = `/* Project settings: card titles, the mirro
   background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
   font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-body);
 }
+/* An org's default policy (SI-388): YAML is edited as written, in the code face. */
+.policy-editor {
+  width: 100%; min-height: 14rem; padding: var(--space-3); resize: vertical;
+  font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-body);
+  background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+}
 .mirror-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
 .mirror-form {
   display: flex; flex-direction: column; gap: var(--space-4);

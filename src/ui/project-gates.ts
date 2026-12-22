@@ -13,6 +13,7 @@ import { REDACTION_PLACEHOLDER } from "../deploy/redact";
 import { DEFAULT_MAX_FILES, DEFAULT_MAX_LINES } from "../evaluation/diff-evaluator";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { providerSecretName } from "../evaluation/llm-providers";
+import { type PolicySource, policySourceOf } from "../evaluation/policy-source";
 import { redactSecretLike } from "../evaluation/secret-scanner";
 import type { EvalPolicy, EvaluatorConfig } from "../evaluation/types";
 import { evaluatorLabel } from "./format";
@@ -37,8 +38,10 @@ export interface GateView {
 export type ProjectGatesView =
   | {
       state: "read";
-      /** The default branch has no policy file, so the defaults run. */
+      /** The default branch has no policy file and no org default applies, so the defaults run. */
       absent: boolean;
+      /** Which policy the gates come from (SI-388). */
+      source: PolicySource;
       /**
        * Why the policy can't be used, in the evaluator's own words: the text
        * the merge gate refuses with. The gates listed are what still runs.
@@ -116,6 +119,7 @@ export function projectGatesView(policy: EvalPolicy): ProjectGatesView {
   return {
     state: "read",
     absent: policy.absent === true,
+    source: policySourceOf(policy),
     ...(policy.configError !== undefined
       ? { error: policyErrorForDisplay(policy.configError) }
       : {}),

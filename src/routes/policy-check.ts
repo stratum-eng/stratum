@@ -1,18 +1,31 @@
 /**
  * POST /api/projects/:namespace/:slug/policy/check (SI-229): check policy
  * text before committing it. Read access to the project is enough. Nothing
- * is read from the project's repository and nothing is written: the answer
- * depends only on the text sent and the operator's LLM providers.
+ * is written. The verdict depends only on the text sent and the operator's
+ * LLM providers.
+ *
+ * The answer also says which policy the project's changes meet now (SI-388):
+ * its own policy file, its organization's default policy, or none, as
+ * `policySource` and `policySourceLabel`. That is read the way the gates read
+ * it (`loadMergePolicyCached`, cached and shared with the project's "Gates on
+ * this project" card), and left out when it can't be read just now, so the
+ * check itself never fails on it.
  */
 import { Hono } from "hono";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { checkPolicyContent, POLICY_CHECK_MAX_BYTES } from "../evaluation/policy-check";
+import {
+  POLICY_SOURCE_LABELS,
+  type PolicySource,
+  policySourceOf,
+} from "../evaluation/policy-source";
 import { getProjectByPath } from "../storage/state";
-import type { Env } from "../types";
+import type { Env, ProjectEntry } from "../types";
 import { canReadProject, credentialBindingFrom } from "../utils/authz";
-import { createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, internalError, notFound, payloadTooLarge } from "../utils/response";
+import { loadMergePolicyCached } from "./changes";
 
 type Variables = { userId?: string; agentId?: string; agentOwnerId?: string };
 
@@ -70,5 +83,27 @@ policyCheckRouter.post("/:namespace/:slug/policy/check", async (c) => {
     llmProviderCatalog(c.env, logger),
     format === "json" ? "json" : "yaml",
   );
-  return c.json(result);
+  const source = await policySourceNow(c.env, project.data, logger);
+  return c.json({
+    ...result,
+    ...(source !== undefined
+      ? { policySource: source, policySourceLabel: POLICY_SOURCE_LABELS[source] }
+      : {}),
+  });
 });
+
+/** Which policy the project's changes meet now, or undefined when it can't be read. */
+async function policySourceNow(
+  env: Env,
+  project: ProjectEntry,
+  logger: Logger,
+): Promise<PolicySource | undefined> {
+  try {
+    return policySourceOf(await loadMergePolicyCached(env, project, logger));
+  } catch (error) {
+    logger.warn("Policy source unavailable for the policy check", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}

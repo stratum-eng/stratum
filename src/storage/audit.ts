@@ -158,6 +158,12 @@ export type AuditAction =
   | "github.account_disconnected"
   // Per-org IP allowlist (#399). Denials are sampled: see auditIpDenial.
   | "org.ip_allowlist_changed"
+  // An org admin set, changed or removed the org's default policy (SI-388),
+  // the policy its projects with no policy file of their own run. Records
+  // which of the three (`detail.change`), how (`via`: page or api) and, for a
+  // set or change, the text's SHA-256, its size and the evaluator types it
+  // runs; never the text, which can hold a webhook's signing key.
+  | "org.default_policy_changed"
   | "org.ip_access_denied"
   // GitHub issue import (#421): copies a repository's issues into the project
   // using the instance's GitHub credential, so who started one is recorded.

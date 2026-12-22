@@ -66,6 +66,7 @@ import { metricsRouter } from "./routes/metrics";
 import { mirrorRouter } from "./routes/mirror";
 import { notificationUnsubscribeRouter } from "./routes/notification-unsubscribe";
 import { oauthSignupRouter } from "./routes/oauth-signup";
+import { orgDefaultPolicyRouter } from "./routes/org-default-policy";
 import { orgInvitesRouter } from "./routes/org-invites";
 import { orgInvitesPageRouter } from "./routes/org-invites-page";
 import { orgSecurityRouter } from "./routes/org-security";
@@ -391,6 +392,8 @@ app.route("/api/orgs", orgSsoRouter);
 app.route("/api/orgs", orgSecurityRouter);
 // Org audit log read + NDJSON export (/api/orgs/:slug/audit) — org admins only (#255).
 app.route("/api/orgs", orgAuditRouter);
+// Org default policy (/api/orgs/:slug/default-policy) — org admins, never agents (SI-388).
+app.route("/api/orgs", orgDefaultPolicyRouter);
 app.route("/api", syncRouter);
 app.route("/api", syncManagementRouter);
 app.route("/api/bulk-import", bulkImportRouter);

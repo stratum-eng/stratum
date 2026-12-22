@@ -28,7 +28,7 @@
  * that the executor is handed a read token for the repository. See
  * `./ci-executor.ts`.
  */
-import { loadPolicy } from "../evaluation";
+
 import { type CiConfig, ciStepNames } from "../evaluation/ci-config";
 import {
   checkDeadlineMs,
@@ -36,7 +36,6 @@ import {
   MAX_PHASE_TIMEOUT_MS,
   MIN_PHASE_TIMEOUT_MS,
 } from "../evaluation/limits";
-import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { hmacSha256Hex, resolveSigningKey } from "../evaluation/signing-secret";
 import type {
   ChecksEvaluatorConfig,
@@ -97,6 +96,7 @@ import {
   submitCiJob,
 } from "./ci-executor";
 import { raiseOpsAlert } from "./ops-alerts";
+import { loadProjectPolicy } from "./org-default-policy";
 
 /** How a check run's summary begins when its dispatch failed. */
 const CI_DISPATCH_FAILED_LEAD = "Dispatch failed: ";
@@ -852,14 +852,7 @@ export async function rerunCheck(
   }
 
   const branch = projectDefaultBranch(project);
-  const policy = await loadPolicy(
-    project.remote,
-    projectToken.data,
-    logger,
-    branch,
-    llmProviderCatalog(env, logger),
-    { artifacts: env.ARTIFACTS },
-  );
+  const policy = await loadProjectPolicy(env, project, projectToken.data, logger, branch);
   if (policy.configError) return err(new AppError(policy.configError, "POLICY_INVALID", 409));
   const entry = checksEntries(policy).find((candidate) => candidate.checks.includes(check.name));
   const ci =

@@ -262,6 +262,16 @@ export class StratumClient {
     });
   }
 
+  /** Set or change an org's default policy (SI-388). Org admins only; agents are refused. */
+  async setOrgDefaultPolicy(org: string, content: string) {
+    return this.request<unknown>("PUT", `${orgPath(org)}/default-policy`, { content });
+  }
+
+  /** Remove an org's default policy (SI-388). Org admins only; agents are refused. */
+  async removeOrgDefaultPolicy(org: string) {
+    return this.request<unknown>("DELETE", `${orgPath(org)}/default-policy`);
+  }
+
   /** Invite a teammate by email or GitHub account (SI-239, SI-250). */
   async inviteOrgMember(
     org: string,
@@ -638,6 +648,8 @@ export class StratumClient {
       valid: boolean;
       errors: Array<{ line: number; column: number; message: string }>;
       evaluators: string[];
+      policySource?: "repository" | "org_default" | "none";
+      policySourceLabel?: string;
     }>("POST", `${projectPath(ref)}/policy/check`, { content });
   }
 

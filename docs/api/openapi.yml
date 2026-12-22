@@ -3112,8 +3112,11 @@ paths:
         syntax, the shape of `evaluators`, each entry's type, the per-entry
         checks that would make the gate drop an evaluator (an `llm` provider
         this instance doesn't offer, a `webhook` with no `url`), and whole-file
-        settings such as `minScore` and `requireAll`. Nothing is read from the
-        project's repository and nothing is stored. Anyone who can read the
+        settings such as `minScore` and `requireAll`. Nothing is stored. The
+        answer also says which policy the project's changes meet now
+        (`policySource`, SI-388): the repository's own policy file, its
+        organization's default policy, or none. That part is read the way the
+        gates read it and is left out when it can't be read. Anyone who can read the
         project may call it; it's a POST, so a read-only API token or an
         `mcp:read` grant is refused. The CLI's `stratum policy check` and the
         MCP tool `stratum_check_policy` call it.
@@ -3158,6 +3161,21 @@ paths:
                     type: array
                     description: The evaluator types the gate would run, in order
                     items: { type: string }
+                  policySource:
+                    type: string
+                    enum: [repository, org_default, none]
+                    description: >-
+                      Which policy the project's changes meet now: its own
+                      `.stratum/policy.yaml` (or `stratum.config.json`), its
+                      organization's default policy, or none. Absent when the
+                      project's policy can't be read just now.
+                  policySourceLabel:
+                    type: string
+                    enum:
+                      - This repository's policy file
+                      - Your organization's default policy
+                      - No policy
+                    description: "`policySource` in the words the pages use"
         "400":
           description: The body isn't JSON, `content` isn't a string, or `format` isn't `yaml` or `json`
         "403":
@@ -6487,6 +6505,143 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/orgs/{slug}/default-policy:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+    get:
+      operationId: getOrgDefaultPolicy
+      tags: [orgs]
+      summary: Read the org's default policy (admins/owner only)
+      description: >
+        The policy every project of the org runs when its repository has no
+        `.stratum/policy.yaml` (or `stratum.config.json`) of its own (SI-388),
+        with who set it and when, or `null` when none is set. Admins only,
+        because a policy can hold a webhook's literal signing key. An agent
+        credential is refused with `403 AGENT_CANNOT_SET_POLICY`.
+      responses:
+        "200":
+          description: The default policy, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [defaultPolicy]
+                properties:
+                  defaultPolicy:
+                    oneOf:
+                      - $ref: "#/components/schemas/OrgDefaultPolicy"
+                      - type: "null"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >
+            A plain member (code NOT_ORG_ADMIN), or an agent credential (code
+            AGENT_CANNOT_SET_POLICY)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: setOrgDefaultPolicy
+      tags: [orgs]
+      summary: Set or change the org's default policy (admins/owner only)
+      description: >
+        Stores `content` as the org's default policy. Every project of the
+        org whose base branch has no policy file of its own is evaluated with
+        it; a repository's own file always wins entirely, and the two are
+        never merged. Projects in a personal namespace are not affected. The
+        YAML is checked with the same loader and limits as a repository's
+        policy file (at most 65536 bytes) and refused with
+        `400 POLICY_INVALID` and the loader's message when it would be refused
+        there, or when it declares `deploys`, which belong to one repository;
+        nothing is stored then. The instance's limits apply to it exactly as
+        to a repository file. Saving the same text again changes nothing.
+        Each set and change is audited as `org.default_policy_changed`, with
+        a hash, the size and the evaluator types, never the text. Org admins
+        only, as people: an agent token, or an OAuth connection bound to an
+        agent, is refused with `403 AGENT_CANNOT_SET_POLICY`. The MCP tool
+        `stratum_set_org_default_policy` calls this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+                  description: The default policy's YAML, at most 65536 bytes
+      responses:
+        "200":
+          description: The stored default, and whether this call changed it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [defaultPolicy, changed]
+                properties:
+                  defaultPolicy: { $ref: "#/components/schemas/OrgDefaultPolicy" }
+                  changed: { type: boolean }
+        "400":
+          description: >
+            `content` is missing or not a string, or the policy is invalid
+            (code POLICY_INVALID, with the loader's message by line and column)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >
+            A plain member (code NOT_ORG_ADMIN), or an agent credential (code
+            AGENT_CANNOT_SET_POLICY)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: The policy text is over 65536 bytes
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: removeOrgDefaultPolicy
+      tags: [orgs]
+      summary: Remove the org's default policy (admins/owner only)
+      description: >
+        The org's projects with no policy file of their own then get no
+        policy: the secret scan and the default size limits. Removing a
+        default that isn't set changes nothing. A removal is audited as
+        `org.default_policy_changed`. Agents are refused as for `PUT`.
+      responses:
+        "200":
+          description: Removed, or there was none (`changed` false)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [defaultPolicy, changed]
+                properties:
+                  defaultPolicy: { type: "null" }
+                  changed: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >
+            A plain member (code NOT_ORG_ADMIN), or an agent credential (code
+            AGENT_CANNOT_SET_POLICY)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/agent-signup:
     post:
       operationId: requestAgentSignup
@@ -9495,6 +9650,14 @@ components:
         name: { type: string }
         createdAt: { type: string, format: date-time }
         lastUsedAt: { type: [string, "null"], format: date-time }
+    OrgDefaultPolicy:
+      type: object
+      description: An organization's default policy (SI-388)
+      required: [content, setBy, setAt]
+      properties:
+        content: { type: string, description: The policy's YAML, as saved }
+        setBy: { type: string, description: The user id of the org admin who last set it }
+        setAt: { type: string, format: date-time }
     OrgSecurityPolicy:
       type: object
       required: [requireSecondFactor, ipAllowlist]
@@ -9937,7 +10100,16 @@ components:
             project's default branch (neither `.stratum/policy.yaml` nor
             `stratum.config.json`), so its only evaluators were the secret scan
             and the default size limits. Checks from `.stratum/ci.yaml`, if
-            any, still ran. Absent otherwise.
+            any, still ran. Absent otherwise, including when the
+            organization's default policy ran instead (see `policySource`).
+        policySource:
+          type: string
+          enum: [repository, org_default, none]
+          description: >-
+            Which policy the change's last evaluation ran (SI-388): the
+            repository's own policy file, its organization's default policy
+            (the base branch had no policy file and an org admin set one), or
+            none. Absent on a change never evaluated.
         baseSha:
           type: string
           description: >-
