@@ -170,6 +170,10 @@ export const BACKUP_EXCLUDED_TABLES: readonly string[] = [
   // Ephemeral, single-use, short-TTL login tokens (stored hashed). They expire
   // in minutes, so a backup would only ever hold dead rows — nothing to restore.
   "magic_links",
+  // A project's sync claim (migration 120, SI-377). It lives at most 30 minutes
+  // and says a sync is running now; a restored one would hold up the project's
+  // next sync for a sync that is not running.
+  "sync_claims",
   // The audit retention purge's cutoff (migration 109, SI-180). It is set and
   // cleared inside one batch, so a backup only ever sees it empty.
   "audit_log_purge",

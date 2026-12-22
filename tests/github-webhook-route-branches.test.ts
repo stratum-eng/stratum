@@ -34,8 +34,11 @@ vi.mock("../src/storage/state", async (importActual) => ({
 }));
 vi.mock("../src/storage/sync", async (importActual) => ({
   ...(await importActual<typeof import("../src/storage/sync")>()),
-  getSyncStatus: vi.fn(),
   setSyncInProgress: vi.fn(),
+}));
+vi.mock("../src/storage/sync-claims", () => ({
+  claimSync: vi.fn(),
+  releaseSyncClaim: vi.fn(),
 }));
 vi.mock("../src/storage/imports", async (importActual) => ({
   ...(await importActual<typeof import("../src/storage/imports")>()),
@@ -98,7 +101,8 @@ import { createImportJob, getLatestImportDepth } from "../src/storage/imports";
 import { dismissPrReview, recordPrReview } from "../src/storage/pr-review-state";
 import { pushMirrorMode } from "../src/storage/push-mirrors";
 import { getWorkspace } from "../src/storage/state";
-import { getSyncStatus, setSyncInProgress } from "../src/storage/sync";
+import { setSyncInProgress } from "../src/storage/sync";
+import { claimSync, releaseSyncClaim } from "../src/storage/sync-claims";
 import { AppError } from "../src/utils/errors";
 import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -229,7 +233,8 @@ beforeEach(() => {
   vi.mocked(pushMirrorMode).mockResolvedValue("layer");
   vi.mocked(handleMirrorPullRequest).mockResolvedValue("not-a-mirror");
   vi.mocked(handleGitHubChecksEvent).mockResolvedValue(undefined);
-  vi.mocked(getSyncStatus).mockResolvedValue({ success: true, data: null } as never);
+  vi.mocked(claimSync).mockResolvedValue("claimed");
+  vi.mocked(releaseSyncClaim).mockResolvedValue(true);
   vi.mocked(setSyncInProgress).mockResolvedValue(OK as never);
   vi.mocked(createImportJob).mockResolvedValue(OK as never);
   vi.mocked(getLatestImportDepth).mockResolvedValue(undefined);
@@ -598,33 +603,44 @@ describe("push", () => {
     async (mode) => {
       vi.mocked(pushMirrorMode).mockResolvedValue(mode);
       await deliver("push", push());
-      expect(getSyncStatus).not.toHaveBeenCalled();
+      expect(claimSync).not.toHaveBeenCalled();
       expect(queueSyncJob).not.toHaveBeenCalled();
     },
   );
 
   it("does not sync a push to another branch", async () => {
     await deliver("push", push({ ref: "refs/heads/feature" }));
-    expect(getSyncStatus).not.toHaveBeenCalled();
+    expect(claimSync).not.toHaveBeenCalled();
     expect(queueSyncJob).not.toHaveBeenCalled();
   });
 
-  it("does not start a second sync while one is running", async () => {
-    vi.mocked(getSyncStatus).mockResolvedValue({
-      success: true,
-      data: { lastSyncStatus: "in_progress", lastCheckedAt: new Date().toISOString() },
-    } as never);
+  it("does not start a second sync while another sync holds the claim", async () => {
+    vi.mocked(claimSync).mockResolvedValue("held");
     await deliver("push", push());
     expect(queueSyncJob).not.toHaveBeenCalled();
+    expect(setSyncInProgress).not.toHaveBeenCalled();
   });
 
-  it("starts a sync when the sync status cannot be read", async () => {
-    vi.mocked(getSyncStatus).mockResolvedValue({
-      success: false,
-      error: new AppError("kv", "INTERNAL_ERROR", 500),
-    } as never);
+  it("starts a sync when the claim cannot be read", async () => {
+    vi.mocked(claimSync).mockResolvedValue("unknown");
     await deliver("push", push());
     expect(queueSyncJob).toHaveBeenCalled();
+  });
+
+  it("claims for the queued job, and gives the claim back when the queue refuses it", async () => {
+    vi.mocked(queueSyncJob).mockRejectedValue(new Error("queue full"));
+    await deliver("push", push());
+    const claimedFor = vi.mocked(claimSync).mock.calls[0]?.[3];
+    expect(claimedFor).toEqual(expect.any(String));
+    expect(vi.mocked(queueSyncJob).mock.calls[0]?.[1]).toMatchObject({ importId: claimedFor });
+    expect(releaseSyncClaim).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      expect.any(String),
+      claimedFor,
+      expect.anything(),
+    );
+    expect(setSyncInProgress).not.toHaveBeenCalled();
   });
 
   it("skips the sync when no import queue is bound", async () => {

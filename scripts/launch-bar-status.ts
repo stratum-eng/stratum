@@ -10,6 +10,10 @@
  *     read through the Stratum API: no endpoint exposes the report's storage
  *     query, and the comment already holds the figures.
  *
+ *   - Production's precision (SI-359) comes from the same report comments: the
+ *     findings people marked Useful or Wrong, over the last four weekly
+ *     reports (28 days). It is shown for information; no bar is set for it.
+ *
  * Every bar is judged again here against tests/review-eval/launch-bar.json, so
  * a moved bar shows at once. The eval's cost is the bar of record only when
  * production has no figure for the eval's model.
@@ -174,11 +178,130 @@ export function parseCostReportComment(body: string): ProductionCost | null {
   };
 }
 
+/** One weekly report's findings marked Useful or Wrong (SI-263), as it lists them. */
+export type WeekMarks =
+  | {
+      status: "counted";
+      useful: number;
+      wrong: number;
+      /** Per model, both verifier settings added together. */
+      models: Array<{ model: string | null; useful: number; wrong: number }>;
+      /** The report counted only part of the week's votes. */
+      partial: boolean;
+    }
+  | { status: "none" }
+  | { status: "unreadable" };
+
+const MARKS_LINE = /^- \*\*Findings marked by reviewers:\*\* (.*)$/m;
+const MARKS_TABLE_HEADER = ["Model", "Verifier", "Useful", "Wrong", "Share wrong"];
+
+/**
+ * The marks in one report comment. A report from before SI-263, or one that
+ * could not count them that week, is `unreadable`: unknown, not zero.
+ */
+export function parseMarks(body: string): WeekMarks {
+  const line = MARKS_LINE.exec(body);
+  if (!line) return { status: "unreadable" };
+  const text = line[1] as string;
+  if (text.startsWith("none this week")) return { status: "none" };
+  const totals = /^([\d,]+) useful, ([\d,]+) wrong/.exec(text);
+  const useful = totals ? count(totals[1] as string) : undefined;
+  const wrong = totals ? count(totals[2] as string) : undefined;
+  if (useful === undefined || wrong === undefined) return { status: "unreadable" };
+
+  const byModel = new Map<string | null, { useful: number; wrong: number }>();
+  let inTable = false;
+  for (const row of body.split(/\r?\n/)) {
+    const cells = tableCells(row);
+    if (!inTable) {
+      inTable =
+        cells !== null &&
+        cells.length === MARKS_TABLE_HEADER.length &&
+        cells.every((cell, i) => cell === MARKS_TABLE_HEADER[i]);
+      continue;
+    }
+    if (cells === null) break;
+    if (isSeparatorRow(cells) || cells.length !== MARKS_TABLE_HEADER.length) continue;
+    const [name = "", , usefulText = "", wrongText = ""] = cells;
+    const rowUseful = count(usefulText);
+    const rowWrong = count(wrongText);
+    if (rowUseful === undefined || rowWrong === undefined) continue;
+    const model = name === "Not recorded" ? null : name.replace(/`/g, "").trim() || null;
+    const seen = byModel.get(model) ?? { useful: 0, wrong: 0 };
+    byModel.set(model, { useful: seen.useful + rowUseful, wrong: seen.wrong + rowWrong });
+  }
+  return {
+    status: "counted",
+    useful,
+    wrong,
+    models: [...byModel].map(([model, n]) => ({ model, ...n })),
+    partial: text.includes("these are a part"),
+  };
+}
+
+/** The reports precision is read over: four Mondays, the last 28 days. */
+export const PRECISION_WEEKS = 4;
+/** Fewer marks than this make no percentage: too few to mean anything yet. */
+export const MIN_PRECISION_MARKS = 20;
+
+/** The marks of the newest weekly reports, added together. */
+export type ProductionMarks = {
+  /** The first and last day the reports cover. */
+  from: string;
+  to: string;
+  /** How many reports were read, and how many of them could not count marks. */
+  weeks: number;
+  unreadableWeeks: number;
+  useful: number;
+  wrong: number;
+  /** Per model, most marks first. */
+  models: Array<{ model: string | null; useful: number; wrong: number }>;
+  partial: boolean;
+};
+
+/** Adds up the marks of `bodies`, the newest {@link PRECISION_WEEKS} report comments, oldest first. */
+export function sumMarks(bodies: readonly string[]): ProductionMarks | null {
+  const weeks = bodies
+    .map((body) => ({ heading: HEADING.exec(body), marks: parseMarks(body) }))
+    .filter((week) => week.heading !== null);
+  if (weeks.length === 0) return null;
+  const byModel = new Map<string | null, { useful: number; wrong: number }>();
+  let useful = 0;
+  let wrong = 0;
+  let unreadableWeeks = 0;
+  let partial = false;
+  for (const { marks } of weeks) {
+    if (marks.status === "unreadable") unreadableWeeks++;
+    if (marks.status !== "counted") continue;
+    useful += marks.useful;
+    wrong += marks.wrong;
+    partial ||= marks.partial;
+    for (const row of marks.models) {
+      const seen = byModel.get(row.model) ?? { useful: 0, wrong: 0 };
+      byModel.set(row.model, { useful: seen.useful + row.useful, wrong: seen.wrong + row.wrong });
+    }
+  }
+  const first = weeks[0]?.heading as RegExpExecArray;
+  const last = weeks.at(-1)?.heading as RegExpExecArray;
+  return {
+    from: first[1] as string,
+    to: last[2] as string,
+    weeks: weeks.length,
+    unreadableWeeks,
+    useful,
+    wrong,
+    models: [...byModel]
+      .map(([model, n]) => ({ model, ...n }))
+      .sort((a, b) => b.useful + b.wrong - (a.useful + a.wrong)),
+    partial,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Reading the report through the Stratum API
 
 export type ProductionRead =
-  | { status: "read"; issue: number; cost: ProductionCost }
+  | { status: "read"; issue: number; cost: ProductionCost; marks?: ProductionMarks | null }
   | { status: "unknown"; why: string };
 
 /**
@@ -312,7 +435,12 @@ export async function readProductionCost(options: {
           why: `the newest report on issue #${issue.number} could not be read`,
         };
       }
-      return { status: "read", issue: issue.number, cost };
+      return {
+        status: "read",
+        issue: issue.number,
+        cost,
+        marks: sumMarks(reports.slice(-PRECISION_WEEKS)),
+      };
     }
     return { status: "unknown", why: "no weekly report has been posted yet" };
   } catch (error) {
@@ -332,11 +460,12 @@ function describeFetchError(error: unknown): string {
 // The table
 
 export type StatusRow = {
-  bar: "recall" | "cost";
+  bar: "recall" | "cost" | "precision";
   from: string;
   figure: string;
   needed: string;
-  outcome: BarOutcome;
+  /** `info` for a row shown with no bar to judge it against (precision, SI-359). */
+  outcome: BarOutcome | "info";
 };
 
 export type LaunchBarStatus = {
@@ -347,7 +476,16 @@ export type LaunchBarStatus = {
   summary: string[];
   /** Lines under the table: which cost row is the bar of record, and a model mismatch. */
   notes: string[];
+  /**
+   * Production precision from the Useful and Wrong marks (SI-359), the table's
+   * last row. Shown for information: it is in no summary line and judges nothing.
+   */
+  precision: StatusRow;
 };
+
+/** Said under the table, since no bar is set for precision yet. */
+export const PRECISION_NOTE =
+  "Precision is shown for information only: no bar is set for it yet, so it passes or fails nothing.";
 
 /**
  * The model a reviewer label or report names, bare: `openai gpt-5.6-luna
@@ -388,6 +526,66 @@ function productionModelsText(cost: ProductionCost): string {
         : `${row.model ?? "not recorded"} (${row.reviews})`,
     )
     .join(", ");
+}
+
+/** A share as a whole percentage. */
+function percent(part: number, whole: number): string {
+  return `${Math.round((part / whole) * 100)}%`;
+}
+
+/**
+ * Production precision (SI-359): useful / (useful + wrong) over the marks of
+ * the last {@link PRECISION_WEEKS} weekly reports, with the count and the
+ * models marked. Below {@link MIN_PRECISION_MARKS} marks it gives no
+ * percentage.
+ */
+export function precisionRow(production: ProductionRead): StatusRow {
+  const needed = "no bar yet (information)";
+  if (production.status === "unknown") {
+    return {
+      bar: "precision",
+      from: "production",
+      figure: `unknown (${production.why})`,
+      needed,
+      outcome: "info",
+    };
+  }
+  const marks = production.marks;
+  if (!marks) {
+    return {
+      bar: "precision",
+      from: "production",
+      figure: "unknown (no weekly report could be read)",
+      needed,
+      outcome: "info",
+    };
+  }
+  const total = marks.useful + marks.wrong;
+  const models =
+    marks.models.length === 0
+      ? ""
+      : `, ${marks.models
+          .map((row) => `${row.model ?? "not recorded"} (${row.useful + row.wrong})`)
+          .join(", ")}`;
+  const weeks = `${marks.weeks} ${marks.weeks === 1 ? "week" : "weeks"}`;
+  const gaps = [
+    marks.unreadableWeeks > 0
+      ? `${marks.unreadableWeeks} of ${marks.weeks} weeks' marks could not be read`
+      : "",
+    marks.partial ? "a week counted only part of its marks" : "",
+  ].filter(Boolean);
+  const caveat = gaps.length > 0 ? `; ${gaps.join("; ")}` : "";
+  const counted = `${total} ${total === 1 ? "mark" : "marks"}`;
+  return {
+    bar: "precision",
+    from: `production ${marks.from} to ${marks.to} (${weeks})${models}`,
+    figure:
+      total < MIN_PRECISION_MARKS
+        ? `not enough marks (${counted}, ${MIN_PRECISION_MARKS} needed)${caveat}`
+        : `${percent(marks.useful, total)} useful (${marks.useful} useful, ${marks.wrong} wrong, ${counted})${caveat}`,
+    needed,
+    outcome: "info",
+  };
 }
 
 export function launchBarStatus(input: {
@@ -510,7 +708,7 @@ export function launchBarStatus(input: {
     `recall: ${run === undefined ? "not recorded" : recallRow.outcome}`,
     `cost: ${recordRow ? `${recordRow.outcome} (${costOfRecord})` : "unknown"}`,
   ];
-  return { rows, costOfRecord, summary, notes };
+  return { rows, costOfRecord, summary, notes, precision: precisionRow(production) };
 }
 
 function pad(text: string, width: number): string {
@@ -523,7 +721,13 @@ export function renderLaunchBarStatus(
   thresholds: LaunchBarThresholds,
 ): string {
   const header = ["Bar", "From", "Figure", "Needed", "Result"];
-  const body = status.rows.map((row) => [row.bar, row.from, row.figure, row.needed, row.outcome]);
+  const body = [...status.rows, status.precision].map((row) => [
+    row.bar,
+    row.from,
+    row.figure,
+    row.needed,
+    row.outcome,
+  ]);
   const widths = header.map((title, i) =>
     Math.max(title.length, 3, ...body.map((cells) => (cells[i] ?? "").length)),
   );
@@ -538,5 +742,6 @@ export function renderLaunchBarStatus(
     "",
     ...status.summary,
     ...status.notes,
+    PRECISION_NOTE,
   ].join("\n");
 }

@@ -8,12 +8,14 @@ import { describe, expect, it, vi } from "vitest";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import { fakeCredential } from "../helpers/fake-credential";
 import { CODEX_PRICES, OCR_PRICES } from "./agents";
-import { CLOUDFLARE_API, checkLines, modelHasPrice, runChecks } from "./check";
+import { CLOUDFLARE_API, checkLines, checkPlan, modelHasPrice, runChecks } from "./check";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const TOKEN = fakeCredential("cf_", "T".repeat(40));
 const GATEWAY = "stratum-code-review";
 const PRICED = LLMEvaluator.DEFAULT_MODEL;
+/** A Workers AI model id, for a judge asked on Workers AI. */
+const CF_JUDGE = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
 type Route = (path: string) => { status: number; body: unknown } | undefined;
 
@@ -90,9 +92,7 @@ describe("eval --check (SI-378)", () => {
   it("passes an active token that can read Workers AI and the gateway, with a priced model", async () => {
     const { results, lines, calls } = await check([healthy]);
     expect(results.every((r) => r.ok)).toBe(true);
-    expect(lines.at(-1)).toBe(
-      "CHECK OK: the token and gateway are ready, and no model was called.",
-    );
+    expect(lines.at(-1)).toBe("CHECK OK: what this run needs is ready, and no model was called.");
     // The gateway's limit and log settings are printed; other fields are not.
     expect(byName(results, "gateway")?.detail).toBe(
       `${GATEWAY} exists (cache_ttl=0, collect_logs=true, rate_limiting_limit=0)`,
@@ -178,8 +178,41 @@ describe("eval --check (SI-378)", () => {
       name: "price",
       ok: false,
       detail:
-        'no price for @cf/nobody/unpriced-model; the run\'s cost would read "no price", so add it to MODEL_PRICES or pick a priced --model',
+        'no price for @cf/nobody/unpriced-model; the run\'s cost would read "no price", so add it to MODEL_PRICES in src/evaluation/review-eval.ts or pick a priced --model',
     });
+  });
+
+  it("names the codex: or ocr: price table for a model with that prefix", async () => {
+    const codex = await check([healthy], { model: "codex:no-such-model" });
+    expect(byName(codex.results, "price")?.detail).toBe(
+      'no price for codex:no-such-model; the run\'s cost would read "no price", so add it to CODEX_PRICES in tests/review-eval/agents.ts or pick a priced --model',
+    );
+    const ocr = await check([healthy], { model: "ocr:no-such-model" });
+    expect(byName(ocr.results, "price")?.detail).toBe(
+      'no price for ocr:no-such-model; the run\'s cost would read "no price", so add it to OCR_PRICES in tests/review-eval/agents.ts or pick a priced --model',
+    );
+  });
+
+  it("accepts any 2xx answer that says success", async () => {
+    const created = (path: string) =>
+      path === "/user/tokens/verify"
+        ? { status: 201, body: { success: true, result: { status: "active" }, errors: [] } }
+        : undefined;
+    const { results } = await check([created, healthy]);
+    expect(byName(results, "token")).toEqual({ name: "token", ok: true, detail: "active" });
+    // A 2xx that says it failed is still a failure.
+    const { results: refused } = await check([
+      (path) =>
+        path === "/user/tokens/verify"
+          ? { status: 200, body: { success: false, errors: [{ message: "no" }] } }
+          : undefined,
+      (path) =>
+        path === `/accounts/${ACCOUNT}/tokens/verify`
+          ? { status: 204, body: { success: false, errors: [{ message: "no" }] } }
+          : undefined,
+      healthy,
+    ]);
+    expect(byName(refused, "token")?.ok).toBe(false);
   });
 
   it("asks Cloudflare nothing without an account id or a token", async () => {
@@ -243,6 +276,121 @@ describe("eval --check (SI-378)", () => {
       fetch: fetchStub,
     });
     expect(byName(results, "workers ai")?.detail).toMatch(/^HTTP 502; /);
+  });
+});
+
+describe("eval --check asks only about what the run reaches (SI-378)", () => {
+  it("routes each reviewer and judge as run.ts does", () => {
+    const plan = (
+      provider: "workers-ai" | "anthropic" | "openai",
+      model: string,
+      judgeModel?: string,
+    ) => checkPlan({ provider, model, judgeModel });
+    // codex: and ocr: go through the eval gateway on Cloudflare.
+    expect(plan("workers-ai", "codex:gpt-5.6", "location")).toEqual({
+      cloudflare: true,
+      gateway: true,
+    });
+    expect(plan("anthropic", "ocr:gpt-5.6", "location")).toEqual({
+      cloudflare: true,
+      gateway: true,
+    });
+    // Workers AI, `@cf/` or a third-party model, goes straight to the account.
+    expect(plan("workers-ai", PRICED)).toEqual({ cloudflare: true, gateway: false });
+    expect(plan("workers-ai", "openai/gpt-5.6-luna")).toEqual({ cloudflare: true, gateway: false });
+    // Anthropic and OpenAI reach no Cloudflare, unless an `@cf/` judge does.
+    expect(plan("anthropic", "claude-sonnet-5-5")).toEqual({ cloudflare: false, gateway: false });
+    expect(plan("openai", "gpt-5.6", "gpt-5.6-mini")).toEqual({
+      cloudflare: false,
+      gateway: false,
+    });
+    expect(plan("anthropic", "claude-sonnet-5-5", CF_JUDGE)).toEqual({
+      cloudflare: true,
+      gateway: false,
+    });
+    // A replay calls no model; only its judge can reach Cloudflare.
+    expect(plan("workers-ai", "replay:runs/a.json", "location")).toEqual({
+      cloudflare: false,
+      gateway: false,
+    });
+    expect(plan("workers-ai", "replay:runs/a.json", "openai/gpt-5.6-luna")).toEqual({
+      cloudflare: true,
+      gateway: false,
+    });
+    expect(plan("anthropic", "replay:runs/a.json", "claude-sonnet-5-5")).toEqual({
+      cloudflare: false,
+      gateway: false,
+    });
+  });
+
+  it("skips the gateway for a Workers AI run and passes", async () => {
+    const { results, lines, calls } = await check([healthy], {
+      plan: checkPlan({ provider: "workers-ai", model: PRICED }),
+    });
+    expect(byName(results, "gateway")).toEqual({
+      name: "gateway",
+      ok: true,
+      skipped: true,
+      detail: "the run does not go through the AI Gateway; only a codex: or ocr: reviewer does",
+    });
+    expect(lines).toContain(
+      "skip  gateway     the run does not go through the AI Gateway; only a codex: or ocr: reviewer does",
+    );
+    expect(lines.at(-1)).toBe("CHECK OK: what this run needs is ready, and no model was called.");
+    expect(calls.some((c) => c.url.includes("/ai-gateway/"))).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("sends nothing to Cloudflare for an Anthropic-only run, and passes without its credentials", async () => {
+    const { results, lines, calls } = await check([healthy], {
+      accountId: undefined,
+      token: undefined,
+      model: "claude-sonnet-5-5",
+      plan: checkPlan({ provider: "anthropic", model: "claude-sonnet-5-5" }),
+    });
+    expect(calls).toHaveLength(0);
+    expect(results.map((r) => [r.name, r.ok, r.skipped === true])).toEqual([
+      ["token", true, true],
+      ["workers ai", true, true],
+      ["gateway", true, true],
+      ["price", true, false],
+    ]);
+    expect(lines.slice(0, 3)).toEqual([
+      "skip  token       neither the reviewer nor the judge calls Cloudflare",
+      "skip  workers ai  neither the reviewer nor the judge calls Cloudflare",
+      "skip  gateway     neither the reviewer nor the judge calls Cloudflare",
+    ]);
+    expect(lines.at(-1)).toBe("CHECK OK: what this run needs is ready, and no model was called.");
+  });
+
+  it("still checks the gateway for a codex: run, and fails a missing one", async () => {
+    const codex = Object.keys(CODEX_PRICES)[0] ?? "gpt-5.6";
+    const plan = checkPlan({
+      provider: "workers-ai",
+      model: `codex:${codex}`,
+      judgeModel: "location",
+    });
+    const passing = await check([healthy], { model: `codex:${codex}`, plan });
+    expect(passing.calls.some((c) => c.url.includes("/ai-gateway/gateways/"))).toBe(true);
+    expect(byName(passing.results, "gateway")?.ok).toBe(true);
+    expect(byName(passing.results, "gateway")?.skipped).toBeUndefined();
+    const failing = await check([healthy], {
+      model: `codex:${codex}`,
+      plan,
+      gatewayId: "no-such-gateway",
+    });
+    expect(byName(failing.results, "gateway")?.ok).toBe(false);
+    expect(failing.lines.at(-1)).toBe("CHECK FAILED: 1 to fix before a run. No model was called.");
+  });
+
+  it("still asks for the Cloudflare settings when the judge needs them", async () => {
+    const { results, calls } = await check([healthy], {
+      accountId: undefined,
+      model: "claude-sonnet-5-5",
+      plan: checkPlan({ provider: "anthropic", model: "claude-sonnet-5-5", judgeModel: CF_JUDGE }),
+    });
+    expect(calls).toHaveLength(0);
+    expect(byName(results, "account")?.ok).toBe(false);
   });
 });
 

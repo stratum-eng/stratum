@@ -1510,3 +1510,155 @@ describe("a message the queue cannot read", () => {
     expect(latest.success && latest.data?.status).toBe("completed");
   });
 });
+
+describe("the D1 sync claim (SI-377)", () => {
+  function claimRow(): { claimed_by: string; claimed_at_ms: number } | undefined {
+    return raw
+      .prepare("SELECT claimed_by, claimed_at_ms FROM sync_claims WHERE namespace = ? AND slug = ?")
+      .get(NAMESPACE, SLUG) as { claimed_by: string; claimed_at_ms: number } | undefined;
+  }
+
+  function putClaim(jobId: string, atMs: number): void {
+    raw
+      .prepare(
+        "INSERT OR REPLACE INTO sync_claims (namespace, slug, claimed_by, claimed_at_ms) VALUES (?, ?, ?, ?)",
+      )
+      .run(NAMESPACE, SLUG, jobId, atMs);
+  }
+
+  function failSync(during?: () => void) {
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      during?.();
+      return { remote: REMOTE, error: new Error("fetch failed") } as Awaited<
+        ReturnType<typeof syncOrImportProject>
+      >;
+    });
+  }
+
+  it("takes the claim when the job starts, and gives it back when the sync ends", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    let heldDuringSync: string | undefined;
+    failSync(() => {
+      heldDuringSync = claimRow()?.claimed_by;
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect(heldDuringSync).toBe("imp_1");
+    expect(claimRow()).toBeUndefined();
+  });
+
+  it("writes how the sync ended while it still holds the claim, then releases it", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    failSync();
+    // When the terminal status is written, no newer sync can have taken the
+    // project yet, so its "in progress" can't be written over.
+    const claimWhenSettled: Array<string | undefined> = [];
+    const put = env.STATE.put.bind(env.STATE);
+    vi.spyOn(env.STATE, "put").mockImplementation(async (key, value, options) => {
+      if (key.startsWith("sync-status:") && String(value).includes('"failed"')) {
+        claimWhenSettled.push(claimRow()?.claimed_by);
+      }
+      return put(key, value, options);
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect(claimWhenSettled).toEqual(["imp_1"]);
+    expect(claimRow()).toBeUndefined();
+  });
+
+  it("leaves another job's live claim alone when it starts, and when it ends", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    const at = Date.now();
+    putClaim("imp_other", at);
+    failSync();
+
+    await deliver(message(syncMessage()));
+
+    expect(claimRow()).toEqual({ claimed_by: "imp_other", claimed_at_ms: at });
+  });
+
+  it("takes over a claim older than any sync could run", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    putClaim("imp_dead", Date.now() - 31 * 60 * 1000);
+    let heldDuringSync: string | undefined;
+    failSync(() => {
+      heldDuringSync = claimRow()?.claimed_by;
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect(heldDuringSync).toBe("imp_1");
+    expect(claimRow()).toBeUndefined();
+  });
+
+  // The race this issue closes: a newer sync takes the claim after the older
+  // job's last look and before its release. The release names its own job, so
+  // it no longer matches and the newer claim stays.
+  it.each(["fails", "is cancelled"] as const)(
+    "keeps a newer sync's claim taken while the older sync ran, when the older one %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      failSync(() => {
+        if (how === "is cancelled") {
+          raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_old'").run();
+        }
+        putClaim("imp_new", Date.now());
+      });
+
+      await deliver(message(syncMessage({ importId: "imp_old" })));
+
+      expect(claimRow()?.claimed_by).toBe("imp_new");
+    },
+  );
+
+  // An older job that ran or waited past its claim's lifetime: a newer sync
+  // took the project and wrote its own "in progress". The older job's ending
+  // must not write over the status the newer sync owns.
+  it("leaves the status to a newer sync that took the claim while the older one ran", async () => {
+    await seedProject();
+    await seedJob("imp_old");
+    failSync(() => {
+      putClaim("imp_new", Date.now());
+    });
+    await deliver(message(syncMessage({ importId: "imp_old" })));
+
+    expect(claimRow()?.claimed_by).toBe("imp_new");
+    expect((await syncStatus())?.lastSyncStatus).not.toBe("failed");
+  });
+
+  it("writes the status and releases when its own claim lapsed and nobody took it", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    failSync(() => {
+      raw.prepare("DELETE FROM sync_claims").run();
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect((await syncStatus())?.lastSyncStatus).toBe("failed");
+    expect(claimRow()).toBeUndefined();
+  });
+
+  it("still writes the status when the claim can't be read at the end", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    const prepare = env.DB.prepare.bind(env.DB);
+    failSync(() => {
+      vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+        if (sql.includes("INSERT INTO sync_claims")) throw new Error("D1 unavailable");
+        return prepare(sql);
+      });
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect((await syncStatus())?.lastSyncStatus).toBe("failed");
+  });
+});

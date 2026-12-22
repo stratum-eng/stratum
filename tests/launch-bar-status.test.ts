@@ -4,11 +4,15 @@ import {
   type FetchLike,
   isCostReportComment,
   launchBarStatus,
+  PRECISION_NOTE,
   type ProductionRead,
   parseCostReportComment,
   parseLaunchBarRuns,
+  parseMarks,
+  precisionRow,
   readProductionCost,
   renderLaunchBarStatus,
+  sumMarks,
   tokenFromFile,
 } from "../scripts/launch-bar-status";
 import {
@@ -18,6 +22,7 @@ import {
   reportHeading,
   summarizeReviewCosts,
 } from "../src/billing/review-cost-report";
+import type { FeedbackCounts } from "../src/storage/review-feedback";
 import { type LaunchBarThresholds, launchBarVerdict } from "./review-eval/launch-bar";
 import {
   type LaunchBarRun,
@@ -392,6 +397,18 @@ describe("reading production's cost", () => {
       status: "read",
       issue: 40,
       cost: parseCostReportComment(reportComment(costRows(UNDER_BAR))),
+      // Both of the job's reports, and not the person's look-alike: they hold
+      // no marks section, so they count as weeks whose marks are unknown.
+      marks: {
+        from: "2026-11-30",
+        to: "2026-12-13",
+        weeks: 2,
+        unreadableWeeks: 2,
+        useful: 0,
+        wrong: 0,
+        models: [],
+        partial: false,
+      },
     });
     expect(api.calls.map((call) => call.url)).toEqual([
       `${BASE}${ISSUES}q=Weekly%20AI%20review%20cost&limit=100`,
@@ -575,5 +592,191 @@ describe("the token file", () => {
     } catch (error) {
       expect((error as Error).message).not.toContain(TOKEN);
     }
+  });
+});
+
+describe("production precision from the Useful and Wrong marks (SI-359)", () => {
+  /** A weekly report comment carrying marks, written by the job's own functions. */
+  function markedReport(
+    feedback: FeedbackCounts | null,
+    week = WEEK,
+    usd: readonly number[] = UNDER_BAR,
+  ): string {
+    return `${reportHeading(week)}\n\n${reportBody(summarizeReviewCosts(costRows(usd)), feedback)}`;
+  }
+
+  const WEEKS = [
+    { start: "2026-11-16", last: "2026-11-22" },
+    { start: "2026-11-23", last: "2026-11-29" },
+    { start: "2026-11-30", last: "2026-12-06" },
+    { start: "2026-12-07", last: "2026-12-13" },
+  ];
+
+  /** Production as read, with the marks of `bodies` and the newest one's cost. */
+  function production(bodies: string[]): ProductionRead {
+    const cost = parseCostReportComment(bodies.at(-1) as string);
+    if (cost === null) throw new Error("fixture did not parse");
+    return { status: "read", issue: 12, cost, marks: sumMarks(bodies) };
+  }
+
+  it("reads a week's marks per model, adding the verifier settings together", () => {
+    const marks = parseMarks(
+      markedReport({
+        rows: [
+          { model: LUNA, verify: true, useful: 7, wrong: 2 },
+          { model: LUNA, verify: false, useful: 3, wrong: 1 },
+          { model: null, verify: false, useful: 1, wrong: 0 },
+        ],
+        complete: true,
+      }),
+    );
+    expect(marks).toEqual({
+      status: "counted",
+      useful: 11,
+      wrong: 3,
+      models: [
+        { model: LUNA, useful: 10, wrong: 3 },
+        { model: null, useful: 1, wrong: 0 },
+      ],
+      partial: false,
+    });
+  });
+
+  it("tells a week with no marks from one whose marks could not be read", () => {
+    expect(parseMarks(markedReport({ rows: [], complete: true }))).toEqual({ status: "none" });
+    expect(parseMarks(markedReport(null))).toEqual({ status: "unreadable" });
+    // A report from before marks were counted has no marks line at all.
+    expect(parseMarks(reportComment(costRows(UNDER_BAR)))).toEqual({ status: "unreadable" });
+  });
+
+  it("notes a week that counted only part of its marks", () => {
+    const marks = parseMarks(
+      markedReport({ rows: [{ model: LUNA, verify: true, useful: 5, wrong: 1 }], complete: false }),
+    );
+    expect(marks).toMatchObject({ status: "counted", useful: 5, wrong: 1, partial: true });
+  });
+
+  it("prints the percentage, the count and the model for 30 marks over four weeks", () => {
+    const bodies = WEEKS.map((week, i) =>
+      markedReport(
+        {
+          rows: [{ model: LUNA, verify: true, useful: [6, 6, 6, 6][i] ?? 0, wrong: i < 2 ? 1 : 2 }],
+          complete: true,
+        },
+        week,
+      ),
+    );
+    const row = precisionRow(production(bodies));
+    // 24 useful, 6 wrong: 30 marks, 80% useful.
+    expect(row).toEqual({
+      bar: "precision",
+      from: `production 2026-11-16 to 2026-12-13 (4 weeks), ${LUNA} (30)`,
+      figure: "80% useful (24 useful, 6 wrong, 30 marks)",
+      needed: "no bar yet (information)",
+      outcome: "info",
+    });
+  });
+
+  it("reads only the newest four weekly reports: 28 days", async () => {
+    const older = markedReport(
+      { rows: [{ model: LUNA, verify: true, useful: 0, wrong: 50 }], complete: true },
+      { start: "2026-11-09", last: "2026-11-15" },
+    );
+    const recent = WEEKS.map((week) =>
+      markedReport(
+        { rows: [{ model: LUNA, verify: true, useful: 5, wrong: 0 }], complete: true },
+        week,
+      ),
+    );
+    const api = stubApi({
+      [ISSUES]: () =>
+        json({ issues: [{ number: 40, title: REVIEW_COST_REPORT_TITLE, ...system }] }),
+      "/api/projects/%40stratum/stratum/issues/40/comments": () =>
+        json({ comments: [older, ...recent].map((body) => ({ ...system, body })) }),
+    });
+    const result = await readProductionCost({
+      base: BASE,
+      token: TOKEN,
+      project: "@stratum/stratum",
+      fetch: api.fetch,
+    });
+    if (result.status !== "read") throw new Error(result.why);
+    expect(result.marks).toMatchObject({
+      from: "2026-11-16",
+      to: "2026-12-13",
+      weeks: 4,
+      useful: 20,
+      wrong: 0,
+    });
+  });
+
+  it("prints not enough marks below 20, with the count", () => {
+    const bodies = [
+      markedReport({ rows: [{ model: LUNA, verify: true, useful: 8, wrong: 2 }], complete: true }),
+    ];
+    expect(precisionRow(production(bodies)).figure).toBe("not enough marks (10 marks, 20 needed)");
+  });
+
+  it("prints not enough marks, without failing, when nobody marked anything", () => {
+    const bodies = WEEKS.map((week) => markedReport({ rows: [], complete: true }, week));
+    const row = precisionRow(production(bodies));
+    expect(row.figure).toBe("not enough marks (0 marks, 20 needed)");
+    expect(row.from).toBe("production 2026-11-16 to 2026-12-13 (4 weeks)");
+    expect(row.outcome).toBe("info");
+  });
+
+  it("says which weeks' marks could not be read, and a partial count", () => {
+    const bodies = [
+      markedReport(null, WEEKS[0]),
+      markedReport(
+        { rows: [{ model: LUNA, verify: true, useful: 1, wrong: 0 }], complete: false },
+        WEEKS[1],
+      ),
+    ];
+    expect(precisionRow(production(bodies)).figure).toBe(
+      "not enough marks (1 mark, 20 needed); 1 of 2 weeks' marks could not be read; a week counted only part of its marks",
+    );
+  });
+
+  it("is unknown, never failing, when production could not be read or held no report", () => {
+    expect(precisionRow({ status: "unknown", why: "no token" })).toMatchObject({
+      figure: "unknown (no token)",
+      outcome: "info",
+    });
+    const cost = parseCostReportComment(reportComment(costRows(UNDER_BAR)));
+    if (cost === null) throw new Error("fixture did not parse");
+    expect(precisionRow({ status: "read", issue: 1, cost, marks: null }).figure).toBe(
+      "unknown (no weekly report could be read)",
+    );
+    expect(sumMarks([])).toBeNull();
+    expect(sumMarks(["Not a report"])).toBeNull();
+  });
+
+  it("adds the row to the table for information, leaving the recall and cost rows and summary as they were", () => {
+    const bodies = WEEKS.map((week) =>
+      markedReport(
+        { rows: [{ model: LUNA, verify: true, useful: 7, wrong: 1 }], complete: true },
+        week,
+      ),
+    );
+    const runs = parseLaunchBarRuns(runsFile(recordedRow()));
+    const withMarks = launchBarStatus({ runs, production: production(bodies), thresholds: BARS });
+    const without = launchBarStatus({
+      runs,
+      production: readFrom(bodies.at(-1) as string),
+      thresholds: BARS,
+    });
+    expect(withMarks.rows).toEqual(without.rows);
+    expect(withMarks.summary).toEqual(["recall: pass", "cost: pass (production)"]);
+    expect(withMarks.notes).toEqual([]);
+    expect(withMarks.precision.figure).toBe("88% useful (28 useful, 4 wrong, 32 marks)");
+
+    const text = renderLaunchBarStatus(withMarks, BARS);
+    const tableRows = text.split("\n").filter((line) => line.startsWith("| "));
+    expect(tableRows.at(-1)).toMatch(/^\| precision \| production 2026-11-16 to 2026-12-13/);
+    expect(tableRows.at(-1)).toMatch(/\| no bar yet \(information\) \| info +\|$/);
+    expect(text).toContain(PRECISION_NOTE);
+    // The summary lines still name only the two bars.
+    expect(text).not.toMatch(/^precision:/m);
   });
 });

@@ -17,8 +17,10 @@
  * `--check` (SI-378) calls no model: it asks Cloudflare's free read endpoints
  * whether CLOUDFLARE_API_TOKEN is active, can read Workers AI on
  * CLOUDFLARE_ACCOUNT_ID, and can see the AI Gateway the run uses, and whether
- * the model has a price. One line per check; exit 1 on any failure (see
- * check.ts). Run it before `--launch-bar --record`.
+ * the model has a price. It asks only about what the run's reviewer and judge
+ * reach (a check it doesn't need prints as skipped), and it reads, so it does
+ * not prove inference access. One line per check; exit 1 on any failure (see
+ * check.ts). Run it with the run's own flags before `--launch-bar --record`.
  *
  * `--estimate` (SI-319) calls no model and reads no credential: it builds every
  * prompt the run would send, with the same cases, rounds, model, budget and
@@ -148,7 +150,7 @@ import {
   replayReviewer,
 } from "./agents";
 import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
-import { checkLines, runChecks } from "./check";
+import { checkLines, checkPlan, runChecks } from "./check";
 import {
   AGENTIC_JUDGE_NEEDED,
   agentBarEstimateLines,
@@ -656,11 +658,14 @@ function resultsName(model: string): string {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.check) {
+    const model = modelFor(args);
     const results = await runChecks({
       accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
       token: process.env.CLOUDFLARE_API_TOKEN,
       gatewayId: EVAL_AI_GATEWAY_ID,
-      model: modelFor(args),
+      model,
+      // Only what this run's reviewer and judge reach is asked about.
+      plan: checkPlan({ provider: args.provider, model, judgeModel: args.judgeModel }),
     });
     for (const line of checkLines(results)) console.log(line);
     if (results.some((r) => !r.ok)) process.exitCode = 1;

@@ -14,10 +14,10 @@ A bar reads `unknown` when the run can't say: no price for the model, or bar cas
 Before asking for a run, run `npm run eval:review -- --launch-bar --estimate` with the run's flags
 less `--record`, and quote the low and high figures it prints. It calls no model.
 
-Before starting an approved run, run `npm run eval:review -- --check` with the run's `--model` and
-credentials. It checks that the token is active, can read Workers AI and can see the AI Gateway, and
-that the model has a price, using free read endpoints only, so a missing permission doesn't stop a
-run partway after some cases are paid for.
+Before starting an approved run, run `npm run eval:review -- --check` with the run's flags and
+credentials. Using free read endpoints only, it checks that the token is active and can read
+Workers AI and the AI Gateway, where the run uses them, and that the model has a price. It reads
+and calls no model, so it does not prove the token may run inference.
 
 ## Cost in production
 
@@ -29,6 +29,17 @@ prints it in one table beside the newest run recorded below.
 
 The production figure is the cost bar of record. The eval's median is the bar of record only when
 production has no figure for the eval's model.
+
+## Precision in production
+
+The same table's last row is production precision: of the AI review findings people marked Useful
+or Wrong on the change page, the share marked Useful, `useful / (useful + wrong)`. It adds up the
+marks in the newest four weekly reports, the last 28 days, and names the models marked and how many
+marks each had. Below 20 marks it reads "not enough marks" with the count, not a percentage. A week
+whose report could not count its marks, or counted only part of them, is named in the row.
+
+Precision is shown for information only. No bar is set for it yet, so it passes or fails nothing and
+is not in the summary lines under the table.
 
 ## Runs
 

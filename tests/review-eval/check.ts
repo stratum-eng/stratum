@@ -1,12 +1,11 @@
 /**
  * `npm run eval:review -- --check` (SI-378): before a recorded run, make sure
- * the Cloudflare token and the AI Gateway the run will use work, without
- * calling a model or spending anything.
+ * the Cloudflare token and the AI Gateway the run will use are there and
+ * readable, without calling a model or spending anything.
  *
- * A run that finds a missing permission at its first model call has already
- * been asked for, and one that fails partway has already paid for the cases
- * before it. This reads the same `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
- * and gateway id the run reads and asks Cloudflare's free read endpoints:
+ * This reads the same `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and
+ * gateway id the run reads and asks Cloudflare's free read endpoints, only for
+ * what the run's reviewer and judge use ({@link checkPlan}):
  *
  * - the token is active (`GET /user/tokens/verify`, or the account-token form
  *   `GET /accounts/{id}/tokens/verify` for a token the account owns);
@@ -14,6 +13,9 @@
  *   no inference);
  * - the gateway exists on the account, with its limit and log settings;
  * - the run's model has a price, so the run's cost line has a figure.
+ *
+ * These are reads: they show the token is active and can read, not that it
+ * may run inference. A check the run does not need is printed as skipped.
  *
  * The token goes only to `https://api.cloudflare.com`, in the Authorization
  * header, and no line printed carries it or any part of it.
@@ -24,19 +26,73 @@ import { CODEX_PRICES, OCR_PRICES } from "./agents";
 /** Cloudflare's API, the only host the token is sent to. */
 export const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
 
+/** Which outside services a run reaches, so `--check` asks only about those. */
+export interface CheckPlan {
+  /** The run calls a model on Cloudflare with `CLOUDFLARE_API_TOKEN`. */
+  cloudflare: boolean;
+  /** The run sends its calls through the AI Gateway (`AI_GATEWAY_ID`). Implies `cloudflare`. */
+  gateway: boolean;
+}
+
+/** The parts of a run's flags that decide where its reviewer and judge go. */
+export interface PlannedRun {
+  provider: "workers-ai" | "anthropic" | "openai";
+  /** The reviewer's model, as the run resolves it. */
+  model: string;
+  /** `--judge-model`, `location` for `--judge location`, or undefined for the reviewer's model. */
+  judgeModel?: string | undefined;
+}
+
+/**
+ * Where a run's reviewer and judge send their calls, as run.ts and agents.ts
+ * route them:
+ *
+ * - `codex:` and `ocr:` reviewers use Cloudflare, AI Gateway's OpenAI path on
+ *   the eval gateway first (`probeCodexRoute`), so the gateway too;
+ * - `replay:` calls no model;
+ * - any other model on `--provider workers-ai` goes to the account's REST API:
+ *   `/ai/run/` for the default model or an `@cf/` one, the OpenAI-compatible
+ *   `/ai/v1` for any other `--model`; neither names the eval gateway;
+ * - `--provider anthropic` and `--provider openai` call their own APIs;
+ * - the judge, unless `location`, is asked on Workers AI when its model is
+ *   `@cf/` and differs from the reviewer's, otherwise on the run's provider.
+ */
+export function checkPlan(run: PlannedRun): CheckPlan {
+  const { provider, model, judgeModel } = run;
+  const gateway = model.startsWith("codex:") || model.startsWith("ocr:");
+  const reviewer = gateway || (!model.startsWith("replay:") && provider === "workers-ai");
+  // A judge with the reviewer's own model shares the reviewer's provider.
+  const judge =
+    judgeModel !== undefined &&
+    judgeModel !== "location" &&
+    judgeModel !== model &&
+    (judgeModel.startsWith("@cf/") || provider === "workers-ai");
+  return { cloudflare: reviewer || judge, gateway };
+}
+
 /** What `--check` reads: the run's own settings, and a fetch to stub in tests. */
 export interface CheckInput {
   accountId: string | undefined;
   token: string | undefined;
   gatewayId: string;
   model: string;
+  /**
+   * What the run reaches. Absent, every check runs, as for a `codex:` run;
+   * run.ts passes {@link checkPlan} of the run's own flags.
+   */
+  plan?: CheckPlan;
   fetch?: typeof fetch;
 }
 
-/** One check's outcome: a name, whether it passed, and what it found or what to fix. */
+/**
+ * One check's outcome: a name, whether it passed, and what it found or what to
+ * fix. A skipped check (one the run does not need) has `ok: true`, so it never
+ * fails the check, and `skipped: true`, so it is not printed as a pass.
+ */
 export interface CheckResult {
   name: string;
   ok: boolean;
+  skipped?: boolean;
   detail: string;
 }
 
@@ -62,9 +118,32 @@ export function modelHasPrice(model: string): boolean {
   return modelPrice(model) !== undefined;
 }
 
-/** Runs every check. Never throws: a failure to reach Cloudflare is a failed check. */
+/** Why a check was skipped: the run never reaches Cloudflare. */
+const NO_CLOUDFLARE = "neither the reviewer nor the judge calls Cloudflare";
+/** Why the gateway check was skipped: the run's calls go straight to Cloudflare. */
+const NO_GATEWAY =
+  "the run does not go through the AI Gateway; only a codex: or ocr: reviewer does";
+
+/** Where a model with no price gets one: its prefix's table, else the gate's. */
+function priceTable(model: string): string {
+  if (model.startsWith("codex:")) return "CODEX_PRICES in tests/review-eval/agents.ts";
+  if (model.startsWith("ocr:")) return "OCR_PRICES in tests/review-eval/agents.ts";
+  return "MODEL_PRICES in src/evaluation/review-eval.ts";
+}
+
+/**
+ * Runs the checks the plan needs, and marks the rest skipped. Never throws: a
+ * failure to reach Cloudflare is a failed check.
+ */
 export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
+  const plan = input.plan ?? { cloudflare: true, gateway: true };
+  const skip = (name: string, detail: string): CheckResult => ({
+    name,
+    ok: true,
+    skipped: true,
+    detail,
+  });
   const doFetch = input.fetch ?? fetch;
   const token = input.token?.trim() ?? "";
   const accountId = input.accountId?.trim() ?? "";
@@ -99,7 +178,10 @@ export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
   };
   /** The answer, when Cloudflare said success; undefined for any failure. */
   const succeeded = (answer: CloudflareAnswer | Error): CloudflareAnswer | undefined =>
-    !(answer instanceof Error) && answer.status === 200 && answer.body?.success === true
+    !(answer instanceof Error) &&
+    answer.status >= 200 &&
+    answer.status < 300 &&
+    answer.body?.success === true
       ? answer
       : undefined;
 
@@ -118,7 +200,14 @@ export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
     },
   ];
   const missing = settings.filter((s) => !s.ok);
-  if (missing.length > 0) {
+  if (!plan.cloudflare && !plan.gateway) {
+    // Nothing is sent: an Anthropic or OpenAI run, or a replay judged by location.
+    results.push(
+      skip("token", NO_CLOUDFLARE),
+      skip("workers ai", NO_CLOUDFLARE),
+      skip("gateway", NO_CLOUDFLARE),
+    );
+  } else if (missing.length > 0) {
     results.push(...missing);
   } else {
     // 1. The token is active. A user token answers at /user; a token the
@@ -151,12 +240,16 @@ export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
           },
     );
 
-    // 3. The gateway the run sends its calls through.
-    const gateway = await ask(
-      `/accounts/${accountId}/ai-gateway/gateways/${encodeURIComponent(input.gatewayId)}`,
-    );
-    const gatewayFound = succeeded(gateway);
-    if (gatewayFound) {
+    // 3. The gateway the run sends its calls through, when it uses one.
+    const gateway = plan.gateway
+      ? await ask(
+          `/accounts/${accountId}/ai-gateway/gateways/${encodeURIComponent(input.gatewayId)}`,
+        )
+      : undefined;
+    const gatewayFound = gateway === undefined ? undefined : succeeded(gateway);
+    if (gateway === undefined) {
+      results.push(skip("gateway", NO_GATEWAY));
+    } else if (gatewayFound) {
       const found = (gatewayFound.body?.result ?? {}) as Record<string, unknown>;
       const shown = Object.entries(found)
         .filter(
@@ -190,7 +283,7 @@ export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
       : {
           name: "price",
           ok: false,
-          detail: `no price for ${input.model}; the run's cost would read "no price", so add it to MODEL_PRICES or pick a priced --model`,
+          detail: `no price for ${input.model}; the run's cost would read "no price", so add it to ${priceTable(input.model)} or pick a priced --model`,
         },
   );
   // Every line is scrubbed, not only errors: a gateway id or model name set to
@@ -200,11 +293,13 @@ export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
 
 /** One line per check, then the verdict, for the console. */
 export function checkLines(results: readonly CheckResult[]): string[] {
-  const lines = results.map((r) => `${r.ok ? "pass" : "FAIL"}  ${r.name.padEnd(11)} ${r.detail}`);
+  const lines = results.map(
+    (r) => `${r.skipped ? "skip" : r.ok ? "pass" : "FAIL"}  ${r.name.padEnd(11)} ${r.detail}`,
+  );
   const failed = results.filter((r) => !r.ok).length;
   lines.push(
     failed === 0
-      ? "CHECK OK: the token and gateway are ready, and no model was called."
+      ? "CHECK OK: what this run needs is ready, and no model was called."
       : `CHECK FAILED: ${failed} to fix before a run. No model was called.`,
   );
   return lines;

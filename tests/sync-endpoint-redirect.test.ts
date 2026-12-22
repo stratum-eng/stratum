@@ -98,6 +98,14 @@ vi.mock("../src/storage/sync", async (importOriginal) => {
   };
 });
 
+// The sync claim (D1, SI-377): stand-ins, so each test says whether it is free.
+const mockClaimSync = vi.fn();
+const mockReleaseSyncClaim = vi.fn();
+vi.mock("../src/storage/sync-claims", () => ({
+  claimSync: (...args: unknown[]) => mockClaimSync(...args),
+  releaseSyncClaim: (...args: unknown[]) => mockReleaseSyncClaim(...args),
+}));
+
 // ---------------------------------------------------------------------------
 // imports storage mock (createImportJob, updateImportStatus)
 // ---------------------------------------------------------------------------
@@ -253,8 +261,10 @@ describe("POST /api/projects/:namespace/:slug/sync — content-type redirect beh
     // Default: project has a source URL and a valid provider
     mockGetProjectSourceUrl.mockReturnValue("https://github.com/acme/api");
     mockGetProjectProvider.mockReturnValue("github");
-    // Default: no sync currently in progress
+    // Default: no other sync holds the claim
     mockGetSyncStatus.mockResolvedValue({ success: true, data: { lastSyncStatus: "idle" } });
+    mockClaimSync.mockResolvedValue("claimed");
+    mockReleaseSyncClaim.mockResolvedValue(true);
     mockSetSyncInProgress.mockResolvedValue(undefined);
     mockUpdateProjectSyncError.mockResolvedValue(undefined);
   });
@@ -290,6 +300,9 @@ describe("POST /api/projects/:namespace/:slug/sync — content-type redirect beh
       const queuedId = vi.mocked(queueSyncJob).mock.calls[0]?.[1].importId;
       expect(queuedId).toBeTruthy();
       expect(mockSetSyncInProgress.mock.calls.at(-1)?.[4]).toBe(queuedId);
+      // The D1 claim is taken for the same job, and kept for the job to release.
+      expect(mockClaimSync.mock.calls.at(-1)?.[3]).toBe(queuedId);
+      expect(mockReleaseSyncClaim).not.toHaveBeenCalled();
     });
 
     it("form POST returns 302 redirect to project page with ?sync=queued", async () => {
@@ -323,6 +336,9 @@ describe("POST /api/projects/:namespace/:slug/sync — content-type redirect beh
       expect(res.status).toBe(200);
       const body = (await res.json()) as { hasUpdates?: boolean };
       expect(body.hasUpdates).toBe(false);
+      // Nothing was queued, so the claim taken for the sync is given back.
+      expect(mockReleaseSyncClaim).toHaveBeenCalledOnce();
+      expect(mockReleaseSyncClaim.mock.calls[0]?.[3]).toBe(mockClaimSync.mock.calls[0]?.[3]);
     });
 
     it("form POST returns 302 redirect to project page (no query params)", async () => {
@@ -392,22 +408,13 @@ describe("POST /api/projects/:namespace/:slug/sync — content-type redirect beh
 
   describe("error path — sync already in progress", () => {
     beforeEach(() => {
-      mockGetSyncStatus.mockResolvedValue({
-        success: true,
-        data: { lastSyncStatus: "in_progress", lastCheckedAt: new Date().toISOString() },
-      });
+      mockClaimSync.mockResolvedValue("held");
     });
 
-    // The claim is only honoured while a sync could still be running: a job
-    // that never reported back must not stop the project syncing for good.
-    it("syncs anyway once the in-progress claim is older than any sync could run", async () => {
-      mockGetSyncStatus.mockResolvedValue({
-        success: true,
-        data: {
-          lastSyncStatus: "in_progress",
-          lastCheckedAt: new Date(Date.now() - 19 * 3600_000).toISOString(),
-        },
-      });
+    // A claim that can't be read lets the sync go ahead: a doubled sync is
+    // idempotent, a project that can't sync is not.
+    it("syncs anyway when the claim can't be read", async () => {
+      mockClaimSync.mockResolvedValue("unknown");
       const res = await app.fetch(makeSyncRequest("@owner", "my-repo", "application/json"), env);
       expect(res.status).not.toBe(400);
       expect(mockSetSyncInProgress).toHaveBeenCalled();

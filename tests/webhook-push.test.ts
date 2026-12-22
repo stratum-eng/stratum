@@ -62,7 +62,8 @@ function makeEnv({ hasQueue = true, queueSendFails = false, syncInProgress = fal
   const DB = {
     prepare: vi.fn(() => ({
       bind: vi.fn().mockReturnThis(),
-      run: vi.fn().mockResolvedValue({ success: true, results: [], meta: {} }),
+      // One row written: the sync claim (SI-377) is free, so a push syncs.
+      run: vi.fn().mockResolvedValue({ success: true, results: [], meta: { changes: 1 } }),
       all: vi.fn().mockResolvedValue({ results: [] }),
       first: vi.fn().mockResolvedValue(null),
     })),
