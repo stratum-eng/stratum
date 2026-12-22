@@ -376,3 +376,12 @@ export function reviewedCase(testCase: ReviewCase): ReviewCase {
   const { description: _old, ...rest } = testCase;
   return description.trim() === "" ? rest : { ...rest, description };
 }
+
+/**
+ * Whether a Workers AI run's model goes to Cloudflare's OpenAI-compatible
+ * endpoint (Unified Billing) rather than `/ai/run/`: any model that isn't a
+ * Workers AI `@cf/` one, the gate's default `openai/gpt-5.6-luna` included.
+ */
+export function takesUnifiedEndpoint(model: string): boolean {
+  return !model.startsWith("@cf/");
+}

@@ -21,6 +21,7 @@ import {
   reviewedCase,
   reviewerLabel,
   runSettings,
+  takesUnifiedEndpoint,
   withoutPromotionHeader,
 } from "./settings";
 
@@ -376,5 +377,15 @@ describe("the promotion header in case descriptions", () => {
     expect(reviewed.description?.startsWith("Fixes Stratum issue #2.")).toBe(true);
     expect(reviewed.description).not.toContain("Evaluation: passed");
     expect(reviewed.diff).toBe(testCase.diff);
+  });
+});
+
+describe("takesUnifiedEndpoint", () => {
+  it("sends the gate's default third-party model to the Unified Billing endpoint", () => {
+    // An automatic run on a ready pull request names no model and reviews with
+    // the gate's default; that is a third-party model, not a `/ai/run/` one.
+    expect(takesUnifiedEndpoint(LLMEvaluator.DEFAULT_MODEL)).toBe(true);
+    expect(takesUnifiedEndpoint("openai/gpt-6-luna")).toBe(true);
+    expect(takesUnifiedEndpoint("@cf/meta/llama-4-scout-17b-16e-instruct")).toBe(false);
   });
 });
