@@ -42,6 +42,19 @@ function binding(length: number, extra: string[] = []) {
 }
 
 describe("startPointOnBranchNative", () => {
+  it("reads a fully qualified branch as the branch (SI-356)", async () => {
+    const { artifacts, log } = binding(10);
+    const result = await startPointOnBranchNative(
+      artifacts,
+      REMOTE,
+      "refs/heads/main",
+      sha(5),
+      logger,
+    );
+    expect(result).toEqual({ success: true, data: "found" });
+    expect(log).toHaveBeenCalledWith({ ref: "main", limit: START_POINT_LOG_PAGE, offset: 0 });
+  });
+
   it("finds a commit deep in main's first-parent history, a page at a time", async () => {
     const { artifacts, log } = binding(1_200);
     const result = await startPointOnBranchNative(artifacts, REMOTE, "main", sha(1_100), logger);

@@ -556,6 +556,28 @@ describe("single-purpose native readers", () => {
     expect(vi.mocked(readFileFromRepo)).not.toHaveBeenCalled();
   });
 
+  it("reads a fully qualified branch as the branch, for files, logs and listings (SI-356)", async () => {
+    const { artifacts, repo } = fakeArtifacts({ [ROOT]: [entry("README.md", "blob")] });
+
+    const found = await readFileFromRepoPreferNative(
+      artifacts,
+      REMOTE,
+      "tok",
+      "README.md",
+      logger,
+      "refs/heads/main",
+    );
+    expect(found).toEqual({ success: true, data: "# Hello" });
+    expect(repo.readFile).toHaveBeenCalledWith({ ref: "main", path: "README.md" });
+
+    await getCommitLogPreferNative(artifacts, REMOTE, "tok", logger, 5, "refs/heads/main");
+    expect(repo.log).toHaveBeenLastCalledWith({ ref: "main", limit: 5 });
+
+    await listFilesInRepoPreferNative(artifacts, REMOTE, "tok", logger, "HEAD");
+    expect(repo.log).toHaveBeenLastCalledWith({ ref: "main", limit: 1 });
+    expect(vi.mocked(readFileFromRepo)).not.toHaveBeenCalled();
+  });
+
   it("falls back to a clone for a file when the native read fails", async () => {
     const { artifacts, repo } = fakeArtifacts({});
     repo.readFile.mockRejectedValue(new Error("INTERNAL_ERROR"));
