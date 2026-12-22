@@ -471,8 +471,17 @@ function extractCommands(file: string, text: string): Commands {
     }
     const start = i;
     let logical = raw;
-    while (logical.endsWith("\\") && i + 1 < lines.length) {
-      logical = `${logical.slice(0, -1)} ${(lines[++i] as string).trim()}`;
+    // A trailing backslash continues the line, and so does a quote still open
+    // at its end (the shell keeps reading until it closes), up to the fence.
+    while (true) {
+      const next = lines[i + 1];
+      if (next === undefined || /^\s*(```|~~~)/.test(next)) break;
+      if (logical.endsWith("\\")) {
+        logical = `${logical.slice(0, -1)} ${next.trim()}`;
+      } else if (shellWords(logical).unterminated) {
+        logical = `${logical}\n${next}`;
+      } else break;
+      i++;
     }
     const heredoc = logical.match(/<<-?\s*['"]?(\w+)['"]?/);
     if (heredoc) heredocEnd = heredoc[1];
@@ -956,8 +965,13 @@ describe("the checker", () => {
       "```bash",
       "STAGING=https://staging.example PROJECT=@acme/app REPO=acme-gh/app",
       "read -rs ADMIN_API_KEY",
+      // Each open quote runs to the end of its block, so each gets its own.
       'curl -s "$STAGING/api/admin/backup -H "X-Admin-API-Key: $ADMIN_API_KEY"',
+      "```",
+      "```bash",
       'curl -s -X PUT "$STAGING/api/projects/$PROJECT/merge-freeze" -d \'{"frozen": true}',
+      "```",
+      "```bash",
       // Single quotes send `$ADMIN_API_KEY` as those 14 characters.
       "curl -s \"$STAGING/api/admin/backup\" -H 'X-Admin-API-Key: $ADMIN_API_KEY'",
       // The whole -H option is gone.
@@ -972,13 +986,31 @@ describe("the checker", () => {
     const problems = await check("fixture.md", snippet, fixture);
     expect(problems).toEqual([
       expect.stringMatching(/fixture\.md:4: unterminated double quote/),
-      expect.stringMatching(/fixture\.md:5: unterminated single quote/),
+      expect.stringMatching(/fixture\.md:7: unterminated single quote/),
       expect.stringMatching(/admin\/backup: the runbook's credential is refused \(40[13] /),
       expect.stringMatching(
         /admin\/restore\/drill: needs a credential the runbook does not pass \(40[13] /,
       ),
-      expect.stringMatching(/fixture\.md:11: .*rule\/branches\/main: not the form/),
+      expect.stringMatching(/fixture\.md:15: .*rule\/branches\/main: not the form/),
     ]);
+  });
+
+  it("reads a quoted body that runs over several lines as one command", async () => {
+    const snippet = [
+      "```bash",
+      "STAGING=https://staging.example PROJECT=@acme/app",
+      "read -rs STRATUM_AUTH",
+      'curl -s -X PUT "$STAGING/api/projects/$PROJECT/merge-freeze" -K "$STRATUM_AUTH" \\',
+      "  -H 'content-type: application/json' -d '{",
+      '    "frozen": true',
+      "  }'",
+      "```",
+    ].join("\n");
+    const { api, unreadable } = extractCommands("fixture.md", snippet);
+    expect(unreadable).toEqual([]);
+    expect(api).toEqual([expect.objectContaining({ line: 4, method: "PUT" })]);
+    expect(JSON.parse(api[0]?.body ?? "")).toEqual({ frozen: true });
+    expect(await check("fixture.md", snippet, fixture)).toEqual([]);
   });
 
   it("keeps a single-quoted variable as the literal the shell sends", () => {
