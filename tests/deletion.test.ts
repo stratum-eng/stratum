@@ -203,10 +203,11 @@ describe("deleteProjectCascade", () => {
     const evalRuns = sqlIndex(executed, "DELETE FROM eval_runs");
     const comments = sqlIndex(executed, "DELETE FROM change_comments");
     const reviews = sqlIndex(executed, "DELETE FROM change_reviews");
+    const notified = sqlIndex(executed, "DELETE FROM change_notification_sent");
     const deliveries = sqlIndex(executed, "DELETE FROM webhook_deliveries");
     const changes = sqlIndex(executed, "DELETE FROM changes");
     const webhooks = sqlIndex(executed, "DELETE FROM webhooks");
-    for (const child of [evalRuns, comments, reviews, deliveries]) {
+    for (const child of [evalRuns, comments, reviews, notified, deliveries]) {
       expect(child).toBeGreaterThanOrEqual(0);
       expect(child).toBeLessThan(changes);
       expect(child).toBeLessThan(webhooks);

@@ -62,6 +62,10 @@ export const BACKUP_TABLES: readonly string[] = [
   "provenance",
   "change_comments",
   "change_reviews",
+  // Change email settings and which emails went out (migration 118, SI-354).
+  // A restore without the sent rows would email the same revision again.
+  "change_notification_prefs",
+  "change_notification_sent",
   "webhooks",
   "webhook_deliveries",
   "import_metrics",

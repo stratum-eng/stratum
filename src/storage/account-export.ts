@@ -341,6 +341,24 @@ const SECTIONS: readonly SectionReader[] = [
     },
   },
   {
+    // Which change emails are on (SI-344); a person with no row has both off.
+    key: "changeNotifications",
+    read: async ({ env, userId }) => {
+      const row = await env.DB.prepare(
+        "SELECT review_blocking, merged, updated_at FROM change_notification_prefs WHERE user_id = ?",
+      )
+        .bind(userId)
+        .first<{ review_blocking: number; merged: number; updated_at: string }>();
+      return row
+        ? {
+            reviewBlocking: row.review_blocking === 1,
+            merged: row.merged === 1,
+            updatedAt: row.updated_at,
+          }
+        : null;
+    },
+  },
+  {
     key: "orgs",
     read: async ({ env, userId, cap }) => {
       const rows = await boundedRows<{

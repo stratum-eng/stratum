@@ -13,12 +13,14 @@ import { notificationUnsubscribeRouter } from "../src/routes/notification-unsubs
 import {
   type ChangeNotificationPrefs,
   changeNotificationHourlyKey,
-  changeNotificationPrefsKey,
-  changeNotificationSentKey,
   getChangeNotificationPrefs,
   handleChangeNotificationEvent,
   hasVerifiedEmail,
+  legacyChangeNotificationPrefsKey,
+  legacyChangeNotificationSentKey,
   recordReviewFinished,
+  setChangeNotificationPrefs,
+  turnOffChangeNotification,
 } from "../src/services/change-notifications";
 import {
   buildUnsubscribeUrl,
@@ -129,7 +131,18 @@ const githubMerge = (changeId: string, commit = "merge-1") =>
   event("change.merged", { changeId, commit, via: "github", githubMergedBy: "octo-cat" });
 
 async function setPrefs(userId: string, prefs: ChangeNotificationPrefs): Promise<void> {
-  await kv.put(changeNotificationPrefsKey(userId), JSON.stringify(prefs));
+  expect(await setChangeNotificationPrefs(env, userId, prefs, logger, T0)).toBe(true);
+}
+
+/** The revisions marked as emailed for a change and kind, oldest first. */
+function sentRevisions(changeId: string, kind = "review_blocking"): string[] {
+  return (
+    raw
+      .prepare(
+        "SELECT revision FROM change_notification_sent WHERE change_id = ? AND kind = ? ORDER BY sent_at, revision",
+      )
+      .all(changeId, kind) as Array<{ revision: string }>
+  ).map((row) => row.revision);
 }
 
 function linkFrom(mail: { text: string }): string {
@@ -213,8 +226,67 @@ describe("a blocking AI review", () => {
 
     await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
-    expect(await kv.get(changeNotificationSentKey("review_blocking", "chg_1", "sha-1"))).toBeNull();
+    expect(sentRevisions("chg_1")).toEqual([]);
     expect(await kv.get(changeNotificationHourlyKey("review_blocking", "chg_1"))).toBeNull();
+  });
+
+  it("sends nothing when the newer revision it would report was already emailed", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    // sha-2 was emailed two hours ago; its hour is over.
+    insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a"], at: T0 });
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    expect(sent).toHaveLength(1);
+    const later = new Date(T0.getTime() + 120 * MINUTE);
+
+    // sha-3 blocks; while its email is prepared the history returns to sha-2.
+    insertReview("chg_1", { sha: "sha-3", blocking: ["[blocker] b"], at: later });
+    const realPut = kv.put.bind(kv);
+    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
+      if (String(key).startsWith("change-notify-hour:")) {
+        insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a"], at: later });
+      }
+      return realPut(key, value, options);
+    });
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, later);
+    expect(sent).toHaveLength(1);
+    // sha-3's claim and the hour are given back; sha-2 stays emailed once.
+    expect(sentRevisions("chg_1")).toEqual(["sha-2"]);
+    expect(await kv.get(changeNotificationHourlyKey("review_blocking", "chg_1"))).toBeNull();
+  });
+
+  it("sends one email when the same event is delivered twice at once", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    await Promise.all([
+      handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0),
+      handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0),
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(sentRevisions("chg_1")).toEqual(["sha-1"]);
+  });
+
+  it("remembers an emailed revision for good, not for 30 days", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    // Re-evaluated at the same commit 40 days on, still blocking.
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    await handleChangeNotificationEvent(
+      env,
+      evaluated("chg_1"),
+      logger,
+      new Date(T0.getTime() + 40 * 24 * 60 * MINUTE),
+    );
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not email again a revision marked sent before the move to D1", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    await kv.put(legacyChangeNotificationSentKey("review_blocking", "chg_1", "sha-1"), "x");
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(sentRevisions("chg_1")).toEqual([]);
   });
 
   it("sends one email with the setting on, and none for a later review with nothing blocking", async () => {
@@ -521,7 +593,7 @@ describe("the unsubscribe link", () => {
     const html = await page.text();
     expect(html).toContain('action="/notifications/unsubscribe"');
     // A GET changes nothing: link scanners follow links.
-    expect(await getChangeNotificationPrefs(kv, "usr_jordan", logger)).toEqual({
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
       reviewBlocking: true,
       merged: true,
     });
@@ -530,13 +602,13 @@ describe("the unsubscribe link", () => {
     const done = await post(fields);
     expect(done.status).toBe(200);
     expect(await done.text()).toContain("Emails turned off");
-    expect(await getChangeNotificationPrefs(kv, "usr_jordan", logger)).toEqual({
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
       reviewBlocking: false,
       merged: true,
     });
     // Idempotent.
     expect((await post(fields)).status).toBe(200);
-    expect(await getChangeNotificationPrefs(kv, "usr_jordan", logger)).toEqual({
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
       reviewBlocking: false,
       merged: true,
     });
@@ -565,11 +637,11 @@ describe("the unsubscribe link", () => {
       expect(await page.text()).toContain("This link doesn’t work");
       expect((await post(tampered)).status).toBe(400);
     }
-    expect(await getChangeNotificationPrefs(kv, "usr_jordan", logger)).toEqual({
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
       reviewBlocking: true,
       merged: true,
     });
-    expect(await getChangeNotificationPrefs(kv, "usr_owner", logger)).toEqual({
+    expect(await getChangeNotificationPrefs(env, "usr_owner", logger)).toEqual({
       reviewBlocking: true,
       merged: true,
     });
@@ -625,5 +697,79 @@ describe("the unsubscribe link", () => {
       env,
     );
     expect(res.status).toBe(403);
+  });
+});
+
+describe("the settings store (SI-354)", () => {
+  it("turns off two kinds at once without either undoing the other", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: true });
+    // Each read sees both on; neither write may restore the other's kind.
+    const [a, b] = await Promise.all([
+      turnOffChangeNotification(env, "usr_jordan", "review_blocking", logger, T0),
+      turnOffChangeNotification(env, "usr_jordan", "merged", logger, T0),
+    ]);
+    expect([a, b]).toEqual([true, true]);
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: false,
+      merged: false,
+    });
+  });
+
+  it("changes only its own kind in a row a Settings save made", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: true });
+    await turnOffChangeNotification(env, "usr_jordan", "review_blocking", logger, T0);
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: false,
+      merged: true,
+    });
+  });
+
+  it("still reads settings saved to KV before the move, and moves them on the next write", async () => {
+    await kv.put(
+      legacyChangeNotificationPrefsKey("usr_jordan"),
+      JSON.stringify({ reviewBlocking: true, merged: true }),
+    );
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: true,
+      merged: true,
+    });
+    // An unsubscribe keeps the other kind from the old record.
+    expect(await turnOffChangeNotification(env, "usr_jordan", "merged", logger, T0)).toBe(true);
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: true,
+      merged: false,
+    });
+    expect(await kv.get(legacyChangeNotificationPrefsKey("usr_jordan"))).toBeNull();
+  });
+
+  it("reads as off with no row and no old record, and null when D1 cannot be read", async () => {
+    expect(await getChangeNotificationPrefs(env, "usr_owner", logger)).toEqual({
+      reviewBlocking: false,
+      merged: false,
+    });
+    const broken = { ...env, DB: {} as D1Database };
+    expect(await getChangeNotificationPrefs(broken, "usr_owner", logger)).toBeNull();
+    expect(await turnOffChangeNotification(broken, "usr_owner", "merged", logger, T0)).toBe(false);
+    expect(
+      await setChangeNotificationPrefs(
+        broken,
+        "usr_owner",
+        { reviewBlocking: true, merged: true },
+        logger,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the saved row when the old KV record cannot be removed", async () => {
+    vi.spyOn(kv, "delete").mockRejectedValue(new Error("KV unavailable"));
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    expect(await turnOffChangeNotification(env, "usr_jordan", "review_blocking", logger, T0)).toBe(
+      true,
+    );
+    expect(await getChangeNotificationPrefs(env, "usr_jordan", logger)).toEqual({
+      reviewBlocking: false,
+      merged: false,
+    });
   });
 });

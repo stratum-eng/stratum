@@ -113,7 +113,7 @@ app.post(UNSUBSCRIBE_PATH, async (c) => {
   // A link for an account that is gone does nothing.
   const user = await getUser(c.env.DB, check.userId, logger);
   if (!user.success) return refuse(c, logger, "no_account");
-  const saved = await turnOffChangeNotification(c.env.STATE, check.userId, check.kind, logger);
+  const saved = await turnOffChangeNotification(c.env, check.userId, check.kind, logger);
   if (!saved) {
     return c.html(
       <Layout title="Try again">

@@ -251,6 +251,20 @@ async function seed(): Promise<void> {
     "2026-06-02T00:00:00.000Z",
   );
 
+  for (const [user, review, merged] of [
+    [ALICE, 1, 0],
+    [BOB, 0, 1],
+  ] as const) {
+    run(
+      `INSERT INTO change_notification_prefs (user_id, review_blocking, merged, updated_at)
+       VALUES (?, ?, ?, ?)`,
+      user,
+      review,
+      merged,
+      "2026-06-03T00:00:00.000Z",
+    );
+  }
+
   for (const [id, slug, owner] of [
     ["org_a", "alice-org", ALICE],
     ["org_b", "bob-org", BOB],
@@ -493,6 +507,11 @@ describe("GET /api/me/export", () => {
     expect(file.githubConnection).toEqual({
       githubLogin: "alice-gh",
       connectedAt: "2026-06-02T00:00:00.000Z",
+    });
+    expect(file.changeNotifications).toEqual({
+      reviewBlocking: true,
+      merged: false,
+      updatedAt: "2026-06-03T00:00:00.000Z",
     });
     expect(items("orgs")).toMatchObject([{ slug: "alice-org", role: "owner" }]);
     expect(items("teams")).toMatchObject([{ org: "alice-org", slug: "alice-team" }]);

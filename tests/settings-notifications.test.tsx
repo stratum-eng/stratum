@@ -1,11 +1,12 @@
 /**
  * SI-344: the two opt-in change emails on the Settings page. The checkboxes
- * save to KV, one key per person, and load back into the page.
+ * save to D1, one row per person (SI-354), and load back into the page.
  */
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import { makeFakeKV } from "./helpers/fake-kv";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 vi.mock("../src/storage/users", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/storage/users")>()),
@@ -24,7 +25,6 @@ vi.mock("../src/storage/agents", () => ({
 }));
 
 import { uiRouter } from "../src/routes/ui";
-import { changeNotificationPrefsKey } from "../src/services/change-notifications";
 import { recordAudit } from "../src/storage/audit";
 import { getUser } from "../src/storage/users";
 
@@ -37,7 +37,16 @@ const liveUser = {
 };
 
 let kv: ReturnType<typeof makeFakeKV>;
+let db: D1Database;
+let raw: ReturnType<typeof makeSqliteD1>["raw"];
 let env: Env;
+
+/** The saved row, or undefined when there is none. */
+function savedRow(userId: string): { review_blocking: number; merged: number } | undefined {
+  return raw
+    .prepare("SELECT review_blocking, merged FROM change_notification_prefs WHERE user_id = ?")
+    .get(userId) as { review_blocking: number; merged: number } | undefined;
+}
 
 function makeApp(userId: string | null = "usr_1", via: "session" | "token" = "session") {
   const app = new Hono<{ Bindings: Env }>();
@@ -74,7 +83,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getUser).mockResolvedValue({ success: true, data: liveUser });
   kv = makeFakeKV();
-  env = { ARTIFACTS: {} as Env["ARTIFACTS"], STATE: kv, DB: {} as D1Database } as Env;
+  const made = makeSqliteD1();
+  db = made.db;
+  raw = made.raw;
+  raw
+    .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+    .run(liveUser.id, liveUser.email, liveUser.username, liveUser.tokenHash);
+  env = { ARTIFACTS: {} as Env["ARTIFACTS"], STATE: kv, DB: db } as Env;
 });
 
 describe("Settings › Notifications", () => {
@@ -92,10 +107,7 @@ describe("Settings › Notifications", () => {
     const res = await makeApp().fetch(save({ review_blocking: "on" }), env);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("/settings?notice=notifications-saved#notifications");
-    expect(JSON.parse(kv.store.get(changeNotificationPrefsKey("usr_1")) ?? "{}")).toEqual({
-      reviewBlocking: true,
-      merged: false,
-    });
+    expect(savedRow("usr_1")).toEqual({ review_blocking: 1, merged: 0 });
     let html = await settingsHtml();
     expect(checkbox(html, "review_blocking")).toContain("checked");
     expect(checkbox(html, "merged")).not.toContain("checked");
@@ -122,32 +134,33 @@ describe("Settings › Notifications", () => {
 
   it("reads anything but 'on' as off", async () => {
     await makeApp().fetch(save({ review_blocking: "1", merged: "true" }), env);
-    expect(JSON.parse(kv.store.get(changeNotificationPrefsKey("usr_1")) ?? "{}")).toEqual({
-      reviewBlocking: false,
-      merged: false,
-    });
+    expect(savedRow("usr_1")).toEqual({ review_blocking: 0, merged: 0 });
   });
 
   it("refuses an API token, so an agent can't change its owner's email", async () => {
     const res = await makeApp("usr_1", "token").fetch(save({ merged: "on" }), env);
     expect(res.status).toBe(403);
-    expect(kv.store.has(changeNotificationPrefsKey("usr_1"))).toBe(false);
+    expect(savedRow("usr_1")).toBeUndefined();
   });
 
   it("keeps what was submitted on the page when the save fails, so Save retries it", async () => {
-    vi.spyOn(kv, "put").mockRejectedValue(new Error("KV unavailable"));
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("INSERT INTO change_notification_prefs")) throw new Error("D1 unavailable");
+      return prepare(sql);
+    });
     const res = await makeApp().fetch(save({ review_blocking: "on" }), env);
     expect(res.status).toBe(500);
     const html = await res.text();
     expect(html).toContain("Your notification settings could not be saved. Try again.");
     expect(checkbox(html, "review_blocking")).toContain("checked");
     expect(checkbox(html, "merged")).not.toContain("checked");
-    expect(kv.store.has(changeNotificationPrefsKey("usr_1"))).toBe(false);
+    expect(savedRow("usr_1")).toBeUndefined();
     expect(recordAudit).not.toHaveBeenCalled();
   });
 
   it("says so when the settings could not be read, rather than showing them off", async () => {
-    env = { ...env, STATE: {} as KVNamespace };
+    env = { ...env, DB: {} as D1Database };
     const html = await settingsHtml();
     expect(html).toContain("Your notification settings could not be loaded.");
   });
