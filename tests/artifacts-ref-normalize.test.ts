@@ -34,7 +34,7 @@ function withRefs(refs: ArtifactsListRefsResult["refs"]) {
       .filter((ref) => ref.name.startsWith(prefix ?? ""))
       .sort((a, b) => (a.name < b.name ? -1 : 1)),
   }));
-  return { listRefs } as unknown as Pick<ArtifactsRepo, "listRefs"> & {
+  return { listRefs } as unknown as Partial<Pick<ArtifactsRepo, "listRefs" | "info">> & {
     listRefs: typeof listRefs;
   };
 }
@@ -58,6 +58,31 @@ describe("toArtifactsRef", () => {
     expect(await toArtifactsRef(repo, "feature/x")).toBe("feature/x");
     // Branch names and short hashes never touch listRefs.
     expect(repo.listRefs).not.toHaveBeenCalled();
+  });
+
+  it("reads HEAD as the repository's own default branch when none is given", async () => {
+    const trunk = {
+      ...repo,
+      info: vi.fn(async () => ({ name: "r", remote: REMOTE, defaultBranch: "trunk" })),
+    };
+    expect(await toArtifactsRef(trunk, "HEAD")).toBe("trunk");
+    expect(await toArtifactsRef(trunk, "HEAD", { defaultBranch: "dev" })).toBe("dev");
+    const qualified = {
+      info: async () => ({ name: "r", remote: REMOTE, defaultBranch: "refs/heads/master" }),
+    };
+    expect(await toArtifactsRef(qualified, "HEAD")).toBe("master");
+    const failing = {
+      info: async () => {
+        throw new Error("down");
+      },
+    };
+    expect(await toArtifactsRef(failing, "HEAD")).toBe("main");
+    expect(
+      await toArtifactsRef(
+        { info: async () => ({ name: "r", remote: REMOTE, defaultBranch: "" }) },
+        "HEAD",
+      ),
+    ).toBe("main");
   });
 
   it("reads a tag to its commit: the peeled hash of an annotated tag, the target otherwise", async () => {

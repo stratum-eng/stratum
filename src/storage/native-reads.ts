@@ -307,20 +307,32 @@ const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
  * - `refs/tags/x` becomes the tag's commit (its peeled hash for an annotated
  *   tag, its target otherwise), read with `listRefs`, which isn't a counted
  *   operation;
- * - `HEAD` becomes `defaultBranch` (the project's, `main` unless given);
+ * - `HEAD` becomes `defaultBranch` when given, else the repository's own
+ *   default branch from `info()`, else `main`;
  * - a full hash, and anything else, passes through unchanged.
  *
  * A tag the binding doesn't list, or a `listRefs` that fails or is missing,
  * leaves the ref as given, so the read reports it not found as before.
  */
 export async function toArtifactsRef(
-  repo: Pick<ArtifactsRepo, "listRefs">,
+  repo: Partial<Pick<ArtifactsRepo, "listRefs" | "info">>,
   input: string,
   opts: { defaultBranch?: string } = {},
 ): Promise<string> {
   const ref = input.trim();
   if (FULL_HASH.test(ref)) return ref;
-  if (ref === "HEAD") return opts.defaultBranch?.trim() || "main";
+  if (ref === "HEAD") {
+    const given = opts.defaultBranch?.trim();
+    if (given) return given;
+    try {
+      const info = typeof repo.info === "function" ? await repo.info() : null;
+      const own = typeof info?.defaultBranch === "string" ? info.defaultBranch.trim() : "";
+      if (own) return own.startsWith("refs/heads/") ? own.slice("refs/heads/".length) : own;
+    } catch {
+      // Fall through to main, as the reads' own default does.
+    }
+    return "main";
+  }
   if (ref.startsWith("refs/heads/")) return ref.slice("refs/heads/".length);
   if (ref.startsWith("refs/tags/") && ref.length > "refs/tags/".length) {
     if (typeof repo.listRefs !== "function") return ref;
