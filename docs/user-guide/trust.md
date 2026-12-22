@@ -115,9 +115,11 @@ Each email says what happened and when (UTC), names the token, application or
 passkey and its access, gives the country and browser family of the request
 when Cloudflare and the User-Agent report them, and links to the settings page
 where it can be revoked. It never contains a token, a recovery code or other
-secret, an IP address, or the full User-Agent. At most one email of each kind
-is sent per account every 10 minutes; a KV record counts what was held back,
-and the next email of that kind says how many. A failed send is logged and
+secret, an IP address, or the full User-Agent. Stratum aims to send at most
+one email of each kind per account every 10 minutes and to say in the next
+email of that kind how many it held back. The limit is best effort: two
+changes made at the same moment can each send an email, and when the limit's
+record can't be read the email is sent anyway. A failed send is logged and
 never stops the action. Stratum has no way to change an account's sign-in
 address, so there is no email for that.
 
