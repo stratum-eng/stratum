@@ -757,10 +757,14 @@ describe("preflight", () => {
     expect(text).toMatch(/^\[to do\] {3}Dry run in the cutover log: /m);
     expect(text).toMatch(/\d+ pass, 0 fail, \d+ to do, \d+ by hand/);
     // The scratch project's expected entries, from production's policy.
-    expect(report.notes).toHaveLength(1);
+    expect(report.notes).toHaveLength(2);
     expect(report.notes[0]).toContain("type: github_checks");
     expect(report.notes[0]).toContain(".github/workflows/pr-checks.yml");
     expect(report.notes[0]).toMatch(/requiredChecks:\n\s+- Lint/);
+    // Then the dry-run setup commands (SI-397), for this scratch repository and project.
+    const setup = `npm run cutover:dry-run-setup -- --scratch-repo ${target.repo} --staging-app-id <staging App id> --project ${target.project}`;
+    expect(report.notes[1]).toContain(`${setup}\n${setup} --apply`);
+    expect(text).toContain(`${setup} --apply`);
   });
 
   type Mutation = [string, (w: World, repo: string, project: string) => void, RegExp];

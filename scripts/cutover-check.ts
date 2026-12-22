@@ -86,7 +86,13 @@ export interface Options {
 export type Parsed<T> = { ok: true; value: T } | { ok: false; message: string };
 
 const VALUE_OPTIONS = new Set(["project", "repo", "stratum-url", "token-file", "change"]);
-const TOKEN_OPTIONS = new Set(["token", "stratum-token", "auth", "bearer"]);
+/** Options that would put a token on the command line: refused by name. */
+export const TOKEN_OPTIONS: ReadonlySet<string> = new Set([
+  "token",
+  "stratum-token",
+  "auth",
+  "bearer",
+]);
 
 /** Parse the command line. Never echoes a value it refuses, in case it is a token. */
 export function parseArgs(argv: readonly string[]): Parsed<Options> {
@@ -147,8 +153,8 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
 
 // The namespace and slug rules of src/utils/validation.ts; GitHub's owner and
 // repository name rules. Every API path is built from these parts only.
-const PROJECT_RE = /^(@[a-z0-9](?:[-a-z0-9]{0,62}[a-z0-9])?)\/([\w-]{1,64})$/;
-const REPO_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
+export const PROJECT_RE = /^(@[a-z0-9](?:[-a-z0-9]{0,62}[a-z0-9])?)\/([\w-]{1,64})$/;
+export const REPO_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
 const CHANGE_ID_RE = /^chg_[A-Za-z0-9]{6,64}$/;
 
 export interface Target {
@@ -437,10 +443,11 @@ export function parseGhInclude(stdout: string): Reply | null {
   return { status: Number(match[1]), body };
 }
 
-const GH_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._~/?&=:%-]*$/;
+/** The only paths handed to `gh api`: no leading "-", no spaces, no shell characters. */
+export const GH_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._~/?&=:%-]*$/;
 
 /** `gh api -i <path>`: a GET, always. */
-function ghGet(deps: CheckDeps, path: string): Reply {
+export function ghGet(deps: Pick<CheckDeps, "gh">, path: string): Reply {
   if (!GH_PATH_RE.test(path))
     throw new Error(`refusing to call gh with an unexpected path: ${path}`);
   const run = deps.gh(["api", "-i", path]);
@@ -489,8 +496,8 @@ function projectPath(target: Target, suffix: string): string {
   return `/api/projects/${target.namespace}/${target.slug}${suffix}`;
 }
 
-function describeFailure(reply: Reply, what: string): string {
-  if (reply.status === 0) return `could not read ${what}: ${reply.error ?? "no answer"}`;
+export function describeFailure(reply: Reply, what: string, verb = "read"): string {
+  if (reply.status === 0) return `could not ${verb} ${what}: ${reply.error ?? "no answer"}`;
   const message = field(reply.body, "message") ?? field(reply.body, "error");
   const code = field(reply.body, "code");
   const said = [typeof code === "string" ? code : "", typeof message === "string" ? message : ""]
@@ -500,7 +507,7 @@ function describeFailure(reply: Reply, what: string): string {
     reply.status === 401 || reply.status === 403
       ? " (is the sign-in or token right, with access to this project or repository?)"
       : "";
-  return `could not read ${what}: HTTP ${reply.status}${said ? ` ${said.slice(0, 160)}` : ""}${hint}`;
+  return `could not ${verb} ${what}: HTTP ${reply.status}${said ? ` ${said.slice(0, 160)}` : ""}${hint}`;
 }
 
 // Small readers for JSON of unknown shape.
@@ -629,7 +636,7 @@ class Reader {
 }
 
 /** The `stratum/evaluation` check's App id in a Protect Main ruleset (step 4, item 1). */
-function evaluationAppId(ruleset: Record<string, unknown>): number | undefined {
+export function evaluationAppId(ruleset: Record<string, unknown>): number | undefined {
   for (const rule of asArray(ruleset.rules)) {
     if (field(rule, "type") !== "required_status_checks") continue;
     const checks = asArray(field(field(rule, "parameters"), "required_status_checks"));
@@ -660,6 +667,41 @@ export function policyEntries(text: string): PolicyEntries {
   if (githubChecks) entries.githubChecks = githubChecks;
   if (merge) entries.merge = merge;
   return entries;
+}
+
+/**
+ * How a project's `github_checks` entry and `merge.requiredChecks` (`theirs`)
+ * differ from production's (`ours`), one phrase each; empty when they match.
+ */
+export function policyDifferences(ours: PolicyEntries, theirs: PolicyEntries): string[] {
+  const problems: string[] = [];
+  const ourChecks = asArray(ours.githubChecks?.checks);
+  const theirChecks = asArray(theirs.githubChecks?.checks);
+  if (!theirs.githubChecks) problems.push("it has no github_checks entry");
+  else {
+    if (!sameSet(ourChecks, theirChecks)) {
+      problems.push(`github_checks.checks is [${theirChecks.join(", ")}]`);
+    }
+    const ourWorkflows = asArray(ours.githubChecks?.workflows);
+    const theirWorkflows = asArray(theirs.githubChecks.workflows);
+    if (!sameSet(ourWorkflows, theirWorkflows)) {
+      problems.push(`github_checks.workflows is [${theirWorkflows.join(", ")}]`);
+    }
+    // The whole entry, as printed above: equal, or absent from both.
+    const ourDeadline = ours.githubChecks?.deadlineMs;
+    const theirDeadline = theirs.githubChecks.deadlineMs;
+    if (ourDeadline !== theirDeadline) {
+      problems.push(
+        `github_checks.deadlineMs is ${theirDeadline === undefined ? "absent" : JSON.stringify(theirDeadline)}, expected ${ourDeadline === undefined ? "none" : JSON.stringify(ourDeadline)}`,
+      );
+    }
+  }
+  const ourRequired = asArray(ours.merge?.requiredChecks);
+  const theirRequired = asArray(theirs.merge?.requiredChecks);
+  if (!sameSet(ourRequired, theirRequired)) {
+    problems.push(`merge.requiredChecks is [${theirRequired.join(", ")}]`);
+  }
+  return problems;
 }
 
 /**
@@ -719,7 +761,7 @@ export function fnmatchRegExp(pattern: string): RegExp | undefined {
       // A "]" first in the class is a member, not its end.
       const end = pattern.indexOf("]", pattern[j] === "]" ? j + 1 : j);
       if (end !== -1) {
-        const members = pattern.slice(j, end).replace(/[\\\]\[^]/g, "\\$&");
+        const members = pattern.slice(j, end).replace(/[\\\][^]/g, "\\$&");
         // In path mode a class never matches "/".
         source += negated ? `[^/${members}]` : `(?!/)[${members}]`;
         i = end + 1;
@@ -1111,33 +1153,9 @@ async function checkPolicyMatchesWorkingTree(ctx: Context): Promise<void> {
     ctx.emit("fail", check, `the project's policy does not parse: ${clip(reason)}`, source);
     return;
   }
-  const problems: string[] = [];
+  const problems = policyDifferences(ours, theirs);
   const ourChecks = asArray(ours.githubChecks?.checks);
-  const theirChecks = asArray(theirs.githubChecks?.checks);
-  if (!theirs.githubChecks) problems.push("it has no github_checks entry");
-  else {
-    if (!sameSet(ourChecks, theirChecks)) {
-      problems.push(`github_checks.checks is [${theirChecks.join(", ")}]`);
-    }
-    const ourWorkflows = asArray(ours.githubChecks?.workflows);
-    const theirWorkflows = asArray(theirs.githubChecks.workflows);
-    if (!sameSet(ourWorkflows, theirWorkflows)) {
-      problems.push(`github_checks.workflows is [${theirWorkflows.join(", ")}]`);
-    }
-    // The whole entry, as printed above: equal, or absent from both.
-    const ourDeadline = ours.githubChecks?.deadlineMs;
-    const theirDeadline = theirs.githubChecks.deadlineMs;
-    if (ourDeadline !== theirDeadline) {
-      problems.push(
-        `github_checks.deadlineMs is ${theirDeadline === undefined ? "absent" : JSON.stringify(theirDeadline)}, expected ${ourDeadline === undefined ? "none" : JSON.stringify(ourDeadline)}`,
-      );
-    }
-  }
   const ourRequired = asArray(ours.merge?.requiredChecks);
-  const theirRequired = asArray(theirs.merge?.requiredChecks);
-  if (!sameSet(ourRequired, theirRequired)) {
-    problems.push(`merge.requiredChecks is [${theirRequired.join(", ")}]`);
-  }
   if (problems.length > 0) {
     ctx.emit(
       "fail",
@@ -1606,6 +1624,22 @@ async function preflight(ctx: Context): Promise<void> {
     BEFORE,
   );
   await checkCutoverLog(ctx);
+  if (!ctx.target.production) ctx.notes.push(dryRunSetupNote(ctx.target));
+}
+
+/**
+ * The commands of `npm run cutover:dry-run-setup` (SI-397) for this dry run's
+ * scratch repository and project, printed after a staging preflight.
+ */
+export function dryRunSetupNote(target: Target): string {
+  const command = `npm run cutover:dry-run-setup -- --scratch-repo ${target.repo} --staging-app-id <staging App id> --project ${target.project}`;
+  return [
+    "To give the scratch repository its Protect Main ruleset and policy entries, print the plan,",
+    "then run it with --apply (it writes nothing without --apply):",
+    "",
+    command,
+    `${command} --apply`,
+  ].join("\n");
 }
 
 async function step0(ctx: Context): Promise<void> {
