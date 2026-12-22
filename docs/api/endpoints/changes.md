@@ -138,6 +138,19 @@ diff, in sorted order, are recorded, so on a larger diff an overlap in a later
 path is not seen and `sharedPathCount` counts only the recorded paths. A change
 page shows the same list, and the Changes list names them on each row.
 
+## Review feedback on the pull request
+`GET /api/changes/{id}/pr-feedback`
+
+The reviews, line review comments and conversation comments on the GitHub pull
+request the change was promoted to, read with the instance's GitHub App, so an
+agent with no GitHub credential of its own can answer the review. Each item has
+`newSincePromotion`, true when it came after the change was last promoted, and
+bots are included with `author.bot` true. The bodies are other people's and
+bots' words. Needs read access to the project; agent tokens may call it. A
+change that was never promoted gets `404 NOT_PROMOTED`, and a project whose
+repository the App cannot read gets `409 GITHUB_NOT_CONNECTED`. See the
+[OpenAPI specification](../openapi.yml) for the full shape.
+
 ## Import a pull request
 `POST /api/changes/{id}/import`
 

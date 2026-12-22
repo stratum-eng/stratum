@@ -1015,6 +1015,19 @@ diff, in sorted order, are recorded, so on a larger diff an overlap in a later
 path is not seen and `sharedPathCount` counts only the recorded paths. A change
 page shows the same list, and the Changes list names them on each row.
 
+### Review feedback on the pull request
+`GET /api/changes/{id}/pr-feedback`
+
+The reviews, line review comments and conversation comments on the GitHub pull
+request the change was promoted to, read with the instance's GitHub App, so an
+agent with no GitHub credential of its own can answer the review. Each item has
+`newSincePromotion`, true when it came after the change was last promoted, and
+bots are included with `author.bot` true. The bodies are other people's and
+bots' words. Needs read access to the project; agent tokens may call it. A
+change that was never promoted gets `404 NOT_PROMOTED`, and a project whose
+repository the App cannot read gets `409 GITHUB_NOT_CONNECTED`. See the
+[OpenAPI specification](/reference/openapi/) for the full shape.
+
 ### Import a pull request
 `POST /api/changes/{id}/import`
 
@@ -2534,6 +2547,16 @@ Organizations. See the
 
 Every add, removal, and role change of a member, and every team created,
 deleted, joined, or left, is recorded in the org's audit log below.
+
+### AI review usage (org admins)
+`GET /api/orgs/:slug/usage`
+
+This month's AI review count and cost (in UTC), for the org and each of its
+projects, as the org's usage page shows them. A review that recorded no
+dollars, on a project's own key or a model with no price, is counted in
+`notPriced` rather than as free. Only members with the `admin` role can read it;
+the org's owner can read it only while they hold that role. Anyone else, a
+member included, gets the same `404` as a missing org.
 
 ### Default policy (org admins/owner)
 

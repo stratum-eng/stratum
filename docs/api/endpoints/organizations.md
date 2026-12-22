@@ -134,6 +134,16 @@ Organizations. See the
 Every add, removal, and role change of a member, and every team created,
 deleted, joined, or left, is recorded in the org's audit log below.
 
+## AI review usage (org admins)
+`GET /api/orgs/:slug/usage`
+
+This month's AI review count and cost (in UTC), for the org and each of its
+projects, as the org's usage page shows them. A review that recorded no
+dollars, on a project's own key or a model with no price, is counted in
+`notPriced` rather than as free. Only members with the `admin` role can read it;
+the org's owner can read it only while they hold that role. Anyone else, a
+member included, gets the same `404` as a missing org.
+
 ## Default policy (org admins/owner)
 
 - `GET /api/orgs/:slug/default-policy` — the org's default policy (`content`,
