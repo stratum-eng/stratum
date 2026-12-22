@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import { flags, projectFlagScope } from "../flags";
+import { requestIdMiddleware, requestIdOf } from "../middleware/request-id";
 import { type EventActor, emitEvent } from "../queue/events";
 import { dispatchEvaluationRun } from "../services/evaluation-run";
 import { ARTIFACTS_FILE_LIMIT_BYTES, formatFileBytes } from "../services/import-size-check";
@@ -105,67 +106,13 @@ import {
 import { err, fromPromise } from "../utils/result";
 import { isStringRecord, isValidSlug, isValidUuid } from "../utils/validation";
 
-declare module "hono" {
-  interface ContextVariableMap {
-    /**
-     * This request's id on the workspace routes (SI-372): on every log line,
-     * in the `X-Request-Id` header of every answer, and in the body of a 5xx,
-     * so a caller can quote it and an operator can find the failure's log.
-     */
-    requestId?: string;
-  }
-}
-
 const app = new Hono<{ Bindings: Env }>();
 
-/** The request's id, minted by the middleware below (or here, if it has not run). */
-function requestIdOf(c: Context<{ Bindings: Env }>): string {
-  const existing = c.get("requestId");
-  if (existing) return existing;
-  const minted = crypto.randomUUID();
-  c.set("requestId", minted);
-  return minted;
-}
-
-/**
- * The body of a 5xx answer with the request id added, or null to leave it as
- * it is: only a JSON object is changed, and one that already names an id keeps
- * its own. The message itself is never touched.
- */
-async function bodyWithRequestId(res: Response, requestId: string): Promise<string | null> {
-  if (res.status < 500 || res.body === null) return null;
-  if (!(res.headers.get("Content-Type") ?? "").includes("application/json")) return null;
-  const text = await res.clone().text();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if ("requestId" in parsed) return null;
-  return JSON.stringify({ ...parsed, requestId });
-}
-
 // Every answer from these routes carries the request id the route logged
-// with, and a 5xx carries it in its body too (SI-372). A 500's message stays
-// the fixed "Internal error"; the id is the only thing a caller can give an
-// operator to find what went wrong, and it says nothing about the failure.
-app.use("*", async (c, next) => {
-  const requestId = requestIdOf(c);
-  await next();
-  const res = c.res;
-  const body = await bodyWithRequestId(res, requestId);
-  if (body !== null) {
-    const headers = new Headers(res.headers);
-    headers.delete("Content-Length");
-    // Cleared first so Hono does not copy the old answer's headers back over
-    // the new one's.
-    c.res = undefined;
-    c.res = new Response(body, { status: res.status, statusText: res.statusText, headers });
-  }
-  c.header("X-Request-Id", requestId);
-});
+// with, and a 5xx carries it in its body too (SI-372). src/index.ts also runs
+// this ahead of auth for /api/workspaces/*; here it covers an app that mounts
+// the router alone, and keeps the id an outer run already set.
+app.use("*", requestIdMiddleware);
 
 // Commit payload bounds — the commit clones into an in-isolate MemoryFS.
 const MAX_COMMIT_FILES = 2000;
@@ -326,10 +273,14 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
 /**
  * Delete the Artifacts fork a create made when its workspace record could not
  * be written (SI-372). The repo is named from the fork's remote, as the
- * workspace delete names it, or else by the name it was just forked as. A
- * record that landed after all (a write that failed after it went through)
- * keeps its fork. A failure is logged, never thrown: the caller's 500 is
- * already the answer.
+ * workspace delete names it, or else by the name it was just forked as.
+ *
+ * Only a re-read that finds no record (`NOT_FOUND`) deletes it. A record that
+ * landed after all (a write that failed after it went through) keeps its fork,
+ * and so does a re-read that fails for any other reason: the record may be
+ * there, and deleting a recorded workspace's repository loses its work. A kept
+ * fork is logged with the workspace's name for an operator. A failure is
+ * logged, never thrown: the caller's 500 is already the answer.
  */
 async function deleteOrphanedFork(
   c: Context<{ Bindings: Env }>,
@@ -337,14 +288,26 @@ async function deleteOrphanedFork(
   args: { projectId: string; workspaceName: string; remote: string },
 ): Promise<void> {
   const { projectId, workspaceName, remote } = args;
-  const recorded = await getWorkspace(c.env.STATE, projectId, workspaceName, logger);
-  if (recorded.success && recorded.data.remote === remote) {
-    logger.warn("The workspace record landed despite the failed write; its fork stays", {
+  const repoName = artifactsRepoNameFromRemote(remote) ?? workspaceName;
+  // `getWorkspace` answers a KV error by throwing, not as a failed result.
+  const recorded = await getWorkspace(c.env.STATE, projectId, workspaceName, logger).catch(
+    (error: unknown) => err(error instanceof Error ? error : new Error(String(error))),
+  );
+  if (recorded.success) {
+    if (recorded.data.remote === remote) {
+      logger.warn("The workspace record landed despite the failed write; its fork stays", {
+        workspaceName,
+      });
+      return;
+    }
+  } else if (!(recorded.error instanceof AppError && recorded.error.code === "NOT_FOUND")) {
+    logger.warn("Could not check for the workspace's record; keeping its fork", {
       workspaceName,
+      repoName,
+      error: recorded.error.message,
     });
     return;
   }
-  const repoName = artifactsRepoNameFromRemote(remote) ?? workspaceName;
   try {
     await c.env.ARTIFACTS.delete(repoName);
     logger.info("Deleted the fork of a workspace that could not be recorded", { workspaceName });

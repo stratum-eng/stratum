@@ -15,6 +15,7 @@ import { movedProjectMiddleware } from "./middleware/moved-project";
 import { orgIpAllowlistMiddleware } from "./middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "./middleware/org-second-factor";
 import { rateLimitMiddleware } from "./middleware/rate-limit";
+import { requestIdMiddleware } from "./middleware/request-id";
 import { securityHeadersMiddleware, setHtmlSecurityHeaders } from "./middleware/security-headers";
 import { sourceOfferMiddleware } from "./middleware/source-offer";
 import { webAnalyticsMiddleware } from "./middleware/web-analytics";
@@ -150,6 +151,11 @@ app.use("*", webAnalyticsMiddleware);
 app.use("*", sourceOfferMiddleware);
 app.use("*", configGuardMiddleware);
 app.use("*", analyticsMiddleware);
+// The workspace routes' request id (SI-372), ahead of auth so a refusal from
+// auth, rate limiting or the moved-project check carries it too, and ahead of
+// the error pages so the header lands on the page a navigation gets.
+// `authMiddleware` logs under the same id.
+app.use("/api/workspaces/*", requestIdMiddleware);
 // A page navigation that ends on a JSON error gets the branded error page
 // instead (SI-23). Ahead of auth so the refusals of every middleware below it
 // are covered; behind analytics, which records the status either way.

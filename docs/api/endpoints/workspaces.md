@@ -10,8 +10,9 @@ cannot see.
 
 ## Request IDs
 
-Every answer from these endpoints carries an `X-Request-Id` header, and an
-answer with a `5xx` status also carries it as `requestId` in its JSON body:
+Every answer from these endpoints carries an `X-Request-Id` header, refusals
+included (`401`, `403`, `429`), and an answer with a `5xx` status also carries
+it as `requestId` in its JSON body:
 
 ```json
 { "error": "Internal error", "requestId": "3f0c9b1e-…" }
@@ -41,8 +42,12 @@ timestamp). Answers `201` with the workspace's name and git remote.
 - **Storage failure:** `502 ARTIFACTS_ERROR` when the workspace's repository
   could not be created for another reason. Nothing is recorded; try again.
 - **Record failure:** `500` when the repository was created but the workspace
-  could not be recorded. The new repository is deleted again, so nothing is
-  left behind; try again.
+  could not be recorded. The server then checks for the record: when it is
+  confirmed missing, the new repository is deleted again. Deleting it is best
+  effort. If the delete fails, or the record cannot be checked, the repository
+  is kept and logged with the workspace's name, and an operator may need to
+  remove it; until then its name stays taken. Try again, with another name if
+  the first answers `409 WORKSPACE_NAME_TAKEN`.
 
 ## Commit Changes
 `POST /api/workspaces/{name}/commit`

@@ -107,14 +107,34 @@ const PROJECT: ProjectEntry = {
   visibility: "private",
 };
 
-/** KV over a Map; `failPut` makes writes of keys with that prefix throw. */
-function makeKV(opts: { failPut?: string; landThenFail?: boolean } = {}): KVNamespace {
+interface KVOptions {
+  /** Writes of keys with this prefix throw. */
+  failPut?: string;
+  /** The failing write lands before it throws. */
+  landThenFail?: boolean;
+  /**
+   * After a failed write, reads of keys with the `failPut` prefix fail: by
+   * throwing, or by answering an entry that cannot be parsed.
+   */
+  rereadFails?: "throw" | "corrupt";
+}
+
+/** KV over a Map, failing as {@link KVOptions} says. */
+function makeKV(opts: KVOptions = {}): KVNamespace {
   const store = new Map<string, string>();
+  let putFailed = false;
   return {
-    get: async (key: string) => store.get(key) ?? null,
+    get: async (key: string) => {
+      if (putFailed && opts.failPut && key.startsWith(opts.failPut)) {
+        if (opts.rereadFails === "throw") throw new Error(`kv read failed near ${key}`);
+        if (opts.rereadFails === "corrupt") return "{not json";
+      }
+      return store.get(key) ?? null;
+    },
     put: async (key: string, value: string) => {
       if (opts.failPut && key.startsWith(opts.failPut)) {
         if (opts.landThenFail) store.set(key, value);
+        putFailed = true;
         throw new Error(`kv write failed near ${key}`);
       }
       store.set(key, value);
@@ -144,9 +164,7 @@ function makeArtifacts(deleteError?: Error) {
   return binding;
 }
 
-async function makeEnv(
-  opts: { failPut?: string; landThenFail?: boolean; deleteError?: Error } = {},
-) {
+async function makeEnv(opts: KVOptions & { deleteError?: Error } = {}) {
   const artifacts = makeArtifacts(opts.deleteError);
   const env = {
     ARTIFACTS: artifacts as unknown as Env["ARTIFACTS"],
@@ -359,7 +377,7 @@ describe("request ids on workspace answers (SI-372)", () => {
 });
 
 describe("a create whose workspace record could not be written (SI-372)", () => {
-  it("deletes the fork it made and answers 500", async () => {
+  it("deletes the fork it made when the re-read finds no record, and answers 500", async () => {
     const { env, artifacts } = await makeEnv({ failPut: "workspace:" });
     const res = await create(env, "fresh");
     expect(res.status).toBe(500);
@@ -387,6 +405,24 @@ describe("a create whose workspace record could not be written (SI-372)", () => 
     const { env, artifacts } = await makeEnv({ failPut: "workspace:", landThenFail: true });
     const res = await create(env, "fresh");
     expect(res.status).toBe(500);
+    expect(artifacts.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeps the fork when the record cannot be re-read", async () => {
+    const { env, artifacts } = await makeEnv({ failPut: "workspace:", rereadFails: "throw" });
+    const res = await create(env, "fresh");
+    expect(res.status).toBe(500);
+    const body = await bodyWithId(res);
+    expect(body.error).toBe("Internal error");
+    expect(JSON.stringify(body)).not.toContain("kv read failed");
+    expect(artifacts.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeps the fork when the re-read answers anything but not found", async () => {
+    const { env, artifacts } = await makeEnv({ failPut: "workspace:", rereadFails: "corrupt" });
+    const res = await create(env, "fresh");
+    expect(res.status).toBe(500);
+    expect((await bodyWithId(res)).error).toBe("Internal error");
     expect(artifacts.delete).not.toHaveBeenCalled();
   });
 

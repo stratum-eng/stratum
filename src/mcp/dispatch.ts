@@ -25,6 +25,7 @@ import { contextStorage } from "hono/context-storage";
 import { authMiddleware } from "../middleware/auth";
 import { orgIpAllowlistMiddleware } from "../middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "../middleware/org-second-factor";
+import { requestIdMiddleware } from "../middleware/request-id";
 import { changeOverlapsRouter } from "../routes/change-overlaps";
 import { changesRouter } from "../routes/changes";
 import { changeChecksRouter } from "../routes/checks";
@@ -63,6 +64,8 @@ api.use("*", async (c, next) => {
   c.set("clientIp", subRequestClientIps.get(c.req.raw) ?? "");
   await next();
 });
+// The workspace routes' request id (SI-372), ahead of auth as in src/index.ts.
+api.use("/api/workspaces/*", requestIdMiddleware);
 api.use("*", authMiddleware);
 // An org's second-factor policy (#441). Authz already withholds the org's
 // projects from a grant that was not minted with a second factor, but the
