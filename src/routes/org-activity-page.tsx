@@ -13,6 +13,7 @@
  */
 import type { Context } from "hono";
 import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
+import { queryAuditLog } from "../storage/audit";
 import { type EventCursor, type EventRecord, listEventsForProjects } from "../storage/events";
 import { getOrgBySlug, isOrgAdmin, isOrgMember } from "../storage/orgs";
 import { listProjectsByNamespace } from "../storage/state";
@@ -20,10 +21,14 @@ import { getUser } from "../storage/users";
 import type { Env, ProjectEntry } from "../types";
 import { ACTIVITY_EVENT_TYPES } from "../ui/pages/activity";
 import { ErrorPage, notFoundResponse, serverErrorResponse } from "../ui/pages/error";
-import { OrgActivityPage, type OrgActivityProject } from "../ui/pages/org-activity";
+import {
+  OrgActivityPage,
+  type OrgActivityProject,
+  type OrgPolicyChange,
+} from "../ui/pages/org-activity";
 import { canReadProject, canWriteProject, credentialBindingFrom } from "../utils/authz";
 import { NotFoundError } from "../utils/errors";
-import { createLogger } from "../utils/logger";
+import { createLogger, type Logger } from "../utils/logger";
 import { eventsForViewer, WRITER_ONLY_EVENT_TYPES } from "../utils/reader-views";
 import { changeTitlesById } from "./ui";
 
@@ -159,10 +164,16 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
       : [],
   );
 
-  const idsOf = (actorType: "user" | "agent") =>
-    events.flatMap((e) =>
+  // The org's default policy (SI-388) is the org's own, not any project's, so
+  // its changes are read from the org's audit log and shown above the newest page.
+  const policyChanges = before === undefined ? await orgPolicyChanges(c, logger, org.data.id) : [];
+
+  const idsOf = (actorType: "user" | "agent") => [
+    ...events.flatMap((e) =>
       e.actorType === actorType && e.actorId !== undefined ? [e.actorId] : [],
-    );
+    ),
+    ...(actorType === "user" ? policyChanges.map((entry) => entry.actorId) : []),
+  ];
   const changeIdsByProject = new Map<string, string[]>();
   for (const event of events) {
     const changeId = event.payload.changeId;
@@ -218,6 +229,38 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
       changeTitles={Object.fromEntries(titleEntries)}
       {...(listedEvents.data.hasMore && last !== undefined ? { older: activityCursor(last) } : {})}
       paged={before !== undefined}
+      policyChanges={policyChanges}
     />,
   );
+}
+
+/** How many of the latest default-policy changes the page lists. */
+export const ORG_POLICY_CHANGES_SHOWN = 5;
+
+/**
+ * The latest sets, changes and removals of the org's default policy, from its
+ * audit log. Only who, what and when: the entries hold no policy text. A
+ * failed read shows none rather than failing the feed.
+ */
+async function orgPolicyChanges(
+  c: AppContext,
+  logger: Logger,
+  orgId: string,
+): Promise<OrgPolicyChange[]> {
+  const page = await queryAuditLog(c.env.DB, logger, {
+    orgId,
+    action: "org.default_policy_changed",
+    limit: ORG_POLICY_CHANGES_SHOWN,
+  });
+  if (!page.success) return [];
+  return page.data.entries.flatMap((entry): OrgPolicyChange[] => {
+    const change = entry.detail.change;
+    if (
+      entry.actorId === undefined ||
+      (change !== "set" && change !== "changed" && change !== "removed")
+    ) {
+      return [];
+    }
+    return [{ change, actorId: entry.actorId, at: entry.createdAt }];
+  });
 }

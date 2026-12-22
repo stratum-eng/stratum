@@ -477,6 +477,7 @@ describe("review eval estimate (SI-319)", () => {
     expect(modelPrice("__proto__")).toBeUndefined();
     expect(modelPrice(undefined)).toBeUndefined();
     expect(modelPrice("openai/gpt-5.6-sol")).toEqual({ input: 5, output: 30 });
+    expect(modelPrice("openai/gpt-6-luna")).toEqual({ input: 0.1, output: 0.5 });
     const run: EstimateInput = {
       ...RUN,
       price: modelPrice("constructor"),
@@ -574,6 +575,31 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
     // A file with no date still counts when it is the only one.
     const undated = write("e.json", { model: "z" });
     expect(priorFromResults([undated], "z", undefined)?.source).toBe(undated);
+  });
+
+  it("keeps runs under a policy file apart from runs under the bare defaults (+policy)", () => {
+    const files = [
+      write("bare.json", {
+        ranAt: "2026-12-22T00:00:00Z",
+        model: "m",
+        reasoningEffort: "high",
+        policy: null,
+        cases: [{ outputTokens: 100 }],
+      }),
+      write("policy.json", {
+        ranAt: "2026-12-21T00:00:00Z",
+        model: "m",
+        reasoningEffort: "high",
+        policy: ".stratum/policy.yaml",
+        cases: [{ outputTokens: 900 }],
+      }),
+      write("bad-policy.json", { model: "m", reasoningEffort: "high", policy: 4 }),
+    ];
+    expect(priorFromResults(files, "m", "high")?.medianOutputTokens).toBe(100);
+    expect(priorFromResults(files, "m", "high", ".stratum/policy.yaml")?.medianOutputTokens).toBe(
+      900,
+    );
+    expect(priorFromResults(files, "m", "high", "other.yaml")).toBeUndefined();
   });
 
   it("skips a results file that parses but can't be used, and keeps older valid ones (SI-325)", () => {

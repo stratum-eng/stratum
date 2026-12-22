@@ -174,6 +174,46 @@ jobs:
           path: coverage/
 
   # ========================================================================
+  # Changed-lines Coverage
+  # ========================================================================
+  # The global floors in vitest.config.ts can pass while a pull request adds
+  # src/ code no test runs. This reads the Unit Tests job's coverage report and
+  # fails when under 80% of the src/ lines the pull request adds or changes ran
+  # (SI-311, scripts/changed-lines-coverage-check.ts). It is not a required
+  # check: .stratum/policy.yaml and the ruleset list those by name.
+  changed-lines-coverage:
+    name: Changed-lines Coverage
+    needs: [test]
+    # Only a pull request has a base to diff against; a dispatched run has none.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The diff needs the base branch and the merge base, not one commit.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # The script runs on Node's own type stripping and needs no packages.
+          node-version: "22"
+
+      - name: Download coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-report
+          path: coverage/
+
+      - name: Check coverage of changed lines
+        env:
+          # Through env, never interpolated into the script.
+          BASE_REF: ${{ github.base_ref }}
+        run: npm run coverage:changed -- --base "origin/$BASE_REF"
+
+  # ========================================================================
   # Engines Floor
   # ========================================================================
   engines-floor:

@@ -1,8 +1,8 @@
 import { type Context, Hono } from "hono";
-import { diffTouchesProtectedConfig, loadPolicy } from "../evaluation";
+import { diffTouchesProtectedConfig } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
-import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
+import { policySourceOf } from "../evaluation/policy-source";
 import type { EvalPolicy } from "../evaluation/types";
 import { flags, projectFlagScope } from "../flags";
 import { getAppBotLogin, resolveGitHubToken } from "../github/app-auth";
@@ -37,6 +37,7 @@ import { type DispatchOutcome, dispatchEvaluationRun } from "../services/evaluat
 import { dropRejectedConnection, resolvePrAuthor } from "../services/github-pr-author";
 import { loadPriorReview } from "../services/incremental-review";
 import { PROMOTE_REFUSED_FORGE_MODE, projectMergeIn } from "../services/merge-target";
+import { loadProjectPolicy } from "../services/org-default-policy";
 import { changePageUrl, recordPromotionWaiting } from "../services/promotion-waiting";
 import { workspaceLockRefusal } from "../services/workspace-lock";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
@@ -231,14 +232,7 @@ export async function loadMergePolicyCached(
       }
       const tok = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
       if (!tok.success) throw new Error(tok.error.message);
-      const loaded = await loadPolicy(
-        project.remote,
-        tok.data,
-        logger,
-        projectDefaultBranch(project),
-        llmProviderCatalog(env, logger),
-        { artifacts: env.ARTIFACTS },
-      );
+      const loaded = await loadProjectPolicy(env, project, tok.data, logger);
       if (cacheable) {
         policyCache.set(project.id, { policy: loaded, expires: Date.now() + POLICY_CACHE_TTL_MS });
         await env.STATE.put(policyKvKey(project.id), JSON.stringify(loaded), {
@@ -2650,6 +2644,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
     touchesGitHubConfig: diffTouchesGitHubConfig(diff),
     policyAbsent: evaluatedPolicy.absent === true,
+    policySource: policySourceOf(evaluatedPolicy),
     // May replace `evaluating` (a change queued on an instance whose queue has
     // since been unbound): `recordReevaluation` always allows that.
   };

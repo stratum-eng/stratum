@@ -1,3 +1,4 @@
+import type { PolicySource } from "../evaluation/policy-source";
 import type { EvalResult } from "../evaluation/types";
 import type { AppAuthorReason } from "../services/github-pr-author";
 import type { Change, PromotionWaiting } from "../types";
@@ -15,6 +16,7 @@ import {
   withEvalRunCost,
   withEvalRunOutcome,
 } from "./eval-runs";
+import { policyAbsentColumn, policySourceFromColumn } from "./policy-source-column";
 
 interface ChangeRow {
   id: string;
@@ -102,6 +104,8 @@ function rowToChange(row: ChangeRow): Change {
   if (row.touches_github_config != null)
     change.touchesGitHubConfig = row.touches_github_config === 1;
   if (row.policy_absent === 1) change.policyAbsent = true;
+  const source = policySourceFromColumn(row.policy_absent);
+  if (source !== undefined) change.policySource = source;
   if (row.created_by_user_id !== null) change.createdByUserId = row.created_by_user_id;
   if (row.merged_at !== null) change.mergedAt = row.merged_at;
   if (row.github_owner !== null) change.githubOwner = row.github_owner;
@@ -588,6 +592,8 @@ export interface UpdateChangeStatusOpts {
   touchesProtectedConfig?: boolean;
   touchesGitHubConfig?: boolean;
   policyAbsent?: boolean;
+  /** Which policy ran (SI-388); stored in `policy_absent` with it. */
+  policySource?: PolicySource;
   mergedAt?: string;
   githubOwner?: string;
   githubRepo?: string;
@@ -801,10 +807,7 @@ function buildUpdateChangeStatusStatement(
     "touches_github_config",
     opts?.touchesGitHubConfig !== undefined ? (opts.touchesGitHubConfig ? 1 : 0) : undefined,
   );
-  addOptional(
-    "policy_absent",
-    opts?.policyAbsent !== undefined ? (opts.policyAbsent ? 1 : 0) : undefined,
-  );
+  addOptional("policy_absent", policyAbsentColumn(opts ?? {}));
   addOptional("merged_at", opts?.mergedAt);
   addOptional("github_owner", opts?.githubOwner);
   addOptional("github_repo", opts?.githubRepo);

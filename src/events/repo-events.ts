@@ -31,13 +31,12 @@
  * it. Every action re-reads the current tips natively and is safe to repeat.
  * An event Stratum does not recognise does nothing.
  */
-import { loadPolicy } from "../evaluation";
-import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { requestPushMirror } from "../github/mirror";
 import { finishImport } from "../queue/import-queue";
 import { cacheEvaluatedDiff } from "../services/change-diff";
 import { workspaceDiff } from "../services/change-flow";
 import { dispatchEvaluationRun } from "../services/evaluation-run";
+import { loadProjectPolicy } from "../services/org-default-policy";
 import { withArtifactsRepo } from "../storage/artifacts-reads";
 import {
   claimChangeDiffRefreshFor,
@@ -294,14 +293,7 @@ export async function evaluateOnPushEnabled(
   const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
   if (!token.success) return false;
   try {
-    const policy = await loadPolicy(
-      project.remote,
-      token.data,
-      logger,
-      projectDefaultBranch(project),
-      llmProviderCatalog(env, logger),
-      { artifacts: env.ARTIFACTS },
-    );
+    const policy = await loadProjectPolicy(env, project, token.data, logger);
     return policy.configError === undefined && policy.evaluateOnPush === true;
   } catch {
     return false;

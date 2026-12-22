@@ -3754,6 +3754,44 @@ describe("the workflow", () => {
     for (const step of steps) expect(String(step.run ?? "")).not.toMatch(/playwright\S* install/);
   });
 
+  it("installs dependencies only after root is dropped, with lifecycle scripts off (SI-303)", () => {
+    const steps = job(workflow, "work").steps;
+    const names = steps.map((step) => step.name);
+    const install = names.indexOf("Install");
+    // Every step the order is checked against must exist, or the check passes
+    // vacuously against -1.
+    for (const before of [
+      "Drop root for the agent",
+      "Start the Stratum relay",
+      "Trusted review feedback",
+    ]) {
+      expect(names.indexOf(before), before).toBeGreaterThanOrEqual(0);
+      expect(install, before).toBeGreaterThan(names.indexOf(before));
+    }
+    const claude = steps.findIndex((step) =>
+      step.uses?.startsWith("anthropics/claude-code-action"),
+    );
+    expect(install).toBeLessThan(claude);
+    const lines = String(steps[install]?.run ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    expect(lines).toEqual([
+      "npm ci --ignore-scripts",
+      "npm rebuild @biomejs/biome esbuild workerd",
+    ]);
+    // No other step in any job runs a bare install with scripts on.
+    for (const [jobName, j] of Object.entries(workflow.jobs)) {
+      for (const step of j.steps) {
+        for (const line of String(step.run ?? "").split("\n")) {
+          if (/\bnpm (ci|install|i)\b/.test(line)) {
+            expect(line, `${jobName}: ${step.name}`).toContain("--ignore-scripts");
+          }
+        }
+      }
+    }
+  });
+
   it("limits outbound traffic and sandboxes commands in every agent job", () => {
     const review = parse(claudeReviewWorkflow) as Workflow;
     const agentJobs: [string, Job][] = [

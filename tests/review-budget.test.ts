@@ -166,6 +166,17 @@ describe("usdForUsage", () => {
     ).toBeCloseTo(0.4 * 1.4 + 0.6 * 0.26);
   });
 
+  it("prices GPT-6 Luna at its own list rates, cached input included", () => {
+    // $0.10 in, $0.01 cached in, $0.50 out. 400k fresh + 600k cached, 1M out.
+    expect(
+      usdForUsage("openai/gpt-6-luna", {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cachedInputTokens: 600_000,
+      }),
+    ).toBeCloseTo(0.4 * 0.1 + 0.6 * 0.01 + 0.5);
+  });
+
   it("prices cached input as ordinary input on a model with no cached rate", () => {
     expect(
       usdForUsage(SCOUT, { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 900_000 }),

@@ -1,10 +1,9 @@
 import { Hono } from "hono";
-import { llmProviderCatalog } from "../evaluation/llm-providers";
-import { loadPolicy } from "../evaluation/policy-loader";
 import { scanContentForSecrets } from "../evaluation/secret-scanner";
 import { checkResolutionMergeProtection } from "../merge/protection";
 import { authMiddleware } from "../middleware/auth";
 import { billingContextFor, buildEvaluators, runEvaluation } from "../services/change-flow";
+import { loadProjectPolicy } from "../services/org-default-policy";
 import { recordAudit } from "../storage/audit";
 import { getChange } from "../storage/changes";
 import { recordCosts, resolveBillingSubject } from "../storage/costs";
@@ -682,14 +681,7 @@ app.post("/projects/conflicts/:id/resolve", async (c) => {
     }
     const { diff, baseSha } = diffResult.data;
 
-    const policy = await loadPolicy(
-      project.remote,
-      projectToken.data,
-      logger,
-      branch,
-      llmProviderCatalog(c.env, logger),
-      { artifacts: c.env.ARTIFACTS },
-    );
+    const policy = await loadProjectPolicy(c.env, project, projectToken.data, logger, branch);
     // No workspace repo access is passed for the sandbox evaluator: the content
     // being judged here has no commit of its own yet — that's the point, it must
     // pass BEFORE resolveConflict creates one — so there is no ref a sandbox

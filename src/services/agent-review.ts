@@ -33,7 +33,6 @@ import {
   spendCrossings,
   usdForUsage,
 } from "../billing/review-budget";
-import { loadPolicy } from "../evaluation";
 import {
   AGENT_REVIEW_BRIEF,
   type AgentReviewSettings,
@@ -45,7 +44,6 @@ import {
   normalizeAgentFindings,
   worstCaseUsage,
 } from "../evaluation/agent-review";
-import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { hmacSha256Hex } from "../evaluation/signing-secret";
 import { resolveGitHubToken } from "../github/app-auth";
 import { GitHubClient } from "../github/client";
@@ -75,6 +73,7 @@ import {
   reviewJobAllowanceMs,
   submitReviewJob,
 } from "./ci-executor";
+import { loadProjectPolicy } from "./org-default-policy";
 
 /** Where the executor reports a review: `<origin>/api/agent-reviews/<reviewId>`. */
 export const AGENT_REVIEW_CALLBACK_PATH = "/api/agent-reviews";
@@ -430,14 +429,7 @@ export async function runAgentReview(
   // The base branch's policy, never the change's: a change cannot turn its
   // own reviewer on, choose its model or raise its budget.
   const branch = projectDefaultBranch(project);
-  const policy = await loadPolicy(
-    project.remote,
-    projectToken.data,
-    logger,
-    branch,
-    llmProviderCatalog(env, logger),
-    { artifacts: env.ARTIFACTS },
-  );
+  const policy = await loadProjectPolicy(env, project, projectToken.data, logger, branch);
   const settings: AgentReviewSettings | undefined = policy.review?.agent;
   if (policy.configError) return skip("the project's policy is invalid");
   if (settings === undefined || !settings.enabled) {
@@ -1088,14 +1080,7 @@ async function inlineCommentsOn(env: Env, logger: Logger, project: ProjectEntry)
   const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
   if (!token.success) return false;
   try {
-    const policy = await loadPolicy(
-      project.remote,
-      token.data,
-      logger,
-      projectDefaultBranch(project),
-      llmProviderCatalog(env, logger),
-      { artifacts: env.ARTIFACTS },
-    );
+    const policy = await loadProjectPolicy(env, project, token.data, logger);
     if (policy.configError) return false;
     return policy.review?.inlineComments !== false;
   } catch {

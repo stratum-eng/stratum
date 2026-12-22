@@ -1013,7 +1013,7 @@ export function buildTools(
     ),
     tool(
       "stratum_check_policy",
-      "Check a policy file before committing it, with the same rules the merge gates use: a `.stratum/policy.yaml` that doesn't parse, or names an evaluator Stratum can't build, blocks every merge until it is fixed. Send the file's text as `content`. The answer is `valid`, `errors` (each with `line`, `column` and `message`) and the `evaluators` it would run. Nothing is read from the project or written. At most 64 KB. Agent tokens may use it. Needs read access to the project and a write grant (mcp:write): the check is sent as a POST, which a read-only grant is refused.",
+      "Check a policy file before committing it, with the same rules the merge gates use: a `.stratum/policy.yaml` that doesn't parse, or names an evaluator Stratum can't build, blocks every merge until it is fixed. Send the file's text as `content`. The answer is `valid`, `errors` (each with `line`, `column` and `message`) and the `evaluators` it would run. It also says which policy the project's changes meet now, as `policySource` (`repository`, `org_default` or `none`) and `policySourceLabel` (\"This repository's policy file\", \"Your organization's default policy\" or \"No policy\"): a repository's own file always wins entirely over its organization's default policy, and the two are never merged. Those two are left out when the project's policy can't be read just now. Nothing is written. At most 64 KB. Agent tokens may use it. Needs read access to the project and a write grant (mcp:write): the check is sent as a POST, which a read-only grant is refused.",
       {
         project: projectArg,
         content: { type: "string", description: "The policy file's full text (YAML)" },
@@ -1169,6 +1169,32 @@ export function buildTools(
         role: { type: "enum", values: ["member", "admin"], description: "The new role" },
       },
       (a) => client.setOrgMemberRole(a.org, a.user_id, a.role),
+    ),
+    tool(
+      "stratum_set_org_default_policy",
+      "Set, change or remove an organization's default policy: the policy every project of the organization runs when its repository has no `.stratum/policy.yaml` (or `stratum.config.json`) of its own. A repository's own file always wins entirely; the two are never merged. Personal projects are not affected. Pass `content` (the YAML, at most 64 KB) to set or change it, or `remove: true` to remove it, exactly one. The YAML is checked with the same rules as a repository's policy file (check it first with stratum_check_policy) and refused with POLICY_INVALID and the reason if it would be refused there, or if it declares `deploys`; nothing is stored then. Every set, change and removal is written to the organization's audit log. The answer has the stored `defaultPolicy` (its `content`, `setBy` and `setAt`, or null) and `changed`. Org admins only. User credentials only: an agent token, or a connection bound to an agent, is refused with AGENT_CANNOT_SET_POLICY. Needs a write grant (mcp:write).",
+      {
+        org: orgArg,
+        content: {
+          type: "string",
+          description: "The default policy's full text (YAML)",
+          optional: true,
+        },
+        remove: {
+          type: "boolean",
+          description: "Remove the organization's default policy",
+          optional: true,
+        },
+      },
+      (a) => {
+        const removing = a.remove === true;
+        if (removing === (a.content !== undefined)) {
+          throw new InvalidArgumentError("give exactly one of content or remove: true");
+        }
+        return removing
+          ? client.removeOrgDefaultPolicy(a.org)
+          : client.setOrgDefaultPolicy(a.org, a.content as string);
+      },
     ),
     tool(
       "stratum_invite_org_member",
