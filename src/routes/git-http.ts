@@ -24,6 +24,7 @@ import {
 import { readWorkspaceLock } from "../services/workspace-lock";
 import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken } from "../storage/api-tokens";
+import { fetchArtifactsGit } from "../storage/artifacts-op-meter";
 import { updateChangeStatus } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import {
@@ -471,7 +472,8 @@ async function proxyUpstream(
 
   let upstream: Response;
   try {
-    upstream = await fetch(upstreamUrl, { method, headers, body, redirect: "manual" });
+    // Counted when it is an upload-pack or receive-pack call (SI-357).
+    upstream = await fetchArtifactsGit(upstreamUrl, { method, headers, body, redirect: "manual" });
   } catch (error) {
     logger.error("Git upstream fetch failed", error instanceof Error ? error : undefined, {
       upstreamUrl,
@@ -1062,7 +1064,7 @@ async function forwardPackToWorkspace(
   }
   let upstream: Response;
   try {
-    upstream = await fetch(`${workspaceRemote}/${RECEIVE_PACK}`, {
+    upstream = await fetchArtifactsGit(`${workspaceRemote}/${RECEIVE_PACK}`, {
       method: "POST",
       headers,
       body,

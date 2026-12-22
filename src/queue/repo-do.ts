@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { type ResyncOutcome, type ResyncSource, runResync } from "../github/resync";
+import { meteredEnv } from "../storage/artifacts-op-meter";
 import { getChange, markChangeMerged, mergeTransitionOpts } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import { blobObject, commitObject, treeObject } from "../storage/git-objects";
@@ -61,6 +62,11 @@ interface BenchAdvance {
 }
 
 export class RepoDO extends DurableObject<Env> {
+  /** Its Artifacts operations are counted by kind (SI-357). */
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, meteredEnv(env));
+  }
+
   private coord?: GroupCommitCoordinator<BenchAdvance, void>;
   // Phase 2 bench state: the working tree (path -> blob oid), the current commit,
   // and counters. Real git objects; conflicts resolved server-side, never rejected.

@@ -9,6 +9,7 @@ import type { Logger } from "../utils/logger";
 import type { PhaseTimer } from "../utils/phase-timer";
 import { err, fromPromise, ok, type Result } from "../utils/result";
 import { isTraversalPath, isValidRefName } from "../utils/validation";
+import { fetchArtifactsGit } from "./artifacts-op-meter";
 import { artifactsRepoNameFromRemote } from "./artifacts-remote";
 import { type CommitLanded, commitLanded } from "./commit-landed";
 import {
@@ -67,7 +68,8 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
 
       signal?.throwIfAborted();
       const fetchStart = Date.now();
-      const response = await fetch(url, {
+      // Counted when it is a clone, fetch or push to an Artifacts remote (SI-357).
+      const response = await fetchArtifactsGit(url, {
         method,
         headers,
         body,

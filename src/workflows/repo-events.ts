@@ -1,5 +1,6 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { handleRepoEvent, repoEventDeps } from "../events/repo-events";
+import { meteredEnv } from "../storage/artifacts-op-meter";
 import type { Env } from "../types";
 import { createLogger } from "../utils/logger";
 
@@ -29,6 +30,11 @@ const STEP = {
  * handler still treats the event as a hint: see src/events/repo-events.ts.
  */
 export class RepoEventsWorkflow extends WorkflowEntrypoint<Env, unknown> {
+  /** Its Artifacts operations are counted by kind (SI-357). */
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, meteredEnv(env));
+  }
+
   override async run(event: Readonly<WorkflowEvent<unknown>>, step: WorkflowStep) {
     const handle = async () => {
       const logger = createLogger({ component: "RepoEvents" });

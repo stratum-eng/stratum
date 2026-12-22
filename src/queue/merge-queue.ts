@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { meteredEnv } from "../storage/artifacts-op-meter";
 import { getChange, markChangeMerged, mergeTransitionOpts } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import { freshRepoToken, mergeWorkspaceIntoProject } from "../storage/git-ops";
@@ -32,6 +33,11 @@ export interface MergeOutcome {
 // Must extend DurableObject: callers invoke merge() over RPC, which the runtime
 // only enables for classes that extend the special base class.
 export class MergeQueue extends DurableObject<Env> {
+  /** Its Artifacts operations are counted by kind (SI-357). */
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, meteredEnv(env));
+  }
+
   /**
    * Deletion-cascade RPC: DO storage is only reachable from inside the class,
    * so the project cascade calls this to drop any durable state this queue

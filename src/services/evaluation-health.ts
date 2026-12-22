@@ -26,6 +26,9 @@
  *   clone fallbacks can be removed once they stop (SI-137); a finding only
  *   when a helper falls back on more than a fifth of its reads, which means
  *   native reads are broken for it.
+ * - **Artifacts operations** (SI-357): the last day's calls to Artifacts by
+ *   kind, the billed operations they weigh, and a 30-day projection in
+ *   dollars, logged under its own heading. A report line, never a finding.
  * - **Advisory reviews that didn't finish** (SI-104). An advisory review never
  *   fails a change, so one that times out or errors on every run leaves every
  *   change green with nothing reviewed. Its reason starts with the advisory
@@ -46,6 +49,14 @@ import { gatewayZdrEnabled, operatorGateway, WorkersAiProvider } from "../evalua
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy, LlmEvaluatorConfig } from "../evaluation/types";
 import type { FlagEnv } from "../flags";
+import {
+  ARTIFACTS_INCLUDED_OPS_PER_MONTH,
+  ARTIFACTS_OP_WEIGHTS,
+  ARTIFACTS_USD_PER_1000_OPS,
+  type ArtifactsOpCount,
+  artifactsOpCounts,
+  projectArtifactsMonthlyUsd,
+} from "../storage/artifacts-op-meter";
 import { parseOutcome } from "../storage/eval-runs";
 import { type NativeReadCount, nativeReadCounts } from "../storage/native-read-meter";
 import type { Env } from "../types";
@@ -723,6 +734,81 @@ export async function countNativeReadFallbacks(
   return { findings, counts: read.counts };
 }
 
+/** The heading the Artifacts operations section is logged under (SI-357). */
+export const ARTIFACTS_OPS_HEADING = "Artifacts operations (last 24 hours)";
+
+/**
+ * The last day's Artifacts operations by kind (SI-357), read the way the
+ * native read counts are: `counts` is null, with `why`, when unconfigured
+ * (skipped) or unreadable (unknown). Neither is a finding: the section only
+ * reports.
+ */
+export async function readArtifactsOps(
+  env: Partial<
+    Pick<Env, "CLOUDFLARE_ACCOUNT_ID" | "REVIEW_RECONCILE_API_TOKEN" | "STRATUM_ENVIRONMENT">
+  >,
+  fetcher: typeof fetch = fetch,
+): Promise<{ counts: ArtifactsOpCount[] | null; why?: string; unknown?: true }> {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = env.REVIEW_RECONCILE_API_TOKEN?.trim();
+  const environment = env.STRATUM_ENVIRONMENT?.trim();
+  if (!accountId || !apiToken || !environment) {
+    const missing = [
+      accountId ? null : "CLOUDFLARE_ACCOUNT_ID",
+      apiToken ? null : "REVIEW_RECONCILE_API_TOKEN",
+      environment ? null : "STRATUM_ENVIRONMENT",
+    ].filter((name): name is string => name !== null);
+    return { counts: null, why: `skipped, not configured: ${missing.join(", ")} unset` };
+  }
+  const read = await artifactsOpCounts({ accountId, apiToken, environment }, fetcher);
+  if (!read.ok) return { counts: null, why: `unknown, ${read.why}`, unknown: true };
+  return { counts: read.counts };
+}
+
+function formatOps(n: number): string {
+  return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
+/** The pricing the projection assumes, printed beside it. */
+export function artifactsPricingAssumptions(): string {
+  const w = ARTIFACTS_OP_WEIGHTS;
+  return [
+    `${formatOps(ARTIFACTS_INCLUDED_OPS_PER_MONTH)} operations included per month`,
+    `then $${ARTIFACTS_USD_PER_1000_OPS.toFixed(2)} per 1,000`,
+    `content reads count 1/${Math.round(1 / w["content-read"])}`,
+    `token create and revoke count ${w["token-mint"]}`,
+    `listRefs and tree listing count ${w["list-refs"]}`,
+    "everything else counts 1",
+    "failed calls are counted as billed",
+  ].join("; ");
+}
+
+/**
+ * The Artifacts operations section of the daily report (SI-357): the heading,
+ * one line per kind (calls, failed calls, billed operations), the billed
+ * total, and the 30-day projection with its assumptions. The projection is the
+ * day's billed operations times 30, less the included 10,000, at $0.15 per
+ * 1,000, and never below zero.
+ */
+export function artifactsOpsReport(counts: ArtifactsOpCount[] | null, why?: string): string {
+  if (counts === null) return [ARTIFACTS_OPS_HEADING, `- ${why ?? "unknown"}`].join("\n");
+  const billed = counts.reduce((sum, count) => sum + count.billed, 0);
+  const calls = counts.reduce((sum, count) => sum + count.calls, 0);
+  const usd = projectArtifactsMonthlyUsd(billed);
+  return [
+    ARTIFACTS_OPS_HEADING,
+    ...(counts.length === 0
+      ? ["- no operations counted"]
+      : counts.map(
+          (count) =>
+            `- ${count.kind}: ${formatOps(count.calls)} calls${count.errors > 0 ? ` (${formatOps(count.errors)} failed)` : ""}, ${formatOps(count.billed)} billed`,
+        )),
+    `- Total: ${formatOps(calls)} calls, ${formatOps(billed)} billed operations`,
+    `- 30-day projection: $${usd.toFixed(2)} (${formatOps(billed)} x 30 = ${formatOps(billed * 30)} billed operations a month)`,
+    `- Assumptions: ${artifactsPricingAssumptions()}`,
+  ].join("\n");
+}
+
 /** The day's native read counts as one log field: `helper fallbacks/reads`, comma separated. */
 function nativeReadSummary(counts: NativeReadCount[]): string {
   return counts.map(({ helper, reads, fallbacks }) => `${helper} ${fallbacks}/${reads}`).join(", ");
@@ -795,6 +881,7 @@ export async function runEvaluationHealthCheck(
   const advisory = await countUnfinishedAdvisoryReviews(env, logger, now);
   const queueWait = await dailyQueueWaitSummary(env, logger, now);
   const nativeReads = await countNativeReadFallbacks(env);
+  const artifactsOps = await readArtifactsOps(env);
   const blocking = [...(canary.skipped ? [] : canary.findings), ...counted.findings];
   const findings = [...blocking, ...advisory.findings, ...nativeReads.findings];
   // The time the canary's own model was given, so the alert says what a
@@ -848,6 +935,18 @@ export async function runEvaluationHealthCheck(
           nativeReadsByHelper: nativeReadSummary(nativeReads.counts),
         }
       : { nativeReadsUnknown: nativeReads.why ?? "unknown" }),
+  });
+  // Its own section, never an alert: what Artifacts would bill for a month like today.
+  const artifactsBilled = artifactsOps.counts?.reduce((sum, count) => sum + count.billed, 0);
+  logger.info(ARTIFACTS_OPS_HEADING, {
+    report: artifactsOpsReport(artifactsOps.counts, artifactsOps.why),
+    ...(artifactsBilled !== undefined
+      ? {
+          artifactsBilledOps: Math.round(artifactsBilled * 100) / 100,
+          artifactsProjectedUsd30d:
+            Math.round(projectArtifactsMonthlyUsd(artifactsBilled) * 100) / 100,
+        }
+      : { artifactsOpsUnknown: artifactsOps.why ?? "unknown" }),
   });
   return { findings, canarySkipped: canary.skipped, queueWait, alert };
 }
