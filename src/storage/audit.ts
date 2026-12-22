@@ -170,6 +170,10 @@ export type AuditAction =
   // set or change, the text's SHA-256, its size and the evaluator types it
   // runs; never the text, which can hold a webhook's signing key.
   | "org.default_policy_changed"
+  // An org admin set, changed or turned off the org's maximum API token
+  // lifetime (SI-403). Records the new limit and the previous one (null for
+  // off) and how (`via`: page or api).
+  | "org.token_lifetime_changed"
   | "org.ip_access_denied"
   // GitHub issue import (#421): copies a repository's issues into the project
   // using the instance's GitHub credential, so who started one is recorded.

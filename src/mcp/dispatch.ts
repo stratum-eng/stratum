@@ -25,6 +25,7 @@ import { contextStorage } from "hono/context-storage";
 import { authMiddleware } from "../middleware/auth";
 import { orgIpAllowlistMiddleware } from "../middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "../middleware/org-second-factor";
+import { orgTokenLifetimeMiddleware } from "../middleware/org-token-lifetime";
 import { requestIdMiddleware } from "../middleware/request-id";
 import { changeOverlapsRouter } from "../routes/change-overlaps";
 import { changesRouter } from "../routes/changes";
@@ -79,6 +80,9 @@ api.use("*", orgSecondFactorMiddleware);
 // result can show, instead of a bare "not found" for a project the caller can
 // see from an allowed network.
 api.use("*", orgIpAllowlistMiddleware);
+// An org's maximum API token lifetime (SI-403): `TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`
+// for an API token the org's limit refuses, as in src/index.ts.
+api.use("*", orgTokenLifetimeMiddleware);
 
 // Mount order mirrors src/index.ts exactly. It matters: `issuesRouter` and
 // `projectsRouter` share the `/api/projects` prefix, and swapping them lets a

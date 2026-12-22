@@ -4,6 +4,7 @@ import { warmEntitlements } from "../billing/entitlements";
 import { isGitHttpPath } from "../routes/git-http";
 import { isOAuthClientEndpoint } from "../routes/mcp-oauth";
 import { applyCredentialPolicy } from "../services/org-second-factor";
+import { type ApiTokenLifetime, applyApiTokenLifetime } from "../services/org-token-lifetime";
 import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken, touchApiTokenLastUsed } from "../storage/api-tokens";
 import type { CredentialPolicy, MintFactors } from "../storage/credential-factors";
@@ -304,9 +305,11 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
       let lastUsedAt: string | undefined;
       let binding: CredentialBinding | null = null;
       let policy: CredentialPolicy | undefined;
+      let lifetime: ApiTokenLifetime | undefined;
 
       if (scopedToken.success) {
         policy = scopedToken.data.policy;
+        lifetime = scopedToken.data.lifetime;
         user = scopedToken.data.user;
         scope = scopedToken.data.scope;
         tokenId = scopedToken.data.tokenId;
@@ -413,6 +416,9 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
       // the request reaches one of those orgs' resources, exactly as for a
       // session below.
       applyCredentialPolicy(c, policy);
+      // Org maximum token lifetime (SI-403): scoped tokens only, recorded here
+      // and enforced only where the request reaches one of those orgs.
+      applyApiTokenLifetime(c, lifetime);
       // Read off `user`, which both branches above populate — the scoped-token
       // join selects `telemetry_opt_out` for exactly this reason, so opting out
       // is not defeated by authenticating with a scoped token instead of the

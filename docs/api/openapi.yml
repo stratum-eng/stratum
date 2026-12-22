@@ -6525,7 +6525,9 @@ paths:
       description: >
         For an org admin or the owner, the response also carries
         `secondFactorImpact`: how many of the members' live credentials the
-        second-factor policy refuses, whether or not it is currently on.
+        second-factor policy refuses, whether or not it is currently on; and,
+        while a maximum token lifetime is set, `tokenLifetimeImpact`: how many
+        of the members' live API tokens break it (counts only).
       responses:
         "200":
           description: The policy
@@ -6539,7 +6541,7 @@ paths:
     put:
       operationId: setOrgSecurityPolicy
       tags: [orgs]
-      summary: Set the org's second-factor requirement and/or IP allowlist (admins/owner only)
+      summary: Set the org's second-factor requirement, IP allowlist and/or maximum API token lifetime (admins/owner only)
       description: >
         When `requireSecondFactor` is true, a member's browser session reaches
         this org's projects and `/api/orgs/{slug}/*` endpoints only if it passed
@@ -6577,7 +6579,22 @@ paths:
         `org.ip_access_denied` (sampled: once per member per org per 10 minutes).
 
 
-        Send either field, or both.
+        `maxTokenLifetimeDays` (30, 90 or 365; `null` or `"off"` turns it off)
+        requires every API token that can reach this org to expire within that
+        many days of its creation. Creating a token bound to the org or one of
+        its projects without such an expiry is refused with
+        `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` (`503` with
+        `maxTokenLifetimeDays: null` while the limit can't be read). An existing API token that breaks
+        it (account-wide or bound) gets `403 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`,
+        with `org` and `maxTokenLifetimeDays`, on this org's projects (including
+        git and MCP) and `/api/orgs/{slug}/*` endpoints, except reading the
+        policy and leaving the org; members only, anyone else gets the route's
+        usual 404. It keeps its other access. Sessions, OAuth grants, agent
+        tokens and the legacy key are not affected. Stored in KV. Changes are
+        audited as `org.token_lifetime_changed`.
+
+
+        Send any of the fields, alone or together.
       requestBody:
         required: true
         content:
@@ -7197,7 +7214,14 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 365
-                  description: Omit for a token that never expires.
+                  description: >
+                    Omit for a token that never expires. A token bound to an org
+                    (or one of its projects) whose maximum token lifetime is set
+                    must expire within it, or the request is
+                    `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`. If that limit could
+                    not be read, no token is created and the request is
+                    `503 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` with
+                    `maxTokenLifetimeDays: null`.
                 project:
                   type: string
                   example: "@alice/web"
@@ -7259,6 +7283,14 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: >
+            The token would reach an org whose maximum token lifetime could not
+            be read (code TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT, with `org` and
+            `maxTokenLifetimeDays: null`). No token is created; try again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/users/me/tokens/{id}:
     delete:
@@ -9847,11 +9879,34 @@ components:
         setAt: { type: string, format: date-time }
     OrgSecurityPolicy:
       type: object
-      required: [requireSecondFactor, ipAllowlist]
+      required: [requireSecondFactor, ipAllowlist, maxTokenLifetimeDays]
       properties:
         requireSecondFactor:
           type: boolean
           description: Members must sign in with a second factor (passkey, or this org's SSO)
+        maxTokenLifetimeDays:
+          type: [integer, "null"]
+          enum: [30, 90, 365, null]
+          description: >
+            API tokens that can reach the org must expire within this many days
+            of their creation. `null` means no limit.
+        tokenLifetimeImpact:
+          type: object
+          description: >
+            Admins and the owner only, on `GET`, while a limit is set. The
+            members' live API tokens that reach the org and break the limit.
+            Counts only.
+          required: [apiTokens, members]
+          properties:
+            apiTokens:
+              type: integer
+              description: API tokens that are account-wide, bound to this org, or bound to one of its projects, and break the limit
+            members:
+              type: integer
+              description: Members holding at least one of them
+            truncated:
+              type: boolean
+              description: More than 10,000 tokens reach the org and only the oldest 10,000 were checked; the real numbers are at least these, even when they are 0
         ipAllowlist:
           type: array
           maxItems: 100
@@ -9889,9 +9944,20 @@ components:
       anyOf:
         - required: [requireSecondFactor]
         - required: [ipAllowlist]
+        - required: [maxTokenLifetimeDays]
       properties:
         requireSecondFactor:
           type: boolean
+        maxTokenLifetimeDays:
+          description: >
+            30, 90 or 365 days, or `null` (or the string `"off"`) for no limit.
+            Anything else is `400`.
+          oneOf:
+            - type: integer
+              enum: [30, 90, 365]
+            - type: string
+              enum: ["off"]
+            - type: "null"
         ipAllowlist:
           type: array
           maxItems: 100

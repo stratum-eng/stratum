@@ -29,6 +29,15 @@ const POLICY_CHANGE_TEXT: Record<OrgPolicyChange["change"], string> = {
   removed: "removed the default policy",
 };
 
+/** One change to the org's maximum API token lifetime (SI-403), from the audit log. */
+export interface OrgTokenLifetimeChange {
+  /** The new limit in days, or null when it was turned off. */
+  maxDays: number | null;
+  /** The org admin who made it. */
+  actorId: string;
+  at: string;
+}
+
 /** The feed's filters, already checked against the org's projects and the known types. */
 export interface OrgActivityFilters {
   project?: string;
@@ -56,6 +65,8 @@ interface OrgActivityPageProps {
   paged: boolean;
   /** The latest changes to the org's default policy, newest first (SI-388). */
   policyChanges?: OrgPolicyChange[];
+  /** The latest changes to the org's maximum API token lifetime, newest first (SI-403). */
+  tokenLifetimeChanges?: OrgTokenLifetimeChange[];
 }
 
 /** The page's address with these filters and cursor, leaving out what is unset. */
@@ -92,6 +103,7 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
   older,
   paged,
   policyChanges = [],
+  tokenLifetimeChanges = [],
 }) => {
   const byId = new Map(projects.map((project) => [project.id, project]));
   const contextFor = (event: EventRecord): ActivityContext => {
@@ -138,6 +150,28 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
           {isAdmin && (
             <p class="settings-help">
               <a href={`/orgs/${org.slug}/settings#default-policy`}>See the default policy</a>
+            </p>
+          )}
+        </div>
+      )}
+
+      {tokenLifetimeChanges.length > 0 && (
+        <div class="card" id="token-lifetime-changes">
+          <h2>Maximum API token lifetime</h2>
+          <ul class="org-policy-changes">
+            {tokenLifetimeChanges.map((entry) => (
+              <li key={`${entry.at}-${entry.actorId}`}>
+                <ActorName type="user" id={entry.actorId} names={actors} />{" "}
+                {entry.maxDays === null
+                  ? "turned off the maximum API token lifetime"
+                  : `set the maximum API token lifetime to ${entry.maxDays} days`}{" "}
+                <Timestamp iso={entry.at} />
+              </li>
+            ))}
+          </ul>
+          {isAdmin && (
+            <p class="settings-help">
+              <a href={`/orgs/${org.slug}/settings#token-lifetime`}>See the security settings</a>
             </p>
           )}
         </div>

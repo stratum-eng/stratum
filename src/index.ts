@@ -14,6 +14,7 @@ import { htmlErrorPagesMiddleware } from "./middleware/html-errors";
 import { movedProjectMiddleware } from "./middleware/moved-project";
 import { orgIpAllowlistMiddleware } from "./middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "./middleware/org-second-factor";
+import { orgTokenLifetimeMiddleware } from "./middleware/org-token-lifetime";
 import { rateLimitMiddleware } from "./middleware/rate-limit";
 import { requestIdMiddleware } from "./middleware/request-id";
 import { securityHeadersMiddleware, setHtmlSecurityHeaders } from "./middleware/security-headers";
@@ -170,6 +171,8 @@ app.use("*", orgSecondFactorMiddleware);
 // After auth, same shape: an org's IP allowlist (#399) binds only that org's
 // resources — `/api/orgs/:slug/*` here, org projects through authz.
 app.use("*", orgIpAllowlistMiddleware);
+// After auth, same shape again: an org's maximum API token lifetime (SI-403).
+app.use("*", orgTokenLifetimeMiddleware);
 app.use("*", rateLimitMiddleware());
 // After auth: a 404 at the path a project moved away from forwards to its new
 // path, for callers who may read it (SI-254).

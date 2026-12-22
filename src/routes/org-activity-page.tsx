@@ -15,6 +15,7 @@ import type { Context } from "hono";
 import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
 import { queryAuditLog } from "../storage/audit";
 import { type EventCursor, type EventRecord, listEventsForProjects } from "../storage/events";
+import { asTokenLifetimeDays } from "../storage/org-token-lifetime";
 import { getOrgBySlug, isOrgAdmin, isOrgMember } from "../storage/orgs";
 import { listProjectsByNamespace } from "../storage/state";
 import { getUser } from "../storage/users";
@@ -25,6 +26,7 @@ import {
   OrgActivityPage,
   type OrgActivityProject,
   type OrgPolicyChange,
+  type OrgTokenLifetimeChange,
 } from "../ui/pages/org-activity";
 import { canReadProject, canWriteProject, credentialBindingFrom } from "../utils/authz";
 import { NotFoundError } from "../utils/errors";
@@ -167,12 +169,16 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
   // The org's default policy (SI-388) is the org's own, not any project's, so
   // its changes are read from the org's audit log and shown above the newest page.
   const policyChanges = before === undefined ? await orgPolicyChanges(c, logger, org.data.id) : [];
+  // Its maximum API token lifetime (SI-403) is the org's own too, read the same way.
+  const lifetimeChanges =
+    before === undefined ? await orgTokenLifetimeChanges(c, logger, org.data.id) : [];
 
   const idsOf = (actorType: "user" | "agent") => [
     ...events.flatMap((e) =>
       e.actorType === actorType && e.actorId !== undefined ? [e.actorId] : [],
     ),
     ...(actorType === "user" ? policyChanges.map((entry) => entry.actorId) : []),
+    ...(actorType === "user" ? lifetimeChanges.map((entry) => entry.actorId) : []),
   ];
   const changeIdsByProject = new Map<string, string[]>();
   for (const event of events) {
@@ -230,6 +236,7 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
       {...(listedEvents.data.hasMore && last !== undefined ? { older: activityCursor(last) } : {})}
       paged={before !== undefined}
       policyChanges={policyChanges}
+      tokenLifetimeChanges={lifetimeChanges}
     />,
   );
 }
@@ -262,5 +269,29 @@ async function orgPolicyChanges(
       return [];
     }
     return [{ change, actorId: entry.actorId, at: entry.createdAt }];
+  });
+}
+
+/**
+ * The latest changes to the org's maximum API token lifetime (SI-403), from its
+ * audit log: who, the new limit (null for off) and when. A failed read shows
+ * none rather than failing the feed.
+ */
+async function orgTokenLifetimeChanges(
+  c: AppContext,
+  logger: Logger,
+  orgId: string,
+): Promise<OrgTokenLifetimeChange[]> {
+  const page = await queryAuditLog(c.env.DB, logger, {
+    orgId,
+    action: "org.token_lifetime_changed",
+    limit: ORG_POLICY_CHANGES_SHOWN,
+  });
+  if (!page.success) return [];
+  return page.data.entries.flatMap((entry): OrgTokenLifetimeChange[] => {
+    const value = entry.detail.maxTokenLifetimeDays;
+    const maxDays = value === null ? null : asTokenLifetimeDays(value);
+    if (entry.actorId === undefined || (value !== null && maxDays === null)) return [];
+    return [{ maxDays, actorId: entry.actorId, at: entry.createdAt }];
   });
 }

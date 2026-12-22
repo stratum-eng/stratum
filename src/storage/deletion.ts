@@ -19,6 +19,7 @@ import { deleteIdentitiesForUser } from "./identities";
 import { deleteOAuthDataForUser } from "./oauth";
 import { deleteOrgDefaultPolicy, orgDefaultPolicyKey } from "./org-default-policy";
 import { withdrawInvitesSentBy } from "./org-invites";
+import { deleteOrgTokenLifetime, orgTokenLifetimeKey } from "./org-token-lifetime";
 import { repoViewCachePrefixes } from "./repo-view-cache";
 import { deleteAllUserSessions } from "./sessions";
 import { reenableUsersForConnectionRemoval } from "./sso";
@@ -1236,6 +1237,12 @@ async function resolveOrgOwnership(
     await deleteOrgDefaultPolicy(env.STATE, org.id);
   } catch {
     residuals.push(`kv:${orgDefaultPolicyKey(org.id)}`);
+  }
+  // Its maximum token lifetime (SI-403) likewise, and for the same reason.
+  try {
+    await deleteOrgTokenLifetime(env.STATE, org.id);
+  } catch {
+    residuals.push(`kv:${orgTokenLifetimeKey(org.id)}`);
   }
   await db.prepare("DELETE FROM orgs WHERE id = ?").bind(org.id).run();
   // The org's audit rows outlive it (the trail is append-only); this is the

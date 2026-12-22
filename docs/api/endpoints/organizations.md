@@ -28,9 +28,11 @@ shapes, and [Authentication](../authentication.md) for the SCIM token class.
 ## Security policy
 
 - `GET /api/orgs/:slug/security` — read the policy (any member). For an admin
-  or the owner, the response also carries `secondFactorImpact`.
+  or the owner, the response also carries `secondFactorImpact`, and
+  `tokenLifetimeImpact` while a maximum token lifetime is set.
 - `PUT /api/orgs/:slug/security` — `{ "requireSecondFactor": true }` (admins/owner).
-  Either field (`requireSecondFactor`, `ipAllowlist`) may be sent alone.
+  Each field (`requireSecondFactor`, `ipAllowlist`, `maxTokenLifetimeDays`) may
+  be sent alone.
 
 With `requireSecondFactor` on, a member's browser session reaches this org's
 projects and `/api/orgs/:slug/` endpoints only if it passed a passkey check or
@@ -83,6 +85,33 @@ in canonical form. Saving a list that excludes your own current address returns
 anyway. Changes are audited as `org.ip_allowlist_changed`. Refusals are audited
 as `org.ip_access_denied`, at most once per member per org every 10 minutes. See
 [Organization IP allowlists](../../user-guide/org-ip-allowlist.md).
+
+### Maximum API token lifetime
+
+- `PUT /api/orgs/:slug/security` — `{ "maxTokenLifetimeDays": 90 }`
+  (admins/owner). One of `30`, `90`, `365`, or `null` (or `"off"`) for no
+  limit; anything else is `400`. Stored in KV; a change writes one
+  `org.token_lifetime_changed` audit entry.
+
+With a limit set, every API token that can reach the org must expire within
+that many days of its creation. Creating a token bound to the org or one of its
+projects without such an expiry returns `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`,
+or `503` with the same code and `maxTokenLifetimeDays: null` when the limit
+could not be read (no token is created).
+An existing token that breaks the limit, account-wide or bound, is refused on
+the org's projects (including git clone and push and MCP) and
+`/api/orgs/:slug/` endpoints with `403 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`,
+carrying `org` and `maxTokenLifetimeDays`. Reading the security policy and
+leaving the org stay open. A non-member gets the usual `404`. The token keeps
+its access everywhere else. OAuth grants, sessions, agent tokens and the legacy
+key are not affected.
+
+`tokenLifetimeImpact` counts the members' live API tokens that reach the org and
+break the limit: `{ apiTokens, members }`. If more than 10,000 tokens reach the
+org, only the oldest 10,000 are checked and `truncated: true` is added: the real
+numbers are then at least these, even when they are `0`. Counts only, never
+names. See
+[Organization API token lifetime](../../user-guide/org-token-lifetime.md).
 
 ## Members and teams
 
