@@ -839,6 +839,28 @@ describe("the run deadline", () => {
     expect(calledUrls(next)).toEqual(["https://api.github.com/repos/acme/gamma/commits/main"]);
   });
 
+  it("checks the deadline again after the slow lookups, just before the GitHub read (SI-394)", async () => {
+    await seed(project("alpha"));
+    // The clock is read when the run starts, at the top of alpha's turn, and
+    // again before its GitHub read. The mode, authorization and credential
+    // lookups in between take 2 seconds.
+    const readings = [0, 0, 2_000];
+    const fetchImpl = githubAt(SYNCED);
+    const spy = spyLogger();
+
+    const result = await catchUpMissedPushes(env, spy, {
+      nowMs: NOW,
+      fetchImpl,
+      deadlineMs: 1_000,
+      now: () => readings.shift() ?? 2_000,
+    });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ checked: 0, deadlineSkipped: 1 });
+    expect(await checkedTimes()).toEqual({});
+    expect(spy.lines.join("\n")).toContain("reached its run deadline");
+  });
+
   it("uses the default deadline when none is given", async () => {
     await seed(project("alpha"), project("beta"));
     let clock = 0;

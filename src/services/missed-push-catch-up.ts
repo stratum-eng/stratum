@@ -476,21 +476,24 @@ export async function catchUpMissedPushes(
     if (previous !== undefined) nextCheckedAt[candidate.project.id] = previous;
   }
 
+  // A slow GitHub must not run the invocation past its limit before the
+  // checked times are written. The project at `index` and the rest stay
+  // unstamped, so they go first next hour.
+  const pastDeadline = (index: number): boolean => {
+    if (clock() - startedAt < deadlineMs) return false;
+    result.deadlineSkipped = candidates.length - index;
+    logger.warn("Missed-push check reached its run deadline; stopping this run", {
+      deadlineMs,
+      deadlineSkipped: result.deadlineSkipped,
+    });
+    return true;
+  };
+
   let examined = 0;
   for (const [index, candidate] of candidates.entries()) {
     const { project } = candidate;
 
-    // A slow GitHub must not run the invocation past its limit before the
-    // checked times are written. The rest stay unstamped, so they go first
-    // next hour.
-    if (clock() - startedAt >= deadlineMs) {
-      result.deadlineSkipped = candidates.length - index;
-      logger.warn("Missed-push check reached its run deadline; stopping this run", {
-        deadlineMs,
-        deadlineSkipped: result.deadlineSkipped,
-      });
-      break;
-    }
+    if (pastDeadline(index)) break;
 
     // Forge mode (#417): a project that mirrors to GitHub doesn't follow it. A
     // mode that couldn't be read is skipped too, as the webhook does.
@@ -520,6 +523,11 @@ export async function catchUpMissedPushes(
       nextCheckedAt[project.id] = nowMs;
       continue;
     }
+
+    // Checked again here: the mode, authorization and credential lookups
+    // above can be slow, and the GitHub read must not start after the
+    // deadline (SI-394).
+    if (pastDeadline(index)) break;
 
     const head = await readGitHubHead(candidate, credential, fetchImpl);
     if (head.kind === "rate-limited") {

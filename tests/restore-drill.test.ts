@@ -1341,4 +1341,35 @@ describe("preparing the fixture when Artifacts can't be read (SI-383)", () => {
     expect(isMissingRepoError(new Error("does not exist"))).toBe(true);
     expect(isMissingRepoError(new Error("timeout"))).toBe(false);
   });
+
+  it("judges an error with a code of any type by that code alone (SI-394)", () => {
+    expect(isMissingRepoError({ code: 404, message: "404 not found" })).toBe(false);
+  });
+
+  it("deletes the new repo when building its history throws after the create (SI-394)", async () => {
+    const { prepareDrillFixture } = await import("../src/backup/drill-fixture");
+    const create = vi.fn(async () => ({
+      remote: "https://artifacts.invalid/fixture.git",
+      token: "t",
+    }));
+    const remove = vi.fn(async () => undefined);
+    const env = {
+      ARTIFACTS: {
+        get: vi.fn(async () => {
+          throw artifactsError("NOT_FOUND", "missing");
+        }),
+        create,
+        delete: remove,
+      },
+    } as unknown as Env;
+    const writeBlob = vi.spyOn(git, "writeBlob").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      const result = await prepareDrillFixture(env, logger);
+      expect(result).toEqual({ ok: false, reason: "Could not push its history: disk full" });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledWith(RESTORE_DRILL_FIXTURE_REPO);
+    } finally {
+      writeBlob.mockRestore();
+    }
+  });
 });
