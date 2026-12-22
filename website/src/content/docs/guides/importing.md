@@ -345,7 +345,7 @@ Bidirectional GitHub sync — inbound webhooks and outbound PR promotion, i.e.
 **Git submodules are not supported.** A repository containing a gitlink tree
 entry (the `160000` mode git uses for a submodule reference) at any depth, or a
 root-level `.gitmodules` file, is rejected. A gated push is refused over the
-git protocol, `POST /api/projects/{name}/changes` answers 400, and an import
+git protocol, `POST /api/projects/{namespace}/{slug}/changes` answers 400, and an import
 ends as `failed` — each carrying an explanatory message rather than a
 machine-readable submodule code.
 
@@ -358,7 +358,7 @@ repository because of an infrastructure hiccup. So a completed import is not
 on its own proof that a repository is submodule-free.
 
 The same scan runs whenever a change is created — on a gated push to a
-project's default branch and on `POST /api/projects/{name}/changes` alike —
+project's default branch and on `POST /api/projects/{namespace}/{slug}/changes` alike —
 and there it is unconditional: a change carrying submodule content is refused,
 and so is one whose scan could not run. That is the gate that keeps submodule
 content out of a merge.

@@ -119,11 +119,12 @@ repository. The code you *host in* Stratum is untouched by this.
 ### Create a fresh project
 
 From the dashboard, click **New Project** and pick a name and visibility, or use
-the API:
+the API. The API examples here read your API token (from **Settings → API
+tokens**) from `$STRATUM_TOKEN`, which keeps it out of your shell history:
 
 ```bash
 curl -X POST https://app.usestratum.dev/api/projects \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name": "my-project", "visibility": "private"}'
 ```
@@ -139,7 +140,7 @@ jobs, so large repositories don't block the request:
 
 ```bash
 curl -X POST https://app.usestratum.dev/api/projects/@you/my-project/import \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url": "https://github.com/your-org/your-repo", "branch": "main"}'
 ```
@@ -705,13 +706,12 @@ recorded in the audit log, as `project.merge_frozen` and
 
 ## 4. Register an agent identity
 
-Agents are not shared service accounts — each one is a first-class identity:
-
-```bash
-curl -X POST https://app.usestratum.dev/api/agents \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
-  -d '{"name": "refactor-bot"}'
-```
+Agents are not shared service accounts — each one is a first-class identity.
+Create one in **Settings → Agents**, signed in. The API route,
+`POST /api/agents`, takes a browser session or the legacy API key; a scoped API
+token (from **Settings → API tokens**) is refused with `403 SESSION_REQUIRED`,
+because an agent token never expires and must not outlive the credential that
+minted it. See the [Agents API](/reference/endpoints/).
 
 This returns an **agent token** (`stratum_agent_...`). Two things to
 know about its scope:
