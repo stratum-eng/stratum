@@ -929,8 +929,8 @@ writers add them on the project's **Webhooks** page (`/@you/my-project/webhooks`
 or through the [API](/reference/openapi/). The URL must be a public `https://`
 address; private, loopback and link-local addresses are refused, and are checked
 again before every delivery. A webhook added with an `http://` URL before
-December 22, 2026 keeps delivering; to move it to `https://`, add a new webhook
-and delete the old one.
+December 22, 2026 no longer delivers: each attempt is recorded as failed with
+the reason. Add a new webhook with its `https://` URL and delete the old one.
 
 Each delivery carries these headers:
 

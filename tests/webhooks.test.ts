@@ -31,7 +31,7 @@ import {
 } from "../src/storage/webhooks";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
-import { validateNewWebhookUrl, validateWebhookUrl } from "../src/utils/validation";
+import { validateProjectWebhookUrl, validateWebhookUrl } from "../src/utils/validation";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 import { makeWebhooksD1 } from "./helpers/webhooks-d1";
@@ -422,27 +422,25 @@ describe("deliverEventToWebhooks", () => {
   });
 });
 
-describe("validateNewWebhookUrl (SI-390)", () => {
+describe("validateProjectWebhookUrl (SI-390)", () => {
   it("takes a public https URL", () => {
-    expect(validateNewWebhookUrl("https://hooks.example.com/x")).toEqual({
+    expect(validateProjectWebhookUrl("https://hooks.example.com/x")).toEqual({
       success: true,
       data: "https://hooks.example.com/x",
     });
   });
 
-  it("refuses http for a new webhook, though delivery still accepts it", () => {
-    const result = validateNewWebhookUrl("http://hooks.example.com/x");
+  it("refuses a public http URL that validateWebhookUrl alone would take", () => {
+    const result = validateProjectWebhookUrl("http://hooks.example.com/x");
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error[0]?.message).toBe("Must use https");
-    // Delivery checks with validateWebhookUrl, so a webhook saved with http
-    // before the rule keeps delivering.
     expect(validateWebhookUrl("http://hooks.example.com/x").success).toBe(true);
   });
 
   it("keeps every other refusal of validateWebhookUrl", () => {
-    expect(validateNewWebhookUrl("https://127.0.0.1/hook").success).toBe(false);
-    expect(validateNewWebhookUrl("ftp://hooks.example.com/x").success).toBe(false);
-    expect(validateNewWebhookUrl(42).success).toBe(false);
+    expect(validateProjectWebhookUrl("https://127.0.0.1/hook").success).toBe(false);
+    expect(validateProjectWebhookUrl("ftp://hooks.example.com/x").success).toBe(false);
+    expect(validateProjectWebhookUrl(42).success).toBe(false);
   });
 });
 
@@ -817,6 +815,23 @@ describe("webhook retries and pausing (SI-384)", () => {
     const log = await s.rows();
     expect(log[1]?.attempt).toBe(2);
     expect(log[1]?.error).toContain("no longer accepted");
+  });
+
+  it("does not deliver to a webhook saved with a public http URL, and says why (SI-390)", async () => {
+    const s = await retrySetup();
+    s.raw
+      .prepare("UPDATE webhooks SET url = ? WHERE id = ?")
+      .run("http://hooks.example.com/legacy", s.webhook.id);
+
+    await deliverEventToWebhooks(s.env, s.event, mockLogger);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(s.queued).toHaveLength(0);
+    const log = await s.rows();
+    expect(log[0]?.status).toBe("failed");
+    expect(log[0]?.error).toBe(
+      "The webhook URL is no longer accepted (it must be a public https address).",
+    );
   });
 
   it("drops a retry that names another project's webhook", async () => {
