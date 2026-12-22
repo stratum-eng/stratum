@@ -291,7 +291,9 @@ export class GitHubProvider implements GitProviderClient {
 
   buildCloneUrl(owner: string, repo: string, auth?: ProviderAuthConfig): string {
     if (auth?.token) {
-      return `https://${auth.token}@github.com/${owner}/${repo}.git`;
+      // Percent-encoded, as the other providers do, so a reserved character can't
+      // end the userinfo early.
+      return `https://${encodeURIComponent(auth.token)}@github.com/${owner}/${repo}.git`;
     }
     return `https://github.com/${owner}/${repo}.git`;
   }

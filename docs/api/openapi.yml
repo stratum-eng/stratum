@@ -7480,7 +7480,12 @@ paths:
                     type: object
                     required: [url]
                     properties:
-                      url: { type: string }
+                      url:
+                        type: string
+                        description: >-
+                          An `https://` repository URL on github.com, gitlab.com or
+                          bitbucket.org, as single import takes. An `http://` or SSH
+                          URL anywhere in the batch refuses the whole request with 400.
                       namespace: { type: string }
                       slug: { type: string }
                       branch: { type: string }

@@ -133,7 +133,7 @@ same message until it is linked again.
 
 | Field        | Default                   | Description |
 | ------------ | ------------------------- | ----------- |
-| `url`        | (required)                | Repository URL on `github.com`, `gitlab.com`, or `bitbucket.org`. |
+| `url`        | (required)                | An `https://` repository URL on `github.com`, `gitlab.com`, or `bitbucket.org`. `http://` and SSH (`git@…`) URLs are refused, by single and bulk import alike. |
 | `branch`     | provider's default branch | Branch to import. When omitted, Stratum asks the provider API for the repository's real default branch; if that lookup fails the import falls back to `main` (fail-open) and logs a warning. |
 | `depth`      | `10`                      | Shallow clone depth: an integer from 1 to 1000, or `0` / `"full"` to import the branch's full history. |
 | `visibility` | `private`                 | `private` or `public`. |
