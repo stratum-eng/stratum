@@ -38,7 +38,7 @@ request path. The bindings, as declared for production in `wrangler.toml`:
 | [R2](https://developers.cloudflare.com/r2/) | `BACKUPS` | bucket `stratum-backups` | Daily backups — see [Backups and retention](#backups-and-retention) |
 | [Queues](https://developers.cloudflare.com/queues/) | `EVENTS_QUEUE`, `IMPORT_QUEUE`, `DEPLOY_QUEUE`, `EVALUATION_QUEUE`, `MIRROR_QUEUE`, optional `REVIEW_QUEUE` | `stratum-events`, `stratum-imports`, `stratum-deploys`, `stratum-evaluations` (+ DLQs), `stratum-mirrors`, and `stratum-reviews` (+ DLQ) only where the operator enables it | Transient job messages: event delivery, imports and syncs, post-merge deploys, evaluation runs and AI review jobs (a change id, a run id and a job id — never the diff), push-mirror nudges (a project id — never repository content). The optional `stratum-reviews` queue carries AI review jobs alone, as the same ids |
 | [Workers AI](https://developers.cloudflare.com/workers-ai/) | `AI` | — | Inference for the `llm` evaluator. The default model, `openai/gpt-5.6-luna`, is a third-party model the binding reaches through AI Gateway (see below); a policy that names a Workers AI model, such as `@cf/meta/llama-4-scout-17b-16e-instruct`, runs on Cloudflare |
-| [Email Sending](https://developers.cloudflare.com/email-service/) | `EMAIL` | sender `noreply@app.usestratum.dev` | Outbound mail: magic links, import alerts, usage notices |
+| [Email Sending](https://developers.cloudflare.com/email-service/) | `EMAIL` | sender `noreply@app.usestratum.dev` | Outbound mail: magic links, import alerts, usage notices, security notices |
 | Workers Analytics Engine | `ANALYTICS` | dataset `stratum_requests` | Bound, but no code path currently writes to it |
 | Workers Logs and Traces | `[observability]` | — | Application logs (100% sampled) and traces (10% sampled in production), with query strings removed from logged URLs |
 
@@ -101,6 +101,25 @@ receiving mail servers. Cloudflare's Email Service also keeps a preview of each
 sent message, body included, for about seven days when Email preview is on for
 the sending domain, which is the default for domains added since July 2026. A
 magic-link email's body holds the sign-in link, which expires 15 minutes after it was sent.
+
+**Security emails.** Stratum emails an account's own address, always and with
+no setting to turn it off, when on that account:
+
+- an API token is created, or the account API key is replaced;
+- an application or agent is authorized over OAuth, such as an MCP client;
+- a passkey is added or removed;
+- two-factor sign-in is turned off (the last passkey is removed);
+- recovery codes are regenerated.
+
+Each email says what happened and when (UTC), names the token, application or
+passkey and its access, gives the country and browser family of the request
+when Cloudflare and the User-Agent report them, and links to the settings page
+where it can be revoked. It never contains a token, a recovery code or other
+secret, an IP address, or the full User-Agent. At most one email of each kind
+is sent per account every 10 minutes; a KV record counts what was held back,
+and the next email of that kind says how many. A failed send is logged and
+never stops the action. Stratum has no way to change an account's sign-in
+address, so there is no email for that.
 
 ### Project-level (the project owner opts in)
 

@@ -20,6 +20,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
 import { isFreshSession, issueRecoveryCodes, SESSION_COOKIE } from "./second-factor";
+import { notifySecurityEvent } from "./security-notices";
 import {
   finishRegistration,
   isRegistrationResponse,
@@ -203,6 +204,7 @@ export async function finishPasskeyRegistration(
     subject: saved.data.id,
     detail: { name, first: isFirst },
   });
+  await notifySecurityEvent(c, logger, userId, { kind: "passkey_added", passkeyName: name });
   const passkey = toPasskeySummary(saved.data);
   if (!isFirst) return { kind: "ok", passkey };
 
@@ -290,6 +292,13 @@ export async function removeUserPasskey(
     subject: passkeyId,
     detail: { remaining },
   });
+  // SI-387: removing the last passkey turns two-factor sign-in off, and that
+  // is the notice the owner needs, so it is sent instead of the removal one.
+  const removedName = all.data.find((p) => p.id === passkeyId)?.name;
+  await notifySecurityEvent(c, logger, userId, {
+    kind: remaining === 0 ? "two_factor_off" : "passkey_removed",
+    ...(removedName !== undefined ? { passkeyName: removedName } : {}),
+  });
   if (remaining === 0) {
     // Non-fatal. Orphaned codes only matter if a passkey is enrolled again, and
     // the first enrollment replaces the whole set; the removal itself happened
@@ -328,5 +337,6 @@ export async function regenerateUserRecoveryCodes(
     actorId: userId,
     detail: { count: codes.data.length },
   });
+  await notifySecurityEvent(c, logger, userId, { kind: "recovery_codes" });
   return { kind: "ok", codes: codes.data };
 }
