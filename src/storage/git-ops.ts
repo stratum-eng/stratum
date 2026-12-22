@@ -2889,6 +2889,29 @@ function isNonFastForwardRejection(error: AppError): boolean {
 }
 
 /**
+ * Whether a failed push was refused because the remote would not accept the
+ * credential — isomorphic-git's `HttpError` with status 401 or 403, which
+ * `commitAndPush` wraps as an ExternalServiceError with the original as its
+ * `cause` (SI-371).
+ *
+ * Structured data only, for the same reason as {@link isNonFastForwardRejection}:
+ * `commitAndPush`'s own messages are fixed text that never carries the HTTP
+ * status, so matching on wording missed every real credential failure, and it
+ * fired on unrelated failures whose text named "401" or "forbidden" (a staging
+ * failure for a file called `forbidden.txt`, say). `git.push` raises `HttpError`
+ * for any non-200 answer from the remote, including a 401 that survives the
+ * single `onAuth` retry, so the status code is the reliable signal.
+ */
+function isAuthRejection(error: AppError): boolean {
+  const cause = error instanceof ExternalServiceError ? error.cause : undefined;
+  if (cause === undefined || (cause as { code?: unknown }).code !== "HttpError") {
+    return false;
+  }
+  const status = (cause as { data?: { statusCode?: unknown } }).data?.statusCode;
+  return status === 401 || status === 403;
+}
+
+/**
  * @param pinned - Whether the caller pinned an expected base (#337). A push
  * rejected as non-fast-forward then means the project moved between the pin
  * check and the push — the same condition, and the same remedy, as a pin that
@@ -2897,14 +2920,16 @@ function isNonFastForwardRejection(error: AppError): boolean {
  * about what the base should have been, so the 502 stands.
  */
 function mapPushError(error: AppError, pinned = false): Result<never, AppError> {
-  const msg = error.message.toLowerCase();
-  if (
-    msg.includes("401") ||
-    msg.includes("403") ||
-    msg.includes("unauthorized") ||
-    msg.includes("forbidden")
-  ) {
-    return err(new AppError("GitHub token expired or insufficient permissions", "AUTH_ERROR", 401));
+  // A fixed message: the cause's own text can carry the remote's response
+  // body, which is not ours to echo back to the caller.
+  if (isAuthRejection(error)) {
+    return err(
+      new AppError(
+        "The project repository refused the push: its access token is expired or lacks write permission",
+        "AUTH_ERROR",
+        401,
+      ),
+    );
   }
   if (pinned && isNonFastForwardRejection(error)) {
     return err(
