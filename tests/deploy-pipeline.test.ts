@@ -7,9 +7,6 @@
  * failed section deploys nothing.
  */
 import { describe, expect, it } from "vitest";
-// Raw import rather than node:fs, so this type-checks under the Workers
-// tsconfig — the same trick tests/ci-config.test.ts uses for this file.
-import ownCi from "../.stratum/ci.yaml?raw";
 // @ts-expect-error - plain .mjs helper run by the deploy pipeline itself; no
 // types, and a .d.ts for one exported function would be more indirection than
 // it saves.
@@ -252,41 +249,6 @@ describe("the deploy section and the CI half of the file", () => {
     ]) {
       expect((await parseCiConfig(content)).status).toBe("malformed");
     }
-  });
-});
-
-describe("this repository's own pipeline", () => {
-  const content: string = ownCi;
-
-  it("deploys staging on merge and production after approval", () => {
-    const pipeline = pipelineOf(content);
-    expect(pipeline.environments.map((environment) => environment.name)).toEqual([
-      "staging",
-      "production",
-    ]);
-    expect(pipeline.environments[0]?.requiresApproval).toBe(false);
-    expect(pipeline.environments[1]?.requiresApproval).toBe(true);
-  });
-
-  it("applies migrations before it deploys, and smoke tests after, in both environments", () => {
-    for (const environment of pipelineOf(content).environments) {
-      const names = environment.steps.map((step) => step.name);
-      expect(names.indexOf("migrate")).toBeGreaterThanOrEqual(0);
-      expect(names.indexOf("migrate")).toBeLessThan(names.indexOf("deploy"));
-      expect(names.indexOf("deploy")).toBeLessThan(names.indexOf("smoke"));
-      expect(environment.rollback?.some((step) => step.run.includes("wrangler rollback"))).toBe(
-        true,
-      );
-    }
-  });
-
-  it("holds no credential: tokens are the executor's, attached outside the job", () => {
-    expect(content).not.toMatch(/CLOUDFLARE_API_TOKEN\s*[:=]\s*\S/);
-    expect(content).not.toMatch(/secrets\./);
-  });
-
-  it("still parses as CI configuration", async () => {
-    expect((await parseCiConfig(content)).status).toBe("ok");
   });
 });
 

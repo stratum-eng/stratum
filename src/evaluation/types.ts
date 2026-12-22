@@ -2,6 +2,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import type { CiConfig } from "./ci-config";
+import type { PolicySource } from "./policy-source";
 import type { ReviewFileSource } from "./review-context";
 import type { ReviewGuidance } from "./review-guidance";
 
@@ -282,6 +283,14 @@ export interface EvalPolicy {
    * (SI-228). Not set when a read failed: that says nothing about the file.
    */
   absent?: true;
+  /**
+   * Where the gates came from (SI-388): the repository's own policy file, the
+   * organization's default policy (the project is in an org, the base branch
+   * has no policy file, and an org admin set one), or no policy at all. Set
+   * only by `loadPolicy`, never read from a policy file; unset when a read
+   * failed, which says nothing about the file.
+   */
+  source?: PolicySource;
   /**
    * The base branch's `.stratum/ci.yaml`, validated (#415). Present only when
    * the file exists and is usable; an unusable one sets `configError` instead.

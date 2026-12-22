@@ -58,8 +58,10 @@ Each run:
    waits for the change to be accepted and promotes it. Main's ruleset requires
    `stratum/evaluation`, which Stratum posts only on a promoted change, so this is what
    lets the PR merge (SI-93). Stratum pushes the PR, so **PR Checks** run on it as on any
-   other. When the required checks pass it squash-merges, then starts **Release** (tag and
-   publish) and **CI** (staging, then production).
+   other. It waits until every check main's rules require has reported on the PR (it
+   fails, naming the missing ones, if any never does), then until they pass, and
+   squash-merges. Then it starts **Release** (tag and publish) and **CI** (staging, then
+   production).
 
    In forge mode (the project's push mirror is on), Stratum refuses promotions, so the
    script merges the accepted change in Stratum instead, once its required checks pass

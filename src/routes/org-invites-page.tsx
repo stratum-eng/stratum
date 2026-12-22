@@ -18,8 +18,10 @@
  *   POST /orgs/:slug/teams/:id/delete         delete a team (SI-281)
  *   GET  /orgs/:slug/usage                    this month's AI review count and cost (SI-258)
  *   GET  /orgs/:slug/activity                 every org project's events in one feed, for members (SI-334)
+ *   GET  /orgs/:slug/settings                 the org's default policy (SI-388)
+ *   POST /orgs/:slug/settings/default-policy  save or remove the org's default policy (SI-388)
  *
- * The invites, members and usage pages are shown only to the org's admins,
+ * The invites, members, usage and settings pages are shown only to the org's admins,
  * signed in with a browser session; everyone else gets the ordinary 404, so the pages
  * don't advertise which orgs exist.
  * Sending goes through the API's own path (`inviteToOrg`), so the cap, the
@@ -35,7 +37,12 @@
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isGithubLogin, normalizeGithubLogin, resolveGithubLogin } from "../services/github-login";
+import {
+  ORG_DEFAULT_POLICY_MAX_BYTES,
+  writeOrgDefaultPolicy,
+} from "../services/org-default-policy";
 import { recordAudit } from "../storage/audit";
+import { getOrgDefaultPolicy } from "../storage/org-default-policy";
 import {
   declineOrgInvite,
   isOrgInviteId,
@@ -72,6 +79,11 @@ import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
 import { type OrgMembersNotice, OrgMembersPage, type OrgTeamRow } from "../ui/pages/org-members";
+import {
+  type OrgDefaultPolicyView,
+  type OrgSettingsNotice,
+  OrgSettingsPage,
+} from "../ui/pages/org-settings";
 import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
 import { createLogger, type Logger } from "../utils/logger";
@@ -626,6 +638,96 @@ app.get("/:slug/usage", async (c) => {
 
 // Any member, not only admins: see org-activity-page.tsx.
 app.get("/:slug/activity", (c) => orgActivityPage(c));
+
+/** The closed vocabulary a default-policy save redirects with (SI-388). */
+const POLICY_SAVED = ["set", "changed", "unchanged", "removed"] as const;
+
+async function renderSettings(
+  c: AppContext,
+  access: NonNullable<Access>,
+  opts: { notice?: OrgSettingsNotice; draft?: string; status?: 200 | 400 | 500 } = {},
+): Promise<Response> {
+  const { user, org, logger } = access;
+  const stored = await getOrgDefaultPolicy(c.env.STATE, org.id, logger);
+  let defaultPolicy: OrgDefaultPolicyView | null | "unavailable" = "unavailable";
+  if (stored.success) {
+    defaultPolicy = null;
+    if (stored.data !== null) {
+      const setter = await getUser(c.env.DB, stored.data.setBy, logger);
+      defaultPolicy = {
+        content: stored.data.content,
+        setAt: stored.data.setAt,
+        ...(setter.success ? { setByUsername: setter.data.username } : {}),
+      };
+    }
+  }
+  return c.html(
+    <OrgSettingsPage
+      user={user}
+      org={{ slug: org.slug, name: org.name }}
+      defaultPolicy={defaultPolicy}
+      {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
+      {...(opts.draft !== undefined ? { draft: opts.draft } : {})}
+    />,
+    opts.status ?? 200,
+  );
+}
+
+app.get("/:slug/settings", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const saved = POLICY_SAVED.find((value) => value === c.req.query("policy"));
+  return renderSettings(c, access, saved ? { notice: { kind: "saved", change: saved } } : {});
+});
+
+// A policy is at most ORG_DEFAULT_POLICY_MAX_BYTES; form encoding can triple it.
+app.post(
+  "/:slug/settings/default-policy",
+  bodyLimit({ maxSize: ORG_DEFAULT_POLICY_MAX_BYTES * 3 + 1024 }),
+  async (c) => {
+    const access = await orgAdminSession(c);
+    if (access === null) return notFoundResponse(c);
+    const { org, user, logger } = access;
+    const body = await c.req.parseBody();
+    const removing = body.action === "remove";
+    const content = typeof body.content === "string" ? body.content.replace(/\r\n/g, "\n") : "";
+    if (!removing && content.trim() === "") {
+      return renderSettings(c, access, {
+        notice: { kind: "error", message: "Write a policy to save, or remove the default." },
+        status: 400,
+      });
+    }
+    const written = await writeOrgDefaultPolicy(c.env, logger, {
+      org,
+      actorId: user.id,
+      content: removing ? null : content,
+      via: "page",
+    });
+    if (written.outcome === "invalid") {
+      return renderSettings(c, access, {
+        notice: { kind: "error", message: written.message },
+        draft: content,
+        status: 400,
+      });
+    }
+    if (written.outcome === "failed") {
+      return renderSettings(c, access, {
+        notice: { kind: "error", message: `${written.message}. Try again in a moment.` },
+        ...(removing ? {} : { draft: content }),
+        status: 500,
+      });
+    }
+    const change =
+      written.outcome === "replaced"
+        ? "changed"
+        : written.outcome === "removed"
+          ? "removed"
+          : written.outcome === "set"
+            ? "set"
+            : "unchanged";
+    return c.redirect(`/orgs/${org.slug}/settings?policy=${change}#default-policy`, 303);
+  },
+);
 
 app.get("/:slug/members", async (c) => {
   const access = await orgAdminSession(c);

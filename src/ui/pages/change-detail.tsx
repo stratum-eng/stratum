@@ -7,6 +7,7 @@ import {
   type StoredReviewOutcome,
 } from "../../evaluation/advisory";
 import { POLICY_DOCS_URL } from "../../evaluation/policy-notice";
+import { POLICY_SOURCE_LABELS, type PolicySource } from "../../evaluation/policy-source";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
 import type { AppAuthorReason } from "../../services/github-pr-author";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
@@ -48,6 +49,8 @@ interface ChangeDetailProps {
     evalReason?: string;
     /** The last evaluation found no policy file on the base branch (SI-228). */
     policyAbsent?: boolean;
+    /** Which policy the last evaluation ran (SI-388). */
+    policySource?: PolicySource;
     createdAt: string;
     mergedAt?: string;
     githubPrUrl?: string;
@@ -1137,6 +1140,12 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               <>
                 <dt>Reason</dt>
                 <dd>{change.evalReason}</dd>
+              </>
+            )}
+            {change.policySource !== undefined && (
+              <>
+                <dt>Policy</dt>
+                <dd class="change-policy-source">{POLICY_SOURCE_LABELS[change.policySource]}</dd>
               </>
             )}
           </dl>

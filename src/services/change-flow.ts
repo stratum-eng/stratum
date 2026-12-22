@@ -8,7 +8,6 @@ import {
   DiffEvaluator,
   diffTouchesProtectedConfig,
   LLMEvaluator,
-  loadPolicy,
   SandboxEvaluator,
   SecretScanEvaluator,
   WebhookEvaluator,
@@ -19,10 +18,10 @@ import { diffFilePaths } from "../evaluation/diff-lines";
 import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../evaluation/limits";
 import { resolveLlmProvider } from "../evaluation/llm-byok";
 import { gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
-import { llmProviderCatalog } from "../evaluation/llm-providers";
 // Direct, not through the barrel: suites that stub `../evaluation` whole keep
 // working without naming it.
 import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
+import { policySourceOf } from "../evaluation/policy-source";
 import type { SandboxRepoAccess } from "../evaluation/sandbox-evaluator";
 import type {
   BillingContext,
@@ -76,6 +75,7 @@ import {
   withBase,
   withCarriedChecks,
 } from "./incremental-review";
+import { loadProjectPolicy } from "./org-default-policy";
 
 /**
  * The create-change + evaluate pipeline, extracted from the REST route so every
@@ -826,14 +826,7 @@ export async function evaluateWorkspace(
   const tokens = await readTokens(env, project, workspaceRemote, logger);
   if (!tokens.success) return tokens;
 
-  const policy = await loadPolicy(
-    project.remote,
-    tokens.data.project,
-    logger,
-    projectDefaultBranch(project),
-    llmProviderCatalog(env, logger),
-    { artifacts: env.ARTIFACTS },
-  );
+  const policy = await loadProjectPolicy(env, project, tokens.data.project, logger);
 
   const diffResult = await readWorkspaceDiff(env, project, workspaceRemote, tokens.data, logger);
   if (!diffResult.success) return diffResult;
@@ -1247,6 +1240,7 @@ export async function createChangeWithEvaluation(
     touchesGitHubConfig: diffTouchesGitHubConfig(diff),
     // No policy file on the base: say so wherever the verdict shows (SI-228).
     policyAbsent: policy.absent === true,
+    policySource: policySourceOf(policy),
   });
   if (!updateResult.success) {
     logger.error("Failed to update change status", updateResult.error);
@@ -1302,10 +1296,11 @@ export async function createChangeWithEvaluation(
   );
 
   // The flag as this run stored it, not the previous run's (SI-228).
-  const { policyAbsent: _priorPolicyAbsent, ...unflagged } = change;
+  const { policyAbsent: _priorPolicyAbsent, policySource: _priorSource, ...unflagged } = change;
   const updatedChange: Change = {
     ...unflagged,
     ...(policy.absent === true ? { policyAbsent: true } : {}),
+    policySource: policySourceOf(policy),
     status: newStatus,
     evalScore: evalResult.score,
     evalPassed: evalResult.passed,

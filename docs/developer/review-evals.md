@@ -24,6 +24,8 @@ npm run eval:review -- --repeat 1                     # one round instead of thr
 npm run eval:review -- --rescore results.json         # re-score a stored run, no model called
 npm run eval:review -- --estimate                     # what a run would cost, no model called
 npm run eval:review -- --check --model …              # token, Workers AI and gateway ready? no model called
+npm run eval:review -- --model openai/gpt-5.6-luna+policy   # review as production reviews this repo
+npm run eval:review -- --policy path/to/policy.yaml   # or under another policy file
 ```
 
 It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and
@@ -77,7 +79,7 @@ prints:
   is looked up as the table's own entry only, so a name like `constructor` has no price).
 
 The **low** figure is the input plus the median output per review of the newest results file for
-the same model and effort in `tests/review-eval/results/` (or `--out FILE`), or no output when there
+the same model, effort and policy file (`+policy`, or none) in `tests/review-eval/results/` (or `--out FILE`), or no output when there
 is none; a results file that can't be read as one (not an object, no model, a field of the wrong
 type) is skipped. The **high** figure is the input plus the output-token cap on every call, with the
 repository context's per-call ceiling and exploration's rounds when those are on. A reasoning model's
@@ -111,8 +113,48 @@ the reviewer gave, which is enough to re-score it by hand; a log without those l
 No model is called. It writes `FILE.rescored.json`, or `--out`.
 
 With the gate's own model and no flags, the gate's own defaults apply (24,000 diff characters,
-3,000 output tokens), so a run measures the gate as projects run it, including what it
-never sees because the diff was cut off.
+3,000 output tokens, no reasoning effort, threshold 0.7), as for a project whose policy names only
+`type: llm`. That is not how production reviews this repository: its `.stratum/policy.yaml` sets
+effort, window, output budget, timeout and threshold, and production adds the policy, the review
+guidance and the review checks to every review. Use `+policy` (below) to measure that. The Dec 22
+GPT-5.6 Luna run, which placed 3.0 of the 25 bar findings, ran on the bare defaults, not on
+production's settings, so it measures the gate as a policy-less project gets it.
+
+**Production policy (`+policy`).** `--model ID+policy` (after any `#EFFORT`, beside the other
+suffixes: `openai/gpt-5.6-luna+policy+repeat=3`), or `--policy FILE`, reviews each case the way a
+production review of this repository does. The runner reads `.stratum/policy.yaml` from the root
+of the checkout running the eval (or FILE, YAML unless it ends in `.json`) with production's own
+parser (`parsePolicyContent`, as `loadPolicy` uses it for a file it found) and hands the gate's
+evaluator that policy, so the prompt is built by the same code:
+
+- the `llm` entry's settings: `reasoningEffort`, `maxDiffChars`, `maxOutputTokens`, `timeoutMs`,
+  `threshold`, `advisory` and any other field it sets (for this repository: high, 48,000, 16,000,
+  120,000 ms and 0.6);
+- the whole sanitized policy as the prompt's policy context, as production sends it, not the bare
+  `llm` entry;
+- `review.md` beside the policy file (`.stratum/review.md`) as review guidance, attached as
+  `loadPolicy` attaches the base branch's file;
+- the policy's `review.checks` (here the `docs` check), answered in the same call.
+
+The model stays the one on the command line, and an explicit `#EFFORT`, `--reasoning-effort`,
+`--max-diff-chars`, `--max-output-tokens`, `--timeout-ms`, `--context-chars` or `--explore` still
+wins over the file. The run refuses a policy file that is malformed, fails closed, has no `llm`
+entry, or has a `ci.yaml` beside it (production would add its steps to the policy context). The
+header's `policy` line says what the reviewer was given, and the reviewer and budget columns of the
+[launch-bar history](launch-bar-runs.md) name the policy file
+(`workers-ai openai/gpt-5.6-luna (reasoning high, policy .stratum/policy.yaml)`), so a run under the
+policy never reads as one under the defaults. The results file records it as `policy`. A `+policy`
+run lists each case's findings in its log, as a candidate's does. `--estimate` counts what the
+policy adds (the policy context, the guidance, the checks, the wider window) and uses its output cap
+for the high figure. Not reproduced: production reaches the model through the Workers AI binding and
+the run through the REST API, and production reviews a follow-up push as its own commits where the
+eval reviews each case's whole diff.
+
+**Case descriptions.** Most cases were taken from pull requests Stratum promoted, whose GitHub body
+opens with a `## Stratum review` block (the change, the workspace and "Evaluation: passed, score 1").
+Production's gate reviews the change's own description, which never has it, and the block tells
+the reviewer the change already passed. The runner strips exactly that block from every case's
+description before the review; the case files keep it.
 
 **Time budget (SI-223).** Production runs every AI review as a reviewer job, whose budget is
 `ASYNC_REVIEW_TIMEOUT_MS` in `[env.production.vars]` (10 minutes). `--budget job`, the default, gives

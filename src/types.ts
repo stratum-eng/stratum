@@ -1,6 +1,7 @@
 // Type-only: erased at compile time, so parameterizing DEPLOY_QUEUE with the
 // runner's message union cannot create a runtime import cycle.
 import type { DeployQueueMessage } from "./deploy/runner";
+import type { PolicySource } from "./evaluation/policy-source";
 import type { ReviewerKind } from "./evaluation/reviewer";
 import type { MirrorQueueMessage } from "./github/mirror";
 import type { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
@@ -1360,6 +1361,12 @@ export interface Change {
   /** The last evaluation found no policy file on the base branch, so only the
    * default gates (the secret scan and the size limits) ran (SI-228). */
   policyAbsent?: boolean;
+  /**
+   * Which policy the last evaluation ran (SI-388): the repository's own file,
+   * its organization's default, or none. Kept in the `policy_absent` column
+   * (0, 2 and 1), so no migration; absent on a change never evaluated.
+   */
+  policySource?: PolicySource;
   /** The human author of the change (the acting user, or an agent's owning
    * user). Their own review does not count toward `merge.requiredApprovals`.
    * NULL on legacy rows and on changes with no Stratum author (e.g. inbound
