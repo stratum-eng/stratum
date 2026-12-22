@@ -47,6 +47,28 @@ export interface ArtifactsCommitMetadata {
   committedAt: number;
 }
 
+/** One ref, as listed by {@link ArtifactsRepo.listRefs}. */
+export interface ArtifactsRef {
+  /** Full ref name, such as `refs/heads/main` or `refs/tags/v1.0`. */
+  name: string;
+  /** The name without its `refs/heads/` or `refs/tags/` prefix. */
+  shortName: string;
+  kind: "branch" | "tag" | "other";
+  /** The oid the ref holds: for an annotated tag, the tag object. */
+  hash: string;
+  /** For an annotated tag, the object it peels to (normally a commit). */
+  peeledHash?: string | null;
+}
+
+/** One page of {@link ArtifactsRepo.listRefs}. */
+export interface ArtifactsListRefsResult {
+  /** Where HEAD points; null for an empty repository. */
+  head: { target: string; hash: string | null } | null;
+  refs: ArtifactsRef[];
+  /** Set while more refs remain; pass it back for the next page. */
+  cursor?: string | null;
+}
+
 /**
  * Repository capability returned by `ARTIFACTS.get()`. An RPC stub: callers must
  * dispose it when done (see `withArtifactsRepo`), or the runtime warns that it
@@ -71,6 +93,21 @@ export interface ArtifactsRepo {
   readCommit(hash: string): Promise<ArtifactsCommitMetadata | null>;
   /** A file resolved by branch/tag/commit and path, or `null` if it does not resolve to a file. */
   readFile(args: { ref: string; path: string }): Promise<Blob | null>;
+  /**
+   * One page of the repository's refs (SI-348), straight from Artifacts: no
+   * token, no git handshake. `prefix` must start with `refs/`; `limit` is 1 to
+   * 100. Follow `cursor` until it is absent, even after a short page.
+   *
+   * Arrived with the Artifacts SDK release of 2026-12-17 and is not in the
+   * pinned `@cloudflare/workers-types`, so it is declared here, optional: an
+   * older runtime or the local simulator lacks it, and callers fall back to the
+   * git ref handshake (`readRepoRefs` in `storage/git-ops.ts`).
+   */
+  listRefs?(opts?: {
+    prefix?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<ArtifactsListRefsResult>;
   createToken(
     scope?: "read" | "write",
     ttl?: number,

@@ -31,12 +31,11 @@ import {
   type BranchFastForwardPush,
   type NodeFS,
   cloneRepo,
-  freshRepoToken,
   pushBranchFastForward,
-  readAdvertisedRefs,
   resolveLocalTip,
 } from "../storage/git-ops";
 import type { PushMirror } from "../storage/push-mirrors";
+import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -473,6 +472,7 @@ async function loadBothSides(
  * if a merge landed in between. Either refusal leaves the project untouched.
  */
 async function land(
+  artifacts: ResyncEnv["ARTIFACTS"],
   project: ProjectEntry,
   token: string,
   loaded: { fs: NodeFS; dir: string; projectSha: string; upstreamSha: string },
@@ -527,7 +527,7 @@ async function land(
   if (pushed.data.status === "rejected") {
     // A refused push usually means a merge landed after the clone was taken.
     // Read the branch again rather than assume, so the message is true.
-    const now = await readAdvertisedRefs(project.remote, token, logger);
+    const now = await readRepoRefs(project.remote, token, logger, { artifacts });
     const current = now.success ? now.data.branches[branch] : undefined;
     if (current === upstreamSha) {
       return { status: "up-to-date", branch, projectSha: upstreamSha, upstreamSha };
@@ -594,13 +594,13 @@ export async function runResync(
   const remote = await openGitHubRemote(env, project, source, "read", logger);
   if (!remote.success) return upstreamRefusal(branch, remote.error);
 
-  // Write-scoped from the start: the same token reads the advertisement,
-  // clones, and — only if this turns out to be a fast-forward — pushes.
-  const token = await freshRepoToken(env.ARTIFACTS, project.remote, "write", logger);
-  if (!token.success) return projectUnavailable(branch, token.error);
+  // The project's refs come from `listRefs` (SI-348), so a resync that stops
+  // at the refs mints nothing. Write-scoped: once minted, the same token
+  // clones and — only if this turns out to be a fast-forward — pushes.
+  const mintToken = lazyRepoToken(env.ARTIFACTS, project.remote, "write", logger);
 
   const [projectRefs, upstreamRefs] = await Promise.all([
-    readAdvertisedRefs(project.remote, token.data, logger),
+    readRepoRefs(project.remote, mintToken, logger, { artifacts: env.ARTIFACTS }),
     listGitHubRefs(remote.data, logger),
   ]);
   if (!upstreamRefs.success) return upstreamRefusal(branch, upstreamRefs.error);
@@ -640,6 +640,9 @@ export async function runResync(
     };
   }
 
+  const token = await mintToken();
+  if (!token.success) return projectUnavailable(branch, token.error);
+
   for (const full of [false, true]) {
     const loaded = await loadBothSides(project, token.data, remote.data, branch, full, logger);
     if ("refusal" in loaded) return loaded.refusal;
@@ -656,7 +659,16 @@ export async function runResync(
       case "up-to-date":
         return { status: "up-to-date", branch, projectSha, upstreamSha };
       case "fast-forward":
-        return land(project, token.data, loaded, branch, verdict.incoming, landing, logger);
+        return land(
+          env.ARTIFACTS,
+          project,
+          token.data,
+          loaded,
+          branch,
+          verdict.incoming,
+          landing,
+          logger,
+        );
       case "diverged":
         return refuse(
           branch,

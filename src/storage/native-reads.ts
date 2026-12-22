@@ -7,11 +7,13 @@
  * read ends, and a method that throws synchronously (or is missing) cannot leave
  * the other half of the read unawaited, so nothing rejects unhandled.
  */
-import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
+import type { ArtifactsListRefsResult, ArtifactsNamespace, ArtifactsRepo } from "../types";
 import { type AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
-import { artifactsRepoNameFromRemote } from "./git-ops";
+// From its own module, not git-ops: git-ops reads refs through this one (SI-348).
+import { artifactsRepoNameFromRemote } from "./artifacts-remote";
+import type { AdvertisedRefs } from "./git-ops";
 import { type NativeReadHelper, fallbackReason, recordNativeRead } from "./native-read-meter";
 import { disposeRpc } from "./rpc-dispose";
 
@@ -203,4 +205,150 @@ export function nativeReviewFiles(
       return new Map(paths.map((path, index) => [path, result.data[index] ?? null]));
     },
   };
+}
+
+/** Refs asked for per `listRefs` page: the binding's maximum. */
+export const LIST_REFS_PAGE_SIZE = 100;
+
+/**
+ * Most `listRefs` pages one listing reads (50,000 refs). A repository past it,
+ * or a binding that keeps answering with a cursor, is listed by the handshake
+ * instead of looping.
+ */
+export const MAX_LIST_REFS_PAGES = 500;
+
+/**
+ * Every ref under `prefix` through the binding's `listRefs` (SI-348), folded
+ * into the shape the git ref handshake gives: branch and tag names to oids,
+ * plus each annotated tag's peeled commit. Pages until the cursor is gone,
+ * following it even after a short page.
+ *
+ * Throws when the method is missing (a `TypeError`, as the runtime's own
+ * "does not implement the method" is), when a page fails, or when the listing
+ * runs past {@link MAX_LIST_REFS_PAGES}; the caller then uses the handshake.
+ * No error names a ref: ref names of a private repository stay out of the logs.
+ */
+export async function listRefsNative(
+  repo: ArtifactsRepo,
+  prefix = "refs/",
+): Promise<AdvertisedRefs> {
+  if (typeof repo.listRefs !== "function") {
+    throw new TypeError('The RPC receiver does not implement the method "listRefs".');
+  }
+  const branches: Record<string, string> = {};
+  const tags: Record<string, string> = {};
+  const peeledTags: Record<string, string> = {};
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; ; page++) {
+    if (page >= MAX_LIST_REFS_PAGES) {
+      throw new Error(`listRefs: more than ${MAX_LIST_REFS_PAGES} pages`);
+    }
+    const result: ArtifactsListRefsResult = await repo.listRefs({
+      prefix,
+      limit: LIST_REFS_PAGE_SIZE,
+      ...(cursor !== undefined ? { cursor } : {}),
+    });
+    if (!result || !Array.isArray(result.refs)) {
+      throw new Error("listRefs: the binding answered without a refs list");
+    }
+    for (const ref of result.refs) {
+      // Sorted by the full name, so `refs/heads/x` and `refs/tags/x` never
+      // collide; the kind is checked against the name rather than trusted.
+      if (typeof ref?.name !== "string" || typeof ref.hash !== "string") continue;
+      if (ref.name.startsWith("refs/heads/")) {
+        branches[ref.name.slice("refs/heads/".length)] = ref.hash;
+      } else if (ref.name.startsWith("refs/tags/")) {
+        const name = ref.name.slice("refs/tags/".length);
+        tags[name] = ref.hash;
+        if (typeof ref.peeledHash === "string" && ref.peeledHash !== "") {
+          peeledTags[name] = ref.peeledHash;
+        }
+      }
+    }
+    const next = result.cursor;
+    if (next === undefined || next === null || next === "") break;
+    // A cursor the binding already gave would page forever.
+    if (seen.has(next)) throw new Error("listRefs: the binding repeated a cursor");
+    seen.add(next);
+    cursor = next;
+  }
+  return { branches, tags, peeledTags, native: true };
+}
+
+/**
+ * {@link listRefsNative} against the repo behind `remote`, through
+ * {@link readNatively}: one handle, released however the listing ends, and the
+ * repo confirmed to be the one the remote names. An error Result means "use the
+ * handshake"; see `readRepoRefs` in `git-ops.ts`.
+ */
+export async function readRefsNative(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  logger: Logger,
+  prefix = "refs/",
+): Promise<Result<AdvertisedRefs, AppError>> {
+  return readNatively("list-refs", artifacts, remote, logger, (repo) =>
+    listRefsNative(repo, prefix),
+  );
+}
+
+/**
+ * Whether a failed {@link readRefsNative} means the runtime has no `listRefs`
+ * yet (an older runtime, the local simulator) or Artifacts could not serve it
+ * just now, rather than a read that went wrong.
+ */
+export function isListRefsUnavailable(error: unknown): boolean {
+  const cause = (error as { cause?: unknown } | null)?.cause;
+  if (cause instanceof TypeError || error instanceof TypeError) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /does not implement|is not a function|UPSTREAM_UNAVAILABLE/i.test(message);
+}
+
+/**
+ * A repo token, or a way to mint one the first time it is needed (SI-348).
+ *
+ * A path that may end on a `listRefs` read takes the minter, so a token is
+ * minted only when the path reaches a clone, a push or the ref handshake.
+ */
+export type RepoToken = string | (() => Promise<Result<string, AppError>>);
+
+/** The token itself, minted now when `token` is a minter. */
+export async function repoTokenValue(token: RepoToken): Promise<Result<string, AppError>> {
+  return typeof token === "string" ? ok(token) : token();
+}
+
+/** Logged when the refs are read by the handshake because `listRefs` could not be used. */
+export const LIST_REFS_FALLBACK_MESSAGE = "listRefs unavailable, using ref handshake";
+
+/**
+ * A repository's branches and tags. With `artifacts` and an Artifacts remote,
+ * from `listRefs` (SI-348): no token, no git request, not a counted Artifacts
+ * operation. Otherwise, or when that fails, from `handshake` (the git ref
+ * handshake), for which a minter passed as `token` is minted then. That keeps
+ * the handshake for remotes that are not Artifacts ones (self-hosters), for a
+ * runtime or the local simulator without `listRefs`, and for a failed listing.
+ *
+ * Reads only, and checks nothing about who is asking: callers keep their own
+ * authorization checks. Nothing logged here names a ref.
+ */
+export async function readRefsPreferNative(
+  remote: string,
+  token: RepoToken,
+  logger: Logger,
+  artifacts: ArtifactsNamespace | undefined,
+  handshake: (token: string) => Promise<Result<AdvertisedRefs, AppError>>,
+): Promise<Result<AdvertisedRefs, AppError>> {
+  if (artifacts && artifactsRepoNameFromRemote(remote) !== null) {
+    const native = await readRefsNative(artifacts, remote, logger);
+    if (native.success) return native;
+    if (isListRefsUnavailable(native.error)) {
+      logger.info(LIST_REFS_FALLBACK_MESSAGE, { remote });
+    } else {
+      logger.warn(LIST_REFS_FALLBACK_MESSAGE, { remote, error: native.error.message });
+    }
+  }
+  const value = await repoTokenValue(token);
+  if (!value.success) return err(value.error);
+  return handshake(value.data);
 }

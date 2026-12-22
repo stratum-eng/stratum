@@ -103,6 +103,7 @@ import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-names
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
 import { getPushMirror, pushMirrorMode } from "../storage/push-mirrors";
+import { lazyRepoToken } from "../storage/repo-refs";
 import { getRepoSize } from "../storage/repo-size";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import {
@@ -2588,18 +2589,12 @@ app.get("/:namespace/:slug/tags", async (c) => {
     return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
-  const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
-  if (!readToken.success) {
-    logger.error("Failed to mint read token for tags page", readToken.error);
-    return c.html(errorPage(500, "Error loading tags. Please try again.", userResult), 500);
-  }
-  const tagsResult = await listRepoTags(
-    project.remote,
-    readToken.data,
-    logger,
-    undefined,
-    project.id ? { detailCache: kvTagDetailCache(c.env.STATE, project.id, logger) } : {},
-  );
+  // Minted only if the tags must be cloned or `listRefs` is unavailable (SI-348).
+  const readToken = lazyRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
+  const tagsResult = await listRepoTags(project.remote, readToken, logger, undefined, {
+    artifacts: c.env.ARTIFACTS,
+    ...(project.id ? { detailCache: kvTagDetailCache(c.env.STATE, project.id, logger) } : {}),
+  });
   if (!tagsResult.success) {
     logger.error("Failed to list tags", tagsResult.error);
     return c.html(errorPage(500, "Error loading tags. Please try again.", userResult), 500);
@@ -2677,6 +2672,7 @@ async function resolveUiRef(
   readToken: string | null,
   defaultBranch: string,
   logger: Logger,
+  artifacts: Env["ARTIFACTS"],
 ): Promise<UiRefResolution> {
   // An empty `ref=` means "no preference", matching `resolveRequestedRef` in
   // routes/projects.ts: a GET form submitted with nothing chosen sends exactly
@@ -2687,7 +2683,9 @@ async function resolveUiRef(
   }
   if (readToken === null) return { resolved: false, message: REF_LOAD_ERROR, status: 500 };
 
-  const resolved = await resolveBranchRef(remote, readToken, logger, requestedRef);
+  const resolved = await resolveBranchRef(remote, readToken, logger, requestedRef, undefined, {
+    artifacts,
+  });
   if (resolved.success) {
     return { resolved: true, branch: resolved.data.name, oid: resolved.data.oid };
   }
@@ -2710,9 +2708,17 @@ async function loadSwitcherBranchNames(
   readToken: string | null,
   defaultBranch: string,
   logger: Logger,
+  artifacts: Env["ARTIFACTS"],
   recency?: SwitcherRecency,
 ): Promise<string[]> {
-  const branches = await loadSwitcherBranches(remote, readToken, defaultBranch, logger, recency);
+  const branches = await loadSwitcherBranches(
+    remote,
+    readToken,
+    defaultBranch,
+    logger,
+    artifacts,
+    recency,
+  );
   return branches.map((branch) => branch.name);
 }
 
@@ -2747,10 +2753,13 @@ async function loadSwitcherBranches(
   readToken: string | null,
   defaultBranch: string,
   logger: Logger,
+  artifacts: Env["ARTIFACTS"],
   recency?: SwitcherRecency,
 ): Promise<Array<{ name: string; oid: string }>> {
   if (readToken === null) return [];
-  const result = await listRepoBranches(remote, readToken, logger, defaultBranch);
+  const result = await listRepoBranches(remote, readToken, logger, defaultBranch, undefined, {
+    artifacts,
+  });
   if (!result.success) {
     logger.warn("Failed to list branches for the switcher", { error: result.error });
     return [];
@@ -2955,18 +2964,17 @@ app.get("/:namespace/:slug/branches", async (c) => {
   }
 
   const branchesError = errorPage(500, "Error loading branches. Please try again.", userResult);
-  const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
-  if (!readToken.success) {
-    logger.error("Failed to mint read token for branches page", readToken.error);
-    return c.html(branchesError, 500);
-  }
+  // Minted only if `listRefs` is unavailable (SI-348).
+  const readToken = lazyRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
 
   const defaultBranch = projectDefaultBranch(project);
   const branchesResult = await listRepoBranches(
     project.remote,
-    readToken.data,
+    readToken,
     logger,
     defaultBranch,
+    undefined,
+    { artifacts: c.env.ARTIFACTS },
   );
   if (!branchesResult.success) {
     logger.error("Failed to list branches", branchesResult.error);
@@ -3829,6 +3837,7 @@ app.get("/:namespace/:slug/raw/*", async (c) => {
     readToken.data,
     defaultBranch,
     logger,
+    c.env.ARTIFACTS,
   );
   if (!refResolution.resolved) {
     return c.text(refResolution.message, refResolution.status);
@@ -3922,6 +3931,7 @@ app.get("/:namespace/:slug/blob/*", async (c) => {
     readToken.data,
     defaultBranch,
     logger,
+    c.env.ARTIFACTS,
   );
   if (!refResolution.resolved) {
     return c.html(
@@ -3956,6 +3966,7 @@ app.get("/:namespace/:slug/blob/*", async (c) => {
     readToken.data,
     defaultBranch,
     logger,
+    c.env.ARTIFACTS,
     switcherRecency(c, project),
   );
   const canWrite = await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId);
@@ -4042,6 +4053,7 @@ app.get("/:namespace/:slug", async (c) => {
     hasRequestedRef ? await getReadToken() : null,
     defaultBranch,
     logger,
+    c.env.ARTIFACTS,
   );
   if (!refResolution.resolved) {
     return c.html(
@@ -4112,6 +4124,7 @@ app.get("/:namespace/:slug", async (c) => {
         readToken,
         defaultBranch,
         logger,
+        c.env.ARTIFACTS,
         switcherRecency(c, project),
       )
     : null;

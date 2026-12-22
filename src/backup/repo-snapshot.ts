@@ -519,7 +519,8 @@ export async function snapshotRepo(
   if ("empty" in walk.data) return ok({ status: "skipped", reason: "empty", ...sized });
   if ("tooLarge" in walk.data) return ok({ status: "skipped", reason: "too large", ...sized });
 
-  // Branch refs (#181) come from ONE ref advertisement — 2 subrequests, no
+  // Branch refs (#181) come from ONE ref listing (`listRefs`, SI-348, or a
+  // two-subrequest advertisement where that is unavailable) — no
   // extra clone, no object reads, no change to the byte budget.
   //
   // Recording the refs is enough; the walk is deliberately untouched. A branch
@@ -537,6 +538,8 @@ export async function snapshotRepo(
     token.data,
     logger,
     projectDefaultBranch(project),
+    undefined,
+    { artifacts: env.ARTIFACTS },
   );
   if (!listed.success) {
     // Best-effort, like the tag-listing failure above: the pack is the valuable

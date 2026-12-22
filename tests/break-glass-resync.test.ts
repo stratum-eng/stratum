@@ -29,6 +29,7 @@ import worker from "../src/index";
 import { dispatchApiRequest } from "../src/mcp/dispatch";
 import { RepoDO } from "../src/queue/repo-do";
 import { createApiToken } from "../src/storage/api-tokens";
+import { freshRepoToken } from "../src/storage/git-ops";
 import { linkInstallation, upsertInstallation } from "../src/storage/github-installations";
 import { issueTokens, registerClient } from "../src/storage/oauth";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
@@ -493,6 +494,29 @@ describe("resyncing from the mirror", () => {
     expect(resyncEvents()).toEqual([]);
     // The attempt is still on record.
     expect(audit("branch.resync_requested")).toHaveLength(1);
+  });
+
+  it("reads the project's refs with listRefs, and mints no token when already up to date", async () => {
+    await configureMirror();
+    const tip = await project.repo.tip();
+    // A binding with `listRefs` (SI-348): a resync that stops at the refs
+    // needs no token.
+    env.ARTIFACTS = {
+      get: async () => ({
+        info: async () => ({ name: "acme__app", remote: PROJECT_REMOTE, defaultBranch: "main" }),
+        listRefs: async () => ({
+          head: null,
+          refs: [{ name: "refs/heads/main", shortName: "main", kind: "branch", hash: tip }],
+        }),
+      }),
+    } as unknown as Env["ARTIFACTS"];
+    vi.mocked(freshRepoToken).mockClear();
+
+    const res = await json(RESYNC, cookies.admin, "POST", {});
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "up-to-date", projectSha: tip });
+    expect(freshRepoToken).not.toHaveBeenCalled();
+    expect(project.pushCount()).toBe(0);
   });
 
   it("is a no-op when the project is AHEAD of GitHub", async () => {

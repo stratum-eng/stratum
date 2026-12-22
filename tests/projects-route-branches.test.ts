@@ -360,6 +360,21 @@ describe("GET /api/projects/:namespace/:slug", () => {
 // ---------------------------------------------------------------------------
 
 /** Each read route, with the query it needs and what its git read answers. */
+/**
+ * A git-layer stand-in that, like the real one where `listRefs` is unavailable
+ * (SI-348), mints the token it was handed as a minter, and fails as the mint
+ * does; otherwise answers `answer`.
+ */
+function mintingThen<T>(answer: T) {
+  return async (_remote: string, token: unknown) => {
+    if (typeof token === "function") {
+      const minted = (await token()) as { success: boolean };
+      if (!minted.success) return minted;
+    }
+    return answer;
+  };
+}
+
 const readRoutes: Array<[string, string, () => void]> = [
   [
     "files",
@@ -378,7 +393,9 @@ const readRoutes: Array<[string, string, () => void]> = [
     () =>
       vi
         .mocked(listRepoTags)
-        .mockResolvedValue(ok({ tags: [], truncated: false, totalTagCount: 0 })),
+        .mockImplementation(
+          mintingThen(ok({ tags: [], truncated: false, totalTagCount: 0 })) as never,
+        ),
   ],
   [
     "branches",
@@ -386,7 +403,9 @@ const readRoutes: Array<[string, string, () => void]> = [
     () =>
       vi
         .mocked(listRepoBranches)
-        .mockResolvedValue(ok({ branches: [], truncated: false, totalBranchCount: 0 })),
+        .mockImplementation(
+          mintingThen(ok({ branches: [], truncated: false, totalBranchCount: 0 })) as never,
+        ),
   ],
 ];
 
@@ -744,6 +763,11 @@ describe("branch writes", () => {
 
   it("answers 500 when no write token can be had, on create and delete", async () => {
     vi.mocked(freshRepoToken).mockResolvedValue(storageError("Artifacts refused a token"));
+    // The git layer mints the write token for its push (SI-348).
+    vi.mocked(createBranchRef).mockImplementation(
+      mintingThen(ok({ name: "x", oid: "a" })) as never,
+    );
+    vi.mocked(deleteBranchRef).mockImplementation(mintingThen(ok(undefined)) as never);
     await expectInternalError(
       await call("POST", pathFor("personal", "branches"), "owner", { name: "feature" }),
     );

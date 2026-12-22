@@ -5,13 +5,13 @@ import {
   pushBranches,
   pushMain,
   pushTags,
-  readAdvertisedRefs,
 } from "../storage/git-ops";
 import { isValidBranchName } from "../storage/git-ops";
 import { MemoryFS } from "../storage/memory-fs";
 import { placeLooseObject, unpackObjects } from "../storage/object-loader";
+import { readRepoRefs } from "../storage/repo-refs";
 import { disposeRpc } from "../storage/rpc-dispose";
-import type { Env } from "../types";
+import type { ArtifactsNamespace, Env } from "../types";
 import { projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -254,15 +254,19 @@ export interface RestoreVerification {
  * Read the restored refs back from the remote and compare them with the
  * manifest. Extra refs on the remote are not mismatches: a forced restore leaves
  * refs the snapshot never recorded, on purpose.
+ *
+ * Read with `listRefs` (SI-348), or the git ref handshake where that is
+ * unavailable.
  */
 async function verifyRestoredRefs(
+  artifacts: ArtifactsNamespace,
   remote: string,
   token: string,
   manifest: RepoManifest,
   branch: string,
   logger: Logger,
 ): Promise<RestoreVerification> {
-  const advertised = await readAdvertisedRefs(remote, token, logger);
+  const advertised = await readRepoRefs(remote, token, logger, { artifacts });
   if (!advertised.success) {
     return { ok: false, checked: 0, mismatches: [], error: advertised.error.message };
   }
@@ -511,7 +515,14 @@ export async function restoreProjectRepo(
     ...(tipSha !== undefined ? { tipSha } : {}),
     ...(opts.verify
       ? {
-          verification: await verifyRestoredRefs(remote, token, snapshot.manifest, branch, logger),
+          verification: await verifyRestoredRefs(
+            env.ARTIFACTS,
+            remote,
+            token,
+            snapshot.manifest,
+            branch,
+            logger,
+          ),
         }
       : {}),
   });

@@ -71,6 +71,7 @@ import {
 import { projectRepoName, repoNameForNewProject } from "../storage/project-repo";
 import { listProvenance } from "../storage/provenance";
 import { getPushMirror, pushMirrorMode } from "../storage/push-mirrors";
+import { lazyRepoToken } from "../storage/repo-refs";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import {
   getProjectById,
@@ -1652,15 +1653,16 @@ app.get("/:namespace/:slug/tags", async (c) => {
   if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
     return notFound("Project", `${project.namespace}/${project.slug}`);
 
-  const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
-  if (!readToken.success) return internalError(readToken.error.message);
   // Tags the cache has not seen are read natively (SI-42); only a tag the
-  // binding cannot describe sends the listing to a clone.
+  // binding cannot describe sends the listing to a clone, and only that, or
+  // a runtime without `listRefs`, mints a token (SI-348).
+  const readToken = lazyRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
   const resolveDetails: TagDetailResolver = async (oids) => {
     const resolved = await resolveTagDetailsNative(c.env.ARTIFACTS, project.remote, oids, logger);
     return resolved.success ? resolved.data : null;
   };
-  const tagsResult = await listRepoTags(project.remote, readToken.data, logger, undefined, {
+  const tagsResult = await listRepoTags(project.remote, readToken, logger, undefined, {
+    artifacts: c.env.ARTIFACTS,
     resolveDetails,
     ...(project.id ? { detailCache: kvTagDetailCache(c.env.STATE, project.id, logger) } : {}),
   });
@@ -1963,9 +1965,9 @@ function c409(message: string, code: string): Response {
  * default branch's tree under a URL that names another ref is the precise bug
  * ref-scoped browsing exists to avoid.
  *
- * Costs one ref advertisement (two subrequests) when a ref is given, and
- * nothing at all when it is not — so the common, unparameterized read is
- * unchanged.
+ * Costs one ref listing (`listRefs`, or a two-subrequest handshake) when a
+ * ref is given, and nothing at all when it is not — so the common,
+ * unparameterized read is unchanged.
  */
 async function resolveRequestedRef(
   c: { env: Env; req: { query: (key: string) => string | undefined } },
@@ -1982,7 +1984,9 @@ async function resolveRequestedRef(
     return { branch: projectDefaultBranch(project) };
   }
 
-  const resolved = await resolveBranchRef(project.remote, readToken, logger, requested);
+  const resolved = await resolveBranchRef(project.remote, readToken, logger, requested, undefined, {
+    artifacts: c.env.ARTIFACTS,
+  });
   if (resolved.success) return { branch: resolved.data.name };
 
   if (!("kind" in resolved.error)) {
@@ -2007,9 +2011,9 @@ async function resolveRequestedRef(
 }
 
 // GET /projects/:namespace/:slug/branches - List branches (#181).
-// Reads the remote's ref advertisement — two subrequests, no clone — so this
-// endpoint costs the same on a repo with three branches as on one with three
-// thousand. See listRepoBranches for why a clone cannot answer this.
+// Reads the refs with `listRefs` (SI-348), or the ref advertisement — two
+// subrequests — where that is unavailable. No clone either way: see
+// listRepoBranches for why a clone cannot answer this.
 app.get("/:namespace/:slug/branches", async (c) => {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
@@ -2035,15 +2039,17 @@ app.get("/:namespace/:slug/branches", async (c) => {
   if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
     return notFound("Project", `${project.namespace}/${project.slug}`);
 
-  const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
-  if (!readToken.success) return internalError(readToken.error.message);
+  // Read with `listRefs`: a token is minted only for the handshake fallback (SI-348).
+  const readToken = lazyRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
 
   const defaultBranch = projectDefaultBranch(project);
   const branchesResult = await listRepoBranches(
     project.remote,
-    readToken.data,
+    readToken,
     logger,
     defaultBranch,
+    undefined,
+    { artifacts: c.env.ARTIFACTS },
   );
   if (!branchesResult.success) {
     logger.error("Failed to list branches", branchesResult.error);
@@ -2107,12 +2113,13 @@ app.post("/:namespace/:slug/branches", async (c) => {
     return badRequest("startPoint must be a string");
   }
 
-  const writeToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "write", logger);
-  if (!writeToken.success) return internalError(writeToken.error.message);
+  // Minted when the push needs it, once; the refs are read with `listRefs` (SI-348).
+  const writeToken = lazyRepoToken(c.env.ARTIFACTS, project.remote, "write", logger);
 
   const defaultBranch = projectDefaultBranch(project);
-  const createResult = await createBranchRef(project.remote, writeToken.data, logger, {
+  const createResult = await createBranchRef(project.remote, writeToken, logger, {
     name,
+    artifacts: c.env.ARTIFACTS,
     ...(startPoint !== undefined ? { startPoint } : {}),
     defaultBranch,
     // A raw sha is checked with a native read first, and cloned for only when
@@ -2173,11 +2180,12 @@ app.delete("/:namespace/:slug/branches/*", async (c) => {
     return badRequest("Invalid branch name");
   }
 
-  const writeToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "write", logger);
-  if (!writeToken.success) return internalError(writeToken.error.message);
+  // Minted when the push needs it, once; the refs are read with `listRefs` (SI-348).
+  const writeToken = lazyRepoToken(c.env.ARTIFACTS, project.remote, "write", logger);
 
-  const deleteResult = await deleteBranchRef(project.remote, writeToken.data, logger, {
+  const deleteResult = await deleteBranchRef(project.remote, writeToken, logger, {
     name,
+    artifacts: c.env.ARTIFACTS,
     defaultBranch: projectDefaultBranch(project),
   });
   if (!deleteResult.success) {

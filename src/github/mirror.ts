@@ -43,14 +43,7 @@
 import { emitEvent } from "../queue/events";
 import { raiseOpsAlert, resolveOpsAlert } from "../services/ops-alerts";
 import { recordAudit } from "../storage/audit";
-import {
-  type NodeFS,
-  cloneRepo,
-  fetchRemoteTag,
-  freshRepoToken,
-  readAdvertisedRefs,
-  resolveLocalTip,
-} from "../storage/git-ops";
+import { type NodeFS, cloneRepo, fetchRemoteTag, resolveLocalTip } from "../storage/git-ops";
 import {
   type PushMirror,
   claimPushLease,
@@ -63,6 +56,7 @@ import {
   releasePushLease,
   requestPush,
 } from "../storage/push-mirrors";
+import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
 import { getProjectByPath } from "../storage/state";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { Logger } from "../utils/logger";
@@ -243,11 +237,13 @@ async function pushPass(
   }
   const remote = opened.data;
 
-  const sourceToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
-  if (!sourceToken.success) return transient(sourceToken.error.message);
+  // The source's refs come from `listRefs` (SI-348), so a mirror already in
+  // step mints nothing: the token is minted for the clone below, or for the
+  // ref handshake where `listRefs` is unavailable.
+  const mintSourceToken = lazyRepoToken(env.ARTIFACTS, project.remote, "read", logger);
 
   const [sourceRefs, targetRefs] = await Promise.all([
-    readAdvertisedRefs(project.remote, sourceToken.data, logger),
+    readRepoRefs(project.remote, mintSourceToken, logger, { artifacts: env.ARTIFACTS }),
     listGitHubRefs(remote, logger),
   ]);
   if (!sourceRefs.success) return transient(sourceRefs.error.message);
@@ -293,6 +289,9 @@ async function pushPass(
   if (targetTip === sourceTip && tagsThisPass.length === 0) {
     return { kind: "pushed", sha: sourceTip, moreTags: false };
   }
+
+  const sourceToken = await mintSourceToken();
+  if (!sourceToken.success) return transient(sourceToken.error.message);
 
   const clone = async (full: boolean) =>
     cloneRepo(project.remote, sourceToken.data, logger, {

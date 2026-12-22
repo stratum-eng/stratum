@@ -282,6 +282,10 @@ describe("UI GET /:namespace/:slug/tags", () => {
     vi.mocked(freshRepoToken).mockResolvedValueOnce(
       err(new AppError("token mint failed", "EXTERNAL_SERVICE_ERROR", 502)),
     );
+    // The listing mints the token only when it needs one (SI-348), and fails
+    // as the mint does.
+    vi.mocked(listRepoTags).mockImplementationOnce((async (_remote: string, token: unknown) =>
+      (token as () => Promise<unknown>)()) as never);
     const res = await app.fetch(req("/@owner/repo/tags"), env);
     expect(res.status).toBe(500);
     expect(await res.text()).toContain("Error loading tags");
