@@ -441,7 +441,9 @@ describe("POST /auth/sessions/refresh", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { expiresAt: string; rememberMe: boolean };
     expect(body.rememberMe).toBe(false);
-    expect(Date.parse(body.expiresAt) - Date.now()).toBeLessThanOrEqual(DAY_MS);
+    const left = Date.parse(body.expiresAt) - Date.now();
+    expect(left).toBeGreaterThan(DAY_MS - 60_000);
+    expect(left).toBeLessThanOrEqual(DAY_MS);
     expect(maxAge(res)).toBe(86400);
     const stored = await storedId(fx.alice[0]);
     expect(sessionRows().find((r) => r.id === stored)?.expires_at).toBe(body.expiresAt);

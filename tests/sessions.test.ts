@@ -326,7 +326,8 @@ describe("getSession (SQLite)", () => {
     const id = await mustCreate(db, "usr_alice");
     raw.prepare("UPDATE sessions SET second_factor = 'sms' WHERE id = ?").run(await hashToken(id));
     const got = await getSession(db, id, log);
-    expect(got.success && got.data.secondFactor).toBeFalsy();
+    if (!got.success) throw new Error("lookup failed");
+    expect(got.data.secondFactor).toBeUndefined();
   });
 
   it("returns an expired session for the caller to judge", async () => {
@@ -486,7 +487,9 @@ describe("refreshSession (SQLite)", () => {
 
     const short = await refreshSession(db, id, false, log);
     if (!short.success) throw new Error("refresh failed");
-    expect(Date.parse(short.data.expiresAt) - Date.now()).toBeLessThanOrEqual(DAY_MS);
+    const shortLeft = Date.parse(short.data.expiresAt) - Date.now();
+    expect(shortLeft).toBeGreaterThan(DAY_MS - 60_000);
+    expect(shortLeft).toBeLessThanOrEqual(DAY_MS);
   });
 
   it("does not extend an expired session", async () => {
