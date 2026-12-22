@@ -43,7 +43,7 @@ export interface WebhookFormError {
 }
 
 const WEBHOOK_FORM_ERRORS: Record<WebhookFormField, string> = {
-  url: "Enter a public http:// or https:// URL. Private, loopback and link-local addresses are refused.",
+  url: "Enter a public https:// URL. Private, loopback and link-local addresses are refused.",
   events: "Choose “All events” or at least one event to deliver.",
 };
 

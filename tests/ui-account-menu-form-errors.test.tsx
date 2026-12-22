@@ -371,7 +371,7 @@ describe("webhook form errors", () => {
     const input = tagWithId(html, "webhook-url");
     expect(input).toContain('aria-invalid="true"');
     expect(input).toContain('aria-describedby="webhook-url-error"');
-    expect(html).toContain('id="webhook-url-error">Enter a public http:// or https:// URL');
+    expect(html).toContain('id="webhook-url-error">Enter a public https:// URL');
   });
 
   it("renders nothing extra without an error, and ignores unknown codes", () => {

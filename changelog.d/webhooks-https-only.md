@@ -1,0 +1,2 @@
+### Changed
+- **Project webhooks must use `https://`.** A new webhook with an `http://` URL is refused with "Must use https", so a delivery's payload and signature never cross the network unencrypted. A webhook saved with `http://` earlier stops delivering: each attempt is recorded as failed with the reason. Add a new webhook with its `https://` URL and delete the old one. On the hosted service no webhook used `http://`.
