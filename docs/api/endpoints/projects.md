@@ -319,7 +319,9 @@ mirror, its linked GitHub repository. The request cannot choose it.
 ```
 
 The body is optional. `expectedSha` is the full 40-character SHA that GitHub's
-branch must be at; any other commit there is refused.
+branch must be at; any other commit there is refused. `dryRun` (a JSON boolean,
+default `false`) asks what the resync would do without doing it; see
+[Dry run](#dry-run) below.
 
 `200` with `"status": "fast-forwarded"`:
 
@@ -353,6 +355,7 @@ Nothing was changed, except where the table says the outcome is unknown.
 |---|---|---|
 | `400` | `RESYNC_INVALID_SHA` | `expectedSha` is not a full 40-character SHA |
 | `400` | `RESYNC_INVALID_BODY` | The body is present but is not a JSON object. An empty body is accepted and means no pin |
+| `400` | `RESYNC_INVALID_DRY_RUN` | `dryRun` is present but is not `true` or `false` |
 | `403` | `ADMIN_REQUIRES_DIRECT_CREDENTIAL` | An OAuth grant was used |
 | `403` | `GITHUB_APP_NOT_AUTHORIZED` | The App installation is not linked to the project's owner |
 | `403` | `GITHUB_APP_PERMISSION_DENIED` | The App lacks **Contents: read** on the repository |
@@ -377,6 +380,51 @@ A fast-forward writes `branch.resync_requested` and `branch.resynced` audit
 entries and emits a `branch.resynced` event. The settings page posts a form to
 the same path with `confirm` (the source `owner/repository`, typed out) and an
 optional `expected_sha`; a form post is answered with a redirect.
+
+#### Dry run
+
+`{"dryRun": true}` (with or without `expectedSha`) runs every check a resync
+runs — the same permissions, the App's access to the repository, both
+branches, the pin and the fast-forward test — and stops before the push. It
+needs the same permission as a resync and is refused the same way.
+
+`200` when the resync would succeed:
+
+```json
+{
+  "dryRun": true,
+  "status": "would-fast-forward",
+  "branch": "main",
+  "source": { "kind": "mirror", "repo": "acme/widgets" },
+  "projectSha": "4b825dc6…",
+  "upstreamSha": "9f2c1e7a…",
+  "commits": [{ "sha": "9f2c1e7a…", "summary": "Fix the merge queue deadlock", "author": "Ada" }],
+  "commitCount": 1,
+  "commitsTruncated": false,
+  "mirrorWouldResume": false,
+  "mirror": { "repo": "acme/widgets", "state": "ok", "pending": false }
+}
+```
+
+`status` is `would-fast-forward` or `up-to-date` (then `commits` is empty and
+`commitCount` is `0`). `projectSha` is the project's head, `upstreamSha`
+GitHub's. `commits` holds at most 20 entries, newest first, with each summary
+cut to at most 200 characters; `commitCount` is always the full count.
+`mirrorWouldResume` says whether the real resync would resume a mirror that is
+`failed` or `diverged`. `mirror` is the mirror as it is now.
+
+When the resync would be refused, the dry run answers with the same status,
+`code` and message as the table above, plus `"dryRun": true`. The one
+exception is a run that fails without reporting back (`RESYNC_FAILED`, 502):
+its message says the dry run moved nothing, where the real call's says it is not
+known whether the branch moved. The codes that
+only a push can produce (`RESYNC_PROJECT_MOVED`, `RESYNC_PUSH_REJECTED`,
+`RESYNC_PUSH_TIMEOUT`) cannot come from a dry run.
+
+A dry run changes nothing: no branch moves, no event or webhook is sent, and
+the mirror is neither resumed nor pushed. It writes one audit entry,
+`branch.resync_dry_run`, with its result. It is JSON only; the settings form
+has no dry run.
 
 ## Merge freeze
 

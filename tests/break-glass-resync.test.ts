@@ -28,6 +28,7 @@ vi.mock("../src/evaluation/policy-loader", async (importActual) => ({
 import worker from "../src/index";
 import { dispatchApiRequest } from "../src/mcp/dispatch";
 import { RepoDO } from "../src/queue/repo-do";
+import { createAgent } from "../src/storage/agents";
 import { createApiToken } from "../src/storage/api-tokens";
 import { freshRepoToken } from "../src/storage/git-ops";
 import { linkInstallation, upsertInstallation } from "../src/storage/github-installations";
@@ -1235,6 +1236,299 @@ describe("with the RepoDO enabled", () => {
     expect(repoDo.names).toEqual([]);
     expect(repoDo.gated).toEqual([]);
     expect(await project.repo.tip()).toBe(fixes[1]);
+  });
+});
+
+describe("a dry run", () => {
+  /**
+   * Every row of every table but the audit log, and every KV key: what a dry
+   * run must leave exactly as it found it. Left out is the bookkeeping every
+   * request does whatever it asks for — the caller's rate-limit counter and a
+   * credential's last-used time — which is not the route's doing.
+   */
+  function stateSnapshot(): string {
+    const tables = rows<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'audit_log' ORDER BY name",
+    ).map((table) => table.name);
+    const dump: Record<string, unknown> = {};
+    for (const table of tables) {
+      dump[table] = rows<Record<string, unknown>>(`SELECT * FROM "${table}" ORDER BY rowid`).map(
+        ({ last_used_at: _lastUsed, ...row }) => row,
+      );
+    }
+    dump.kv = [...(env.STATE as unknown as { store: Map<string, string> }).store.entries()].filter(
+      ([key]) => !key.startsWith("ratelimit:"),
+    );
+    return JSON.stringify(dump);
+  }
+
+  function auditCount(): number {
+    return rows<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log")[0]?.n ?? 0;
+  }
+
+  it("reports both heads and the incoming commits, and changes nothing", async () => {
+    const { before, fixes } = await landFixOnMirror();
+    const [fix1, fix2] = fixes as [string, string];
+    const mirrorBefore = await mirrorRow();
+    const snapshot = stateSnapshot();
+    const audited = auditCount();
+    const mirrorPushes = mirror().pushCount();
+    vi.mocked(freshRepoToken).mockClear();
+
+    const res = await json(RESYNC, cookies.admin, "POST", { dryRun: true });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({
+      dryRun: true,
+      status: "would-fast-forward",
+      branch: "main",
+      source: { kind: "mirror", repo: MIRROR_REPO },
+      projectSha: before,
+      upstreamSha: fix2,
+      commits: [
+        { sha: fix2, summary: "hotfix 2", author: "On-call Maintainer" },
+        { sha: fix1, summary: "hotfix 1", author: "On-call Maintainer" },
+      ],
+      commitCount: 2,
+      commitsTruncated: false,
+      mirrorWouldResume: false,
+      mirror: expect.objectContaining({ repo: MIRROR_REPO }),
+    });
+
+    // No ref moved anywhere, and nothing was pushed.
+    expect(await project.repo.tip()).toBe(before);
+    expect(project.pushCount()).toBe(0);
+    expect(project.updates).toEqual([]);
+    expect(await mirror().repo.tip()).toBe(fix2);
+    expect(mirror().pushCount()).toBe(mirrorPushes);
+    // No event (so no webhook), no mirror push queued, no other row anywhere.
+    expect(resyncEvents()).toEqual([]);
+    expect(queued).toEqual([]);
+    expect(await mirrorRow()).toEqual(mirrorBefore);
+    expect(stateSnapshot()).toBe(snapshot);
+    // The project's repository was only ever opened read-only.
+    expect(vi.mocked(freshRepoToken).mock.calls.map((call) => call[2])).toEqual(["read"]);
+
+    // Exactly one audit entry, marked as a dry run, with the result.
+    expect(auditCount()).toBe(audited + 1);
+    expect(audit("branch.resync_dry_run")).toEqual([
+      {
+        actor_id: "usr_admin",
+        detail: {
+          project: "app",
+          repo: MIRROR_REPO,
+          source: "mirror",
+          dryRun: true,
+          result: "would-fast-forward",
+          commitCount: 2,
+          projectSha: before,
+          upstreamSha: fix2,
+        },
+      },
+    ]);
+    expect(audit("branch.resync_requested")).toEqual([]);
+    expect(audit("branch.resynced")).toEqual([]);
+
+    // And the real call then does what the dry run said.
+    const real = await json(RESYNC, cookies.admin, "POST", { dryRun: false });
+    expect(real.status).toBe(200);
+    expect(await real.json()).toMatchObject({
+      status: "fast-forwarded",
+      oldSha: before,
+      newSha: fix2,
+      commitCount: 2,
+    });
+    expect(await project.repo.tip()).toBe(fix2);
+  });
+
+  it("lists the first 20 commits and counts them all", async () => {
+    const { before, fixes } = await landFixOnMirror(25);
+    const res = await json(RESYNC, cookies.admin, "POST", { dryRun: true });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { commits: { sha: string; summary: string }[] };
+    expect(body).toMatchObject({
+      status: "would-fast-forward",
+      projectSha: before,
+      upstreamSha: fixes.at(-1),
+      commitCount: 25,
+      commitsTruncated: true,
+    });
+    expect(body.commits).toHaveLength(20);
+    expect(body.commits[0]).toMatchObject({ sha: fixes.at(-1), summary: "hotfix 25" });
+    expect(await project.repo.tip()).toBe(before);
+  });
+
+  it("says up to date when there is nothing to bring in", async () => {
+    await configureMirror();
+    const tip = await project.repo.tip();
+    const res = await json(RESYNC, cookies.admin, "POST", { dryRun: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      dryRun: true,
+      status: "up-to-date",
+      projectSha: tip,
+      upstreamSha: tip,
+      commits: [],
+      commitCount: 0,
+      commitsTruncated: false,
+    });
+    expect(audit("branch.resync_dry_run")[0]?.detail).toMatchObject({ result: "up-to-date" });
+  });
+
+  it("gives the real call's refusal for a non-fast-forward", async () => {
+    await configureMirror();
+    const onGitHub = await mirror().repo.commit("hotfix on github");
+    const onStratum = await project.repo.commit("merged on stratum");
+    const snapshot = stateSnapshot();
+
+    const dry = await json(RESYNC, cookies.admin, "POST", { dryRun: true });
+    expect(dry.status).toBe(409);
+    const dryBody = (await dry.json()) as Record<string, unknown>;
+    expect(dryBody).toMatchObject({
+      dryRun: true,
+      code: "RESYNC_DIVERGED",
+      projectSha: onStratum,
+      upstreamSha: onGitHub,
+    });
+    expect(stateSnapshot()).toBe(snapshot);
+    expect(audit("branch.resync_dry_run")).toEqual([
+      {
+        actor_id: "usr_admin",
+        detail: {
+          project: "app",
+          repo: MIRROR_REPO,
+          source: "mirror",
+          dryRun: true,
+          result: "refused",
+          code: "RESYNC_DIVERGED",
+          projectSha: onStratum,
+          upstreamSha: onGitHub,
+        },
+      },
+    ]);
+
+    // The real call answers with the same status, code and message.
+    const real = await json(RESYNC, cookies.admin, "POST", {});
+    expect(real.status).toBe(409);
+    const { dryRun: _marker, ...withoutMarker } = dryBody;
+    expect(await real.json()).toEqual(withoutMarker);
+    expect(await project.repo.tip()).toBe(onStratum);
+  });
+
+  it("gives the real call's refusal when GitHub is not at the pinned commit", async () => {
+    const { before, fixes } = await landFixOnMirror();
+    const res = await json(RESYNC, cookies.admin, "POST", {
+      dryRun: true,
+      expectedSha: fixes[0],
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      dryRun: true,
+      code: "RESYNC_SHA_MISMATCH",
+      projectSha: before,
+      upstreamSha: fixes[1],
+    });
+    expect(await project.repo.tip()).toBe(before);
+  });
+
+  it("is refused exactly as a real resync is, before anything is read or written", async () => {
+    const { before } = await landFixOnMirror();
+
+    const client = await registerClient(env.DB, logger, {
+      clientName: "Editor",
+      redirectUris: ["http://127.0.0.1:9000/cb"],
+    });
+    if (!client.success) throw client.error;
+    const grant = await issueTokens(env.DB, logger, {
+      clientId: client.data.client.id,
+      userId: "usr_admin",
+      scope: "mcp:read mcp:write",
+    });
+    if (!grant.success) throw grant.error;
+    const agent = await createAgent(env.DB, "usr_admin", "helper", logger);
+    if (!agent.success) throw agent.error;
+
+    const callers: [string, (body: unknown) => Promise<Response>][] = [
+      ["outsider", (body) => json(RESYNC, cookies.outsider, "POST", body)],
+      ["writer", (body) => json(RESYNC, cookies.writer, "POST", body)],
+      ["signed out", (body) => json(RESYNC, "", "POST", body)],
+      ["oauth grant", (body) => bearer(grant.data.accessToken, body)],
+      ["agent", (body) => bearer(agent.data.plaintext, body)],
+    ];
+    const audited = auditCount();
+    const snapshot = stateSnapshot();
+    tokenRequests.length = 0;
+    for (const [who, call] of callers) {
+      const real = await call({});
+      const dry = await call({ dryRun: true });
+      expect({ who, status: dry.status }).toEqual({ who, status: real.status });
+      expect(real.status).toBeGreaterThanOrEqual(401);
+      expect(real.status).toBeLessThanOrEqual(404);
+      const dryText = await dry.text();
+      expect(dryText).toBe(await real.text());
+      expect(dryText).not.toContain(MIRROR_REPO);
+    }
+    // Refused before GitHub was asked anything, and nothing was recorded.
+    expect(tokenRequests).toEqual([]);
+    expect(auditCount()).toBe(audited);
+    expect(audit("branch.resync_dry_run")).toEqual([]);
+    expect(stateSnapshot()).toBe(snapshot);
+    expect(await project.repo.tip()).toBe(before);
+  });
+
+  it("refuses a dryRun that is not a boolean, and runs nothing", async () => {
+    const { before } = await landFixOnMirror();
+    const audited = auditCount();
+    for (const value of ["true", 1, 0, null, {}, []]) {
+      const res = await json(RESYNC, cookies.admin, "POST", { dryRun: value });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "RESYNC_INVALID_DRY_RUN" });
+    }
+    expect(auditCount()).toBe(audited);
+    expect(await project.repo.tip()).toBe(before);
+    expect(project.pushCount()).toBe(0);
+  });
+
+  it("does not resume a stopped mirror, and says a real run would", async () => {
+    await landFixOnMirror();
+    await json("/api/projects/@acme/app/mirror/resume", cookies.admin, "POST");
+    await drain();
+    expect(await mirrorRow()).toMatchObject({ state: "diverged" });
+    const resumed = audit("mirror.resumed").length;
+
+    const res = await json(RESYNC, cookies.admin, "POST", { dryRun: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      status: "would-fast-forward",
+      mirrorWouldResume: true,
+      mirror: { state: "diverged" },
+    });
+    expect(queued).toEqual([]);
+    expect(await mirrorRow()).toMatchObject({ state: "diverged" });
+    expect(audit("mirror.resumed")).toHaveLength(resumed);
+  });
+
+  it("does not enter the RepoDO or touch its cached head", async () => {
+    const { before } = await landFixOnMirror();
+    const store = new Map<string, unknown>([["head", "cached"]]);
+    const entered: string[] = [];
+    env.REPO_DO_ENABLED = "true";
+    env.REPO_DO = {
+      idFromName: (name: string) => {
+        entered.push(name);
+        return name;
+      },
+      get: () => {
+        throw new Error("a dry run must not reach the object");
+      },
+    } as unknown as DurableObjectNamespace;
+
+    const res = await json(RESYNC, cookies.admin, "POST", { dryRun: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "would-fast-forward", projectSha: before });
+    expect(entered).toEqual([]);
+    expect(store.get("head")).toBe("cached");
+    expect(await project.repo.tip()).toBe(before);
   });
 });
 

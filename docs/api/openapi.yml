@@ -1511,6 +1511,14 @@ paths:
         post-merge check or deployment runs for them. The audit entries
         (`branch.resync_requested`, `branch.resynced`), the `branch.resynced`
         event and this response all say so.
+
+        With `"dryRun": true` the route runs every check a resync runs (the
+        same permissions, the App's access, both branches, the pin, the
+        fast-forward test) and stops before the push. It answers
+        `ResyncDryRun`, or the refusal the real call would give with
+        `"dryRun": true` added. Nothing is changed: no ref update, no event or
+        webhook, no change to the mirror. One `branch.resync_dry_run` audit
+        entry records it. JSON only.
       requestBody:
         required: false
         content:
@@ -1525,6 +1533,13 @@ paths:
                     Only fast-forward if the branch on GitHub is at exactly this
                     commit. Any other commit there is refused with
                     `409 RESYNC_SHA_MISMATCH`.
+                dryRun:
+                  type: boolean
+                  default: false
+                  description: |
+                    Say what the resync would do without doing it. Any value
+                    other than a JSON boolean is refused with
+                    `400 RESYNC_INVALID_DRY_RUN`.
           application/x-www-form-urlencoded:
             schema:
               type: object
@@ -1542,20 +1557,24 @@ paths:
                     commit. Trimmed and lower-cased; empty means no pin.
       responses:
         "200":
-          description: The branch was fast-forwarded, or was already up to date
+          description: >
+            The branch was fast-forwarded, or was already up to date; or, for a
+            dry run, what the resync would do
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: "#/components/schemas/ResyncFastForwarded"
                   - $ref: "#/components/schemas/ResyncUpToDate"
+                  - $ref: "#/components/schemas/ResyncDryRun"
         "302":
           description: Form post; redirect to the settings page
         "400":
           description: >
             `RESYNC_INVALID_SHA`: `expectedSha` is not a full SHA.
             `RESYNC_INVALID_BODY`: the body is present but is not a JSON
-            object (an empty body is accepted)
+            object (an empty body is accepted).
+            `RESYNC_INVALID_DRY_RUN`: `dryRun` is not a boolean
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ResyncRefusal" }
@@ -10666,6 +10685,52 @@ components:
             - $ref: "#/components/schemas/PushMirror"
             - type: "null"
 
+    ResyncDryRun:
+      type: object
+      description: |
+        What a break-glass resync would do, from a dry run that passed every
+        check. Nothing was changed.
+      required:
+        [dryRun, status, branch, source, projectSha, upstreamSha, commits, commitCount, commitsTruncated, mirrorWouldResume, mirror]
+      properties:
+        dryRun: { type: boolean, enum: [true] }
+        status:
+          type: string
+          enum: [would-fast-forward, up-to-date]
+        branch: { type: string }
+        source: { $ref: "#/components/schemas/ResyncSource" }
+        projectSha: { type: string, description: The project's commit now. }
+        upstreamSha:
+          type: string
+          description: GitHub's commit, which the branch would move to.
+        commits:
+          type: array
+          description: |
+            The commits that would come in, newest first, at most 20. Empty
+            for `up-to-date`.
+          items:
+            type: object
+            required: [sha, summary, author]
+            properties:
+              sha: { type: string }
+              summary:
+                type: string
+                maxLength: 200
+                description: First line of the commit message, cut short.
+              author: { type: string, description: The author's name. }
+        commitCount:
+          type: integer
+          description: How many commits would come in, including any left out of `commits`.
+        commitsTruncated: { type: boolean }
+        mirrorWouldResume:
+          type: boolean
+          description: Whether the real resync would resume a `failed` or `diverged` mirror.
+        mirror:
+          description: The push mirror as it is now, or null when the project has none.
+          oneOf:
+            - $ref: "#/components/schemas/PushMirror"
+            - type: "null"
+
     ResyncRefusal:
       type: object
       description: A refused break-glass resync.
@@ -10673,6 +10738,10 @@ components:
       properties:
         error: { type: string }
         code: { type: string }
+        dryRun:
+          type: boolean
+          enum: [true]
+          description: Present on a dry run's refusal, which is the one the real call would give.
         projectSha:
           type: string
           description: The project's commit, when the refusal knows it.
