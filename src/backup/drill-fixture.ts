@@ -31,6 +31,12 @@ import type { Logger } from "../utils/logger";
 import { fromPromise, type Result } from "../utils/result";
 import { type SnapshotResult, snapshotRepo } from "./repo-snapshot";
 
+/** Whether an Artifacts `get` failure says the repo doesn't exist (as `artifactsRepoExists` reads it). */
+function isMissingRepoError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not[ _-]?found|404|does not exist|no such/i.test(message);
+}
+
 /**
  * The fixture's Artifacts repository. A constant: never built from input.
  *
@@ -238,6 +244,12 @@ export async function prepareDrillFixture(env: Env, logger: Logger): Promise<Fix
   if (!env.ARTIFACTS) return { ok: false, reason: "The ARTIFACTS binding is not configured" };
   try {
     const existing = await fromPromise(env.ARTIFACTS.get(RESTORE_DRILL_FIXTURE_REPO));
+    // `get` throws for a repo that doesn't exist, and for an outage too. Only
+    // an answer that says the repo is missing leads to creating it: anything
+    // else is reported, so an outage never turns into a create.
+    if (!existing.success && !isMissingRepoError(existing.error)) {
+      return { ok: false, reason: "The fixture repo could not be read" };
+    }
     if (!existing.success || existing.data == null) {
       if (existing.success) disposeRpc(existing.data);
       const created = await createFixture(env, logger);

@@ -343,6 +343,9 @@ first commit and an annotated tag `drill-annotated` on the tip.
   missing or was added), the drill deletes it, creates it again and says so in
   the pass: `fixture.action` is `recreated`, with the refs that differed in
   `fixture.reason`. A recreate is not a failure.
+- **If it can't be read or backed up, the drill fails** and opens the alert:
+  an Artifacts outage never leads to creating or deleting it, and a backup that
+  skipped it fails the pass like any other failure to back it up.
 - **It is not a project.** It has no registry entry, no database row and no
   route, so nothing in the app lists it. Its backup sits in the day's run as
   `repos/restore-drill-fixture.pack` and `.manifest.json`, so it shows in that

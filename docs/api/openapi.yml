@@ -8208,6 +8208,15 @@ paths:
                               type: array
                               items: { type: string }
                             alert: { type: string }
+                            fixture:
+                              type: object
+                              description: The drill's own fixture repo (staging), and what this pass did with it.
+                              properties:
+                                repo: { type: string, example: stratum.restore-drill-fixture }
+                                action:
+                                  type: string
+                                  enum: [created, reused, recreated, failed]
+                                reason: { type: string }
                             repos:
                               type: array
                               items:
@@ -8215,6 +8224,9 @@ paths:
                                 properties:
                                   projectId: { type: string }
                                   path: { type: string }
+                                  fixture:
+                                    type: boolean
+                                    description: True on the entry for the drill's fixture repo.
                                   outcome:
                                     type: string
                                     enum: [verified, failed, skipped]

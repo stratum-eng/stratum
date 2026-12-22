@@ -288,17 +288,13 @@ async function prepareFixtureStep(
     backedUp = { ok: false, reason: "Backing it up stopped with an unexpected error" };
   }
   if (backedUp.ok) return { summary };
-  if (backedUp.skipped) {
-    return {
-      summary,
-      leg: {
-        ...FIXTURE_LEG,
-        outcome: "skipped",
-        reason: `The backup skipped it: ${backedUp.reason}`,
-      },
-    };
-  }
-  const reason = safeReason(`The fixture repo could not be backed up: ${backedUp.reason}`);
+  // The fixture is the drill's own evidence, so a backup that skipped it fails
+  // the drill like any other failure to back it up.
+  const reason = safeReason(
+    backedUp.skipped
+      ? `The backup skipped the fixture repo: ${backedUp.reason}`
+      : `The fixture repo could not be backed up: ${backedUp.reason}`,
+  );
   return { summary, leg: { ...FIXTURE_LEG, outcome: "failed", reason } };
 }
 

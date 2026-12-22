@@ -781,7 +781,7 @@ describe("failure paths", () => {
     expect(deps.applyRepoRestore).not.toHaveBeenCalled();
   });
 
-  it("records nothing-to-drill when the backup skipped every repo there was to drill", async () => {
+  it("fails the drill when the backup skipped the fixture, even with every pin skipped too", async () => {
     const { env } = makeEnv();
     const { deps } = makeDeps({ fixtureBackup: { ok: false, skipped: true, reason: "empty" } });
     const summary = backupSummary({
@@ -791,18 +791,21 @@ describe("failure paths", () => {
     const outcome = await runWeeklyRestoreDrill(env, logger, summary, MONDAY, deps);
 
     if (outcome.status !== "ran") throw new Error("expected a drill");
-    expect(outcome.pass).toMatchObject({
-      status: "nothing-to-drill",
-      reason: "The backup skipped every repo there was to drill",
-      planRestorable: true,
+    expect(outcome.pass.status).toBe("failed");
+    const fixtureLeg = outcome.pass.repos.find((r) => r.projectId === RESTORE_DRILL_FIXTURE_ID);
+    expect(fixtureLeg).toMatchObject({
+      outcome: "failed",
+      reason: "The backup skipped the fixture repo: empty",
     });
-    expect(outcome.pass.repos.map((r) => [r.outcome, r.reason])).toEqual([
-      ["skipped", "The backup skipped it: empty"],
+    expect(
+      outcome.pass.repos
+        .filter((r) => r.projectId !== RESTORE_DRILL_FIXTURE_ID)
+        .map((r) => [r.outcome, r.reason]),
+    ).toEqual([
       ["skipped", "The backup skipped it: empty"],
       ["skipped", "The backup skipped it: empty"],
     ]);
-    expect(outcome.pass.alert).toBeUndefined();
-    expect(await openAlerts(env)).toHaveLength(0);
+    expect(outcome.pass.alert).toBe("opened");
   });
 
   it("fails a repo whose restore throws, and goes on to the next", async () => {
@@ -1282,5 +1285,35 @@ describe("the drill fixture's repo name (SI-383)", () => {
     expect(getArtifactsRepoName("@stratum", "restore-drill-fixture")).not.toBe(
       RESTORE_DRILL_FIXTURE_REPO,
     );
+  });
+});
+
+describe("preparing the fixture when Artifacts can't be read (SI-383)", () => {
+  async function prepare(getError: Error) {
+    const { prepareDrillFixture } = await import("../src/backup/drill-fixture");
+    const create = vi.fn(async () => {
+      throw new Error("create must not be called");
+    });
+    const env = {
+      ARTIFACTS: {
+        get: vi.fn(async () => {
+          throw getError;
+        }),
+        create,
+        delete: vi.fn(),
+      },
+    } as unknown as Env;
+    return { result: await prepareDrillFixture(env, logger), create };
+  }
+
+  it("reports an outage and creates nothing", async () => {
+    const { result, create } = await prepare(new Error("upstream connect error"));
+    expect(result).toEqual({ ok: false, reason: "The fixture repo could not be read" });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("goes on to create the fixture when the answer says it doesn't exist", async () => {
+    const { create } = await prepare(new Error("Repository not found"));
+    expect(create).toHaveBeenCalled();
   });
 });
