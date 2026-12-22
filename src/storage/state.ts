@@ -376,6 +376,56 @@ export async function listProjectsByNamespace(
   }
 }
 
+/**
+ * Up to `want` projects in a namespace that pass `keep`, reading no more
+ * entries than it needs: key names are listed a page at a time, and each page
+ * is read only up to the number of projects still wanted (SI-353). `complete`
+ * is false when the namespace may hold more projects that pass `keep`. The
+ * projects come in key (slug) order, not by date.
+ */
+export async function scanProjectsByNamespace(
+  kv: KVNamespace,
+  namespace: string,
+  logger: Logger,
+  opts: { want: number; keep?: (project: ProjectEntry) => boolean },
+): Promise<Result<{ projects: ProjectEntry[]; complete: boolean }, AppError>> {
+  const keep = opts.keep ?? (() => true);
+  const want = Math.max(0, Math.floor(opts.want));
+  const prefix = `${PROJECT_PREFIX}${namespace}:`;
+  try {
+    const projects: ProjectEntry[] = [];
+    let cursor: string | undefined;
+    while (true) {
+      const page = await kv.list(cursor ? { prefix, cursor } : { prefix });
+      let names = page.keys.map((key) => key.name);
+      while (names.length > 0) {
+        const room = want - projects.length;
+        if (room <= 0) return ok({ projects, complete: false });
+        const batch = names.slice(0, room);
+        names = names.slice(room);
+        const entries = await mapBounded(batch, KV_FANOUT_LIMIT, async (name) => {
+          const raw = await kv.get(name);
+          if (!raw) return null;
+          const parsed = parseEntry<ProjectEntry>(raw, name, logger);
+          return parsed.success ? parsed.data : null;
+        });
+        for (const entry of entries) if (entry && keep(entry)) projects.push(entry);
+      }
+      if (page.list_complete || !page.cursor) return ok({ projects, complete: true });
+      // A full count with more keys still to list: there may be more.
+      if (projects.length >= want) return ok({ projects, complete: false });
+      cursor = page.cursor;
+    }
+  } catch (error) {
+    logger.error(
+      "Failed to scan projects by namespace",
+      error instanceof Error ? error : undefined,
+      { namespace },
+    );
+    return err(new AppError("Failed to list projects", "STORAGE_ERROR", 500, { namespace }));
+  }
+}
+
 // Check if a project exists in a namespace
 export async function projectExists(
   kv: KVNamespace,
