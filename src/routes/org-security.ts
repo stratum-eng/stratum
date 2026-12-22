@@ -4,7 +4,14 @@ import {
   ipAllowedByList,
   validateIpAllowlistInput,
 } from "../services/org-ip-allowlist";
+import { tokenLifetimeImpactFor, writeOrgTokenLifetime } from "../services/org-token-lifetime";
 import { recordAudit } from "../storage/audit";
+import {
+  asTokenLifetimeDays,
+  getOrgTokenLifetime,
+  TOKEN_LIFETIME_CHOICES,
+  type TokenLifetimeDays,
+} from "../storage/org-token-lifetime";
 import {
   getOrgBySlug,
   isOrgAdmin,
@@ -23,7 +30,7 @@ import { badRequest, forbidden, internalError, notFound, ok } from "../utils/res
 /**
  * Org security policy (#256), mounted under `/api/orgs/:slug/security`.
  *
- * Two settings:
+ * The settings:
  * - `requireSecondFactor`: every member's browser session must have passed a
  *   passkey check (or, for a session that signed in through THIS org's SSO,
  *   the IdP's own MFA is trusted). A token, agent or OAuth grant is held to
@@ -31,6 +38,10 @@ import { badRequest, forbidden, internalError, notFound, ok } from "../utils/res
  * - `ipAllowlist` (#399): CIDR ranges the org's resources may be reached from,
  *   by any credential. Empty means no restriction. Enforced in authz and
  *   `orgIpAllowlistMiddleware`.
+ * - `maxTokenLifetimeDays` (SI-403): 30, 90 or 365, or null for off. An API
+ *   token that can reach the org must expire within that many days of its
+ *   creation. Kept in KV, not on the org row. Enforced in authz and
+ *   `orgTokenLifetimeMiddleware`; see src/services/org-token-lifetime.ts.
  *
  * Any member may read the policy (they are subject to it); only an org admin
  * or the owner may change it.
@@ -89,18 +100,34 @@ async function secondFactorImpactFor(
   return impact.success ? impact.data : undefined;
 }
 
-function policyBody(org: { requireSecondFactor: boolean; ipAllowlist: string[] }) {
-  return { requireSecondFactor: org.requireSecondFactor, ipAllowlist: org.ipAllowlist };
+function policyBody(org: {
+  requireSecondFactor: boolean;
+  ipAllowlist: string[];
+  maxTokenLifetimeDays: TokenLifetimeDays | null;
+}) {
+  return {
+    requireSecondFactor: org.requireSecondFactor,
+    ipAllowlist: org.ipAllowlist,
+    maxTokenLifetimeDays: org.maxTokenLifetimeDays,
+  };
 }
 
 app.get("/:slug/security", async (c) => {
   const ctx = await loadOrgFor(c, false);
   if ("response" in ctx) return ctx.response;
+  const lifetime = await getOrgTokenLifetime(c.env.STATE, ctx.org.id, ctx.logger);
+  if (!lifetime.success) return internalError("Could not read the token lifetime limit");
+  const maxTokenLifetimeDays = lifetime.data?.maxDays ?? null;
   // Admins only: the counts describe other members' credentials.
   const impact = ctx.isAdmin ? await secondFactorImpactFor(c, ctx.org, ctx.logger) : undefined;
+  const lifetimeImpact =
+    ctx.isAdmin && maxTokenLifetimeDays !== null
+      ? await tokenLifetimeImpactFor(c.env, ctx.org, maxTokenLifetimeDays, ctx.logger)
+      : undefined;
   return ok({
-    ...policyBody(ctx.org),
+    ...policyBody({ ...ctx.org, maxTokenLifetimeDays }),
     ...(impact !== undefined ? { secondFactorImpact: impact } : {}),
+    ...(lifetimeImpact !== undefined ? { tokenLifetimeImpact: lifetimeImpact } : {}),
   });
 });
 
@@ -108,6 +135,21 @@ interface PolicyUpdate {
   requireSecondFactor?: unknown;
   ipAllowlist?: unknown;
   allowSelfLockout?: unknown;
+  maxTokenLifetimeDays?: unknown;
+}
+
+/** The body's `maxTokenLifetimeDays`: null or "off" turns the limit off. */
+function parseMaxTokenLifetime(
+  value: unknown,
+): { maxDays: TokenLifetimeDays | null } | { error: string } {
+  if (value === null || value === "off") return { maxDays: null };
+  const days = asTokenLifetimeDays(value);
+  if (days === null) {
+    return {
+      error: `maxTokenLifetimeDays must be one of ${TOKEN_LIFETIME_CHOICES.join(", ")}, or null to turn the limit off`,
+    };
+  }
+  return { maxDays: days };
 }
 
 app.put("/:slug/security", async (c) => {
@@ -120,14 +162,34 @@ app.put("/:slug/security", async (c) => {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return badRequest("Body must be a JSON object");
   }
-  if (body.requireSecondFactor === undefined && body.ipAllowlist === undefined) {
-    return badRequest("Provide requireSecondFactor (boolean) and/or ipAllowlist (array)");
+  if (
+    body.requireSecondFactor === undefined &&
+    body.ipAllowlist === undefined &&
+    body.maxTokenLifetimeDays === undefined
+  ) {
+    return badRequest(
+      "Provide requireSecondFactor (boolean), ipAllowlist (array) and/or maxTokenLifetimeDays (30, 90, 365 or null)",
+    );
   }
   if (body.requireSecondFactor !== undefined && typeof body.requireSecondFactor !== "boolean") {
     return badRequest("requireSecondFactor must be a boolean");
   }
   if (body.allowSelfLockout !== undefined && typeof body.allowSelfLockout !== "boolean") {
     return badRequest("allowSelfLockout must be a boolean");
+  }
+
+  let maxTokenLifetime: TokenLifetimeDays | null | undefined;
+  // The limit in force when this request leaves it alone, read before any
+  // write so a failed read changes nothing.
+  let currentMaxTokenLifetime: TokenLifetimeDays | null = null;
+  if (body.maxTokenLifetimeDays !== undefined) {
+    const parsed = parseMaxTokenLifetime(body.maxTokenLifetimeDays);
+    if ("error" in parsed) return badRequest(parsed.error);
+    maxTokenLifetime = parsed.maxDays;
+  } else {
+    const stored = await getOrgTokenLifetime(c.env.STATE, org.id, logger);
+    if (!stored.success) return internalError("Could not read the token lifetime limit");
+    currentMaxTokenLifetime = stored.data?.maxDays ?? null;
   }
 
   let ipAllowlist: string[] | undefined;
@@ -212,10 +274,23 @@ app.put("/:slug/security", async (c) => {
     }
   }
 
+  if (maxTokenLifetime !== undefined) {
+    const written = await writeOrgTokenLifetime(c.env, logger, {
+      org,
+      actorId: userId,
+      maxDays: maxTokenLifetime,
+      via: "api",
+    });
+    if (written.outcome === "failed") return internalError(written.message);
+  }
+  const maxTokenLifetimeDays =
+    maxTokenLifetime !== undefined ? maxTokenLifetime : currentMaxTokenLifetime;
+
   return ok(
     policyBody({
       requireSecondFactor: required ?? org.requireSecondFactor,
       ipAllowlist: ipAllowlist ?? org.ipAllowlist,
+      maxTokenLifetimeDays,
     }),
   );
 });

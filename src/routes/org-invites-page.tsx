@@ -41,6 +41,7 @@ import {
   ORG_DEFAULT_POLICY_MAX_BYTES,
   writeOrgDefaultPolicy,
 } from "../services/org-default-policy";
+import { tokenLifetimeImpactFor, writeOrgTokenLifetime } from "../services/org-token-lifetime";
 import { recordAudit } from "../storage/audit";
 import { getOrgDefaultPolicy } from "../storage/org-default-policy";
 import {
@@ -54,6 +55,7 @@ import {
   WITHDRAWN_COUNTS_MS,
   withdrawOrgInvite,
 } from "../storage/org-invites";
+import { asTokenLifetimeDays, getOrgTokenLifetime } from "../storage/org-token-lifetime";
 import { readOrgUsage } from "../storage/org-usage";
 import {
   addOrgMemberIfAbsent,
@@ -83,6 +85,7 @@ import {
   type OrgDefaultPolicyView,
   type OrgSettingsNotice,
   OrgSettingsPage,
+  type OrgTokenLifetimeView,
 } from "../ui/pages/org-settings";
 import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
@@ -642,12 +645,29 @@ app.get("/:slug/activity", (c) => orgActivityPage(c));
 /** The closed vocabulary a default-policy save redirects with (SI-388). */
 const POLICY_SAVED = ["set", "changed", "unchanged", "removed"] as const;
 
+/** The closed vocabulary a token lifetime save redirects with (SI-403). */
+const LIFETIME_SAVED = ["changed", "unchanged"] as const;
+
+/** The org's maximum token lifetime and what it refuses, as the settings page shows it. */
+async function tokenLifetimeView(
+  c: AppContext,
+  org: { id: string; slug: string },
+  logger: Logger,
+): Promise<OrgTokenLifetimeView | "unavailable"> {
+  const stored = await getOrgTokenLifetime(c.env.STATE, org.id, logger);
+  if (!stored.success) return "unavailable";
+  if (stored.data === null) return { maxDays: null };
+  const impact = await tokenLifetimeImpactFor(c.env, org, stored.data.maxDays, logger);
+  return { maxDays: stored.data.maxDays, ...(impact !== undefined ? { impact } : {}) };
+}
+
 async function renderSettings(
   c: AppContext,
   access: NonNullable<Access>,
   opts: { notice?: OrgSettingsNotice; draft?: string; status?: 200 | 400 | 500 } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
+  const tokenLifetime = await tokenLifetimeView(c, org, logger);
   const stored = await getOrgDefaultPolicy(c.env.STATE, org.id, logger);
   let defaultPolicy: OrgDefaultPolicyView | null | "unavailable" = "unavailable";
   if (stored.success) {
@@ -666,6 +686,7 @@ async function renderSettings(
       user={user}
       org={{ slug: org.slug, name: org.name }}
       defaultPolicy={defaultPolicy}
+      tokenLifetime={tokenLifetime}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
       {...(opts.draft !== undefined ? { draft: opts.draft } : {})}
     />,
@@ -677,7 +698,43 @@ app.get("/:slug/settings", async (c) => {
   const access = await orgAdminSession(c);
   if (access === null) return notFoundResponse(c);
   const saved = POLICY_SAVED.find((value) => value === c.req.query("policy"));
-  return renderSettings(c, access, saved ? { notice: { kind: "saved", change: saved } } : {});
+  if (saved) return renderSettings(c, access, { notice: { kind: "saved", change: saved } });
+  const lifetime = LIFETIME_SAVED.find((value) => value === c.req.query("tokenLifetime"));
+  if (lifetime)
+    return renderSettings(c, access, { notice: { kind: "lifetime", change: lifetime } });
+  return renderSettings(c, access);
+});
+
+// Org maximum API token lifetime (SI-403): "off", "30", "90" or "365".
+app.post("/:slug/settings/token-lifetime", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const body = await c.req.parseBody();
+  const raw = typeof body.maxDays === "string" ? body.maxDays : "";
+  const maxDays = raw === "off" ? null : asTokenLifetimeDays(Number(raw));
+  if (raw !== "off" && (maxDays === null || !/^\d+$/.test(raw))) {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: "Choose off, 30, 90 or 365 days." },
+      status: 400,
+    });
+  }
+  const written = await writeOrgTokenLifetime(c.env, logger, {
+    org,
+    actorId: user.id,
+    maxDays,
+    via: "page",
+  });
+  if (written.outcome === "failed") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: `${written.message}. Try again in a moment.` },
+      status: 500,
+    });
+  }
+  return c.redirect(
+    `/orgs/${org.slug}/settings?tokenLifetime=${written.outcome}#token-lifetime`,
+    303,
+  );
 });
 
 // A policy is at most ORG_DEFAULT_POLICY_MAX_BYTES; form encoding can triple it.

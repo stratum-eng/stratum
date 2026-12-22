@@ -12,6 +12,12 @@ import {
   recordedSecondFactorDenial,
   secondFactorRequiredMessage,
 } from "../services/org-second-factor";
+import {
+  applyApiTokenLifetimeToCurrentRequest,
+  TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT,
+  takeRecordedTokenLifetimeDenial,
+  tokenLifetimeRefusalMessage,
+} from "../services/org-token-lifetime";
 import { findPromotedChange, promotionNotice } from "../services/promotion-notice";
 import {
   objectCountRefusal,
@@ -178,6 +184,18 @@ async function refuseGitAccess(identity: Identity | null): Promise<Response> {
     return new Response(`${secondFactorRequiredMessage(secondFactorOrg, false)}\n`, {
       status: 403,
       headers: { "Content-Type": "text/plain", "X-Stratum-Error-Code": "SECOND_FACTOR_REQUIRED" },
+    });
+  }
+  // An org's maximum token lifetime (SI-403) refused an API token that breaks
+  // it. Same reasoning again: a 404 would only send git round a retry loop.
+  const lifetimeRefusal = identity === null ? undefined : await takeRecordedTokenLifetimeDenial();
+  if (lifetimeRefusal !== undefined) {
+    return new Response(`${tokenLifetimeRefusalMessage(lifetimeRefusal)}\n`, {
+      status: lifetimeRefusal.maxDays === null ? 503 : 403,
+      headers: {
+        "Content-Type": "text/plain",
+        "X-Stratum-Error-Code": TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT,
+      },
     });
   }
   return identity === null ? authChallenge() : gitNotFound();
@@ -357,6 +375,9 @@ async function authenticate(
     if (scoped.success) {
       c.set?.("telemetryOptOut", scoped.data.user.telemetryOptOut === true);
       applyCredentialPolicyToCurrentRequest(scoped.data.policy);
+      // Org maximum token lifetime (SI-403): enforced by the same authz check
+      // every clone, fetch and push here goes through.
+      applyApiTokenLifetimeToCurrentRequest(scoped.data.lifetime);
       return {
         userId: scoped.data.user.id,
         tokenScope: scoped.data.scope,

@@ -7,6 +7,11 @@ import {
   mintFactorsOf,
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
+import {
+  checkTokenLifetimeForMint,
+  TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT,
+  tokenLifetimeMintRefusalMessage,
+} from "../services/org-token-lifetime";
 import { notifySecurityEvent } from "../services/security-notices";
 import {
   describeTokenBindings,
@@ -363,6 +368,30 @@ app.post("/me/tokens", async (c) => {
   // owning org, not its visibility).
   const blockingOrg = orgBlockingCredentialMint(c, resolvedBinding.data);
   if (blockingOrg) return credentialMintRefused(c, blockingOrg, { bindable: true });
+
+  // Org maximum token lifetime (SI-403): a token bound to an org, or to one of
+  // its projects, must expire within the org's limit. An account-wide token is
+  // not refused here: it is checked each time it reaches the org instead.
+  const lifetimeCheck = await checkTokenLifetimeForMint(
+    c.env,
+    logger,
+    resolvedBinding.data?.reachesOrgId,
+    expiresInDays,
+  );
+  if (lifetimeCheck.outcome === "unavailable") {
+    return internalError("Could not check the organization's token lifetime limit");
+  }
+  if (lifetimeCheck.outcome === "refused") {
+    return c.json(
+      {
+        error: tokenLifetimeMintRefusalMessage(lifetimeCheck.slug, lifetimeCheck.maxDays),
+        code: TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT,
+        org: lifetimeCheck.slug,
+        maxTokenLifetimeDays: lifetimeCheck.maxDays,
+      },
+      400,
+    );
+  }
 
   const result = await createApiToken(c.env.DB, logger, {
     userId: access.userId,

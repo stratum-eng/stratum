@@ -781,7 +781,11 @@ describe("passkeys as a second factor", () => {
       await enroll(admin);
       const res = await put(admin, true);
       expect(res.status).toBe(200);
-      expect(await jsonOf(res)).toEqual({ requireSecondFactor: true, ipAllowlist: [] });
+      expect(await jsonOf(res)).toEqual({
+        requireSecondFactor: true,
+        ipAllowlist: [],
+        maxTokenLifetimeDays: null,
+      });
       expect(auditActions(raw)).toContain("org.second_factor_policy_changed");
       // Org-scoped, so it shows up in the org's own audit log (#255).
       expect(
@@ -796,6 +800,7 @@ describe("passkeys as a second factor", () => {
       expect(await jsonOf(read)).toEqual({
         requireSecondFactor: true,
         ipAllowlist: [],
+        maxTokenLifetimeDays: null,
         secondFactorImpact: { members: 0, apiTokens: 0, agents: 0, oauthGrants: 0, accountKeys: 2 },
       });
     });

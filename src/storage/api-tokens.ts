@@ -236,11 +236,14 @@ export async function createApiToken(
 
     const plaintext = await generateApiKey("stratum_user");
     const id = newId("tok");
-    const createdAt = new Date().toISOString();
+    // One clock read for both, so a token's lifetime (expiry minus creation)
+    // is exactly the days asked for: an org's lifetime limit (SI-403) measures it.
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
     const expiresAt =
       expiresInDays === undefined
         ? null
-        : new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString();
+        : new Date(now + expiresInDays * 24 * 60 * 60 * 1000).toISOString();
 
     const [bindingKind, bindingId] = bindingColumns(binding);
     await db
@@ -382,6 +385,9 @@ export interface ResolvedApiToken {
   tokenId: string;
   /** Drives the last-used debounce; absent until the token is first used. */
   lastUsedAt?: string;
+  /** When the token was minted and when it expires, for an org's maximum
+   * token lifetime (SI-403). The resolver always sets it. */
+  lifetime?: { createdAt: string; expiresAt: string | null };
   /**
    * What the token was minted with, and the orgs whose second-factor policy that
    * falls short of (#441). The resolver always sets it; see
@@ -404,6 +410,8 @@ interface ResolvedTokenRow {
   token_id: string;
   token_scope: string;
   token_expires_at: string | null;
+  /** Absent on a stub row. */
+  token_created_at?: string;
   token_last_used_at: string | null;
   token_revoked_at: string | null;
   token_binding_kind: string | null;
@@ -452,7 +460,7 @@ export async function resolveApiToken(
                 u.token_hash AS user_token_hash, u.created_at AS user_created_at, u.deleting_at, u.disabled_at,
                 u.telemetry_opt_out,
                 t.id AS token_id, t.scope AS token_scope, t.expires_at AS token_expires_at,
-                t.last_used_at AS token_last_used_at, t.revoked_at AS token_revoked_at,
+                t.created_at AS token_created_at, t.last_used_at AS token_last_used_at, t.revoked_at AS token_revoked_at,
                 t.binding_kind AS token_binding_kind, t.binding_id AS token_binding_id,
                 t.minted_second_factor, t.minted_sso_org_id,
                 ${unmetPolicyOrgsSql({
@@ -512,6 +520,11 @@ export async function resolveApiToken(
     tokenId: row.token_id,
     policy: credentialPolicyFromRow(row),
   };
+  // Every real lookup selects the column (NOT NULL); only a stub row in a
+  // test omits it.
+  if (row.token_created_at !== undefined) {
+    resolved.lifetime = { createdAt: row.token_created_at, expiresAt: row.token_expires_at };
+  }
   if (row.token_last_used_at !== null) resolved.lastUsedAt = row.token_last_used_at;
   return ok(resolved);
 }

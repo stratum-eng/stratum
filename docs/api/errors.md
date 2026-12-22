@@ -105,6 +105,16 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   anyone else gets the route's usual `404`. Over git it is a plain-text `403`
   with an `X-Stratum-Error-Code: IP_NOT_ALLOWED` header. See
   [Organization IP allowlists](../user-guide/org-ip-allowlist.md)
+- `TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` — `403`; an API token that breaks an
+  organization's maximum token lifetime (no expiry, or an expiry further from
+  its creation than the org allows) asked for that org's resources. The body
+  carries `org` and `maxTokenLifetimeDays`. Only a member's token sees this;
+  anyone else gets the route's usual `404`. Over git it is a plain-text `403`
+  with an `X-Stratum-Error-Code: TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` header. The
+  same code comes with `400` when creating a token bound to that org or one of
+  its projects without an expiry within the limit, and with `503` (and
+  `maxTokenLifetimeDays: null`) when the limit could not be read. See
+  [Organization API token lifetime](../user-guide/org-token-lifetime.md)
 - `IP_ALLOWLIST_SELF_LOCKOUT` — `409`; `PUT /api/orgs/{slug}/security` would save
   an IP allowlist that excludes the caller's own address. Resend with
   `"allowSelfLockout": true` to save it anyway

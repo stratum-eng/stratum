@@ -1,5 +1,6 @@
 import { orgIpAllowsCurrentRequest } from "../services/org-ip-allowlist";
 import { orgBlockedBySecondFactor } from "../services/org-second-factor";
+import { orgRefusesTokenLifetimeForCurrentRequest } from "../services/org-token-lifetime";
 import { getOrgAccess, type OrgAccessLevel } from "../storage/orgs";
 import type {
   BoundCredentialBinding,
@@ -170,7 +171,10 @@ function ownsDirectly(project: ProjectEntry, userId?: string, agentOwnerId?: str
  *   factor the org requires gets none of the access the org granted;
  * - the IP allowlist (#399): a request from outside the org's networks gets
  *   none of it either, whatever the credential — session, API token, agent
- *   token or OAuth grant all resolve to an actor and land here.
+ *   token or OAuth grant all resolve to an actor and land here;
+ * - the maximum API token lifetime (SI-403): a scoped API token with no
+ *   expiry, or one further from its creation than the org allows, gets none
+ *   of it. Read from KV only for such a token, once per org per request.
  *
  * Only this org's resources are affected. The allowlist rides on the same row
  * as the membership lookup (`getOrgAccess`), so it costs no extra round-trip,
@@ -191,6 +195,7 @@ export async function effectiveOrgAccessLevel(
   const access = await getOrgAccess(db, logger, orgId, actor);
   if (access.level === "none") return "none";
   if (!orgIpAllowsCurrentRequest(orgId, access.ipAllowlist, record)) return "none";
+  if (await orgRefusesTokenLifetimeForCurrentRequest(orgId, record)) return "none";
   return access.level;
 }
 

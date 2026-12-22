@@ -28,6 +28,10 @@ import {
   mintFactorsOf,
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
+import {
+  checkTokenLifetimeForMint,
+  tokenLifetimeMintRefusalMessage,
+} from "../services/org-token-lifetime";
 import { reviewJobBudgetMinutes } from "../services/review-job";
 import { notifySecurityEvent } from "../services/security-notices";
 import {
@@ -1321,6 +1325,39 @@ app.post("/settings/tokens", async (c) => {
       formValues,
     });
     return c.html(page, 403);
+  }
+
+  // Same rule as `POST /api/users/me/tokens`: a token bound to an org, or to
+  // one of its projects, must expire within the org's limit (SI-403).
+  const lifetimeCheck = await checkTokenLifetimeForMint(
+    c.env,
+    logger,
+    resolvedBinding.data?.reachesOrgId,
+    parsed.expiresInDays,
+  );
+  if (lifetimeCheck.outcome !== "allowed") {
+    const page = await renderSettings(
+      c,
+      user,
+      access.telemetryOptOut,
+      logger,
+      lifetimeCheck.outcome === "refused"
+        ? {
+            fieldError: {
+              field: "tokenExpiry",
+              message: tokenLifetimeMintRefusalMessage(lifetimeCheck.slug, lifetimeCheck.maxDays),
+            },
+            formValues,
+          }
+        : {
+            notice: {
+              kind: "error",
+              message: "Could not check the organization's token lifetime limit. Try again.",
+            },
+            formValues,
+          },
+    );
+    return c.html(page, lifetimeCheck.outcome === "refused" ? 400 : 500);
   }
 
   const createResult = await createApiToken(c.env.DB, logger, {
