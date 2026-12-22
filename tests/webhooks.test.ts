@@ -1033,3 +1033,25 @@ describe("webhook health record (SI-384)", () => {
     });
   });
 });
+
+describe("webhook health record when KV can't be read (SI-384)", () => {
+  it("leaves the stored streak alone instead of starting a new one", async () => {
+    const { recordDeliveredEvent, recordFailedEvent } = await import(
+      "../src/storage/webhook-health"
+    );
+    const put = vi.fn(async () => {});
+    const del = vi.fn(async () => {});
+    const kv = {
+      get: vi.fn(async () => {
+        throw new Error("KV unavailable");
+      }),
+      put,
+      delete: del,
+    } as unknown as KVNamespace;
+    expect(await recordFailedEvent(kv, "wh_1")).toBeNull();
+    await recordDeliveredEvent(kv, "wh_1");
+    expect(put).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
+    expect(await readWebhookHealth(kv, "wh_1")).toBeNull();
+  });
+});

@@ -77,17 +77,29 @@ async function write(
   }
 }
 
+/**
+ * The record as stored: `null` when there is none, `undefined` when KV could
+ * not be read. Writers tell the two apart, so a failed read never overwrites
+ * a streak (or a pause) with a fresh record.
+ */
+async function readStored(
+  kv: KVNamespace,
+  webhookId: string,
+): Promise<WebhookHealth | null | undefined> {
+  try {
+    return parse(await kv.get(webhookHealthKey(webhookId)));
+  } catch {
+    return undefined;
+  }
+}
+
 /** The webhook's health record, or null when there is none or it can't be read. */
 export async function readWebhookHealth(
   kv: KVNamespace | undefined,
   webhookId: string,
 ): Promise<WebhookHealth | null> {
   if (!kv) return null;
-  try {
-    return parse(await kv.get(webhookHealthKey(webhookId)));
-  } catch {
-    return null;
-  }
+  return (await readStored(kv, webhookId)) ?? null;
 }
 
 /**
@@ -99,7 +111,9 @@ export async function recordFailedEvent(
   webhookId: string,
 ): Promise<number | null> {
   if (!kv) return null;
-  const current = await readWebhookHealth(kv, webhookId);
+  const current = await readStored(kv, webhookId);
+  // An unreadable record is left as it is: counting from zero would erase the streak.
+  if (current === undefined) return null;
   const next: WebhookHealth = {
     ...(current ?? {}),
     failedEvents: (current?.failedEvents ?? 0) + 1,
@@ -121,8 +135,8 @@ export async function recordDeliveredEvent(
   webhookId: string,
 ): Promise<void> {
   if (!kv) return;
-  const current = await readWebhookHealth(kv, webhookId);
-  if (current === null || current.pausedAt !== undefined) return;
+  const current = await readStored(kv, webhookId);
+  if (current == null || current.pausedAt !== undefined) return;
   await clearWebhookHealth(kv, webhookId);
 }
 
