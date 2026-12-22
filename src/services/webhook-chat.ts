@@ -25,13 +25,17 @@
  * event type sends nothing to a chat webhook. The link is always to the change
  * in Stratum, never to an address the event carries.
  *
- * Text that came from a person (the change's title among it) is made inert
- * before it goes in: in Slack `&`,
- * `<` and `>` are escaped, which also covers `<!channel>`, `<!here>` and
- * `<@U123>`; in Discord the mention forms (`@everyone`, `@here`, `<@123>`,
+ * Every piece of event text (the change's title, the project, the workspace,
+ * the gate's label and the GitHub login) is made inert before it goes in: in
+ * Slack `&`, `<` and `>` are escaped, which also covers `<!channel>`, `<!here>`
+ * and `<@U123>`; in Discord the mention forms (`@everyone`, `@here`, `<@123>`,
  * `<@&123>`, `<#123>`) are broken with a zero-width space and markdown is
  * escaped, and the body says `allowed_mentions: {"parse": []}` as well, so no
- * name can ping a channel.
+ * name can ping a channel. In both, a zero-width space after every `:` or `.`
+ * followed by another character, and after every `www`, keeps an address in
+ * the text (`https://evil.test`, `evil.example.com`) from being turned into a
+ * link, since both services link a bare address on their own. The text reads
+ * the same. The one link a message carries is the one added here, to the change.
  *
  * Chat services do not check Stratum's signature, so a chat message is not
  * signed and carries no signature header; the webhook's secret is kept and
@@ -98,13 +102,24 @@ function oneLine(value: string): string {
 }
 
 /**
+ * Event text that neither Slack nor Discord will turn into a link: both link a
+ * bare `https://...` on their own, and Slack a bare `evil.example.com` or
+ * `www.evil.example` too. A zero-width space after every `:` or `.` that a
+ * character other than a space follows, and after every `www`, leaves no
+ * scheme, host or domain whole, and changes nothing a reader sees.
+ */
+function unlinked(value: string): string {
+  return value.replace(/([:.])(?=\S)/g, `$1${ZWSP}`).replace(/www/gi, (www) => `${www}${ZWSP}`);
+}
+
+/**
  * Event text made safe for Slack's `text`: `&`, `<` and `>` escaped as Slack
- * asks, so no `<!channel>`, `<!here>`, `<@U123>` or `<url|label>` survives, and
- * a bare `@` broken so `@channel` reads as text whatever the workspace's
- * settings.
+ * asks, so no `<!channel>`, `<!here>`, `<@U123>` or `<url|label>` survives, a
+ * bare `@` broken so `@channel` reads as text whatever the workspace's
+ * settings, and no address left whole to be linked.
  */
 export function slackText(value: string): string {
-  return oneLine(value)
+  return unlinked(oneLine(value))
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -114,12 +129,12 @@ export function slackText(value: string): string {
 /**
  * Event text made safe for Discord's `content`: every `<` and `@` broken with
  * a zero-width space, so `@everyone`, `@here`, `<@123>`, `<@!123>`, `<@&123>`,
- * `<#123>` and any other `<...>` form are text, and markdown escaped, so a
- * name can't turn into a masked link or a code block. The body's
- * `allowed_mentions` backs this up.
+ * `<#123>` and any other `<...>` form are text, markdown escaped, so a name
+ * can't turn into a masked link or a code block, and no address left whole to
+ * be linked. The body's `allowed_mentions` backs this up.
  */
 export function discordText(value: string): string {
-  return oneLine(value)
+  return unlinked(oneLine(value))
     .replace(/[\\*_~`|>[\]()]/g, (char) => `\\${char}`)
     .replace(/</g, `<${ZWSP}`)
     .replace(/@/g, `@${ZWSP}`);

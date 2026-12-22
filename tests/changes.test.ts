@@ -41,6 +41,7 @@ vi.mock("../src/storage/changes", () => ({
   updateChangeStatus: vi.fn(async () => ({ success: true, data: undefined })),
   updateChangeText: vi.fn(),
   recordGithubPrLink: vi.fn(async () => ({ success: true, data: undefined })),
+  claimGithubPrLink: vi.fn(async () => ({ success: true, data: { linked: true } })),
   recordReevaluation: vi.fn(async () => ({
     success: true,
     data: { applied: true, runs: [], dismissedReviewerIds: [] },
@@ -301,6 +302,7 @@ import { recordPromotionWaiting } from "../src/services/promotion-waiting";
 import { getAgent, getAgentByToken } from "../src/storage/agents";
 import { recordAudit } from "../src/storage/audit";
 import {
+  claimGithubPrLink,
   createChange,
   getChange,
   getChangesByIds,
@@ -2902,6 +2904,7 @@ describe("POST /api/changes/:id/github-pr", () => {
     vi.mocked(getProject).mockResolvedValue({ success: true, data: githubProject });
     vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: mockWorkspace });
     vi.mocked(updateChangeStatus).mockResolvedValue({ success: true, data: undefined });
+    vi.mocked(claimGithubPrLink).mockResolvedValue({ success: true, data: { linked: true } });
     vi.mocked(freshRepoToken).mockResolvedValue({ success: true, data: "artifacts-token" });
     vi.mocked(cloneRepo).mockResolvedValue({
       success: true,
@@ -5690,13 +5693,97 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(promotedEmits()).toHaveLength(0);
     });
 
-    it("is not emitted when recording the promotion fails", async () => {
+    it("links the pull request by a write that sets it only where it is not already recorded", async () => {
+      expect((await promote()).status).toBe(200);
+      expect(claimGithubPrLink).toHaveBeenCalledWith(
+        env.DB,
+        expect.anything(),
+        "chg_abc123",
+        expect.objectContaining({
+          githubOwner: "acme",
+          githubRepo: "widgets",
+          githubPrNumber: 42,
+          githubPrUrl: "https://github.com/acme/widgets/pull/42",
+        }),
+      );
+    });
+
+    it("is emitted by only one of two promotions racing to link the same pull request", async () => {
+      // Both read the change before either wrote its link, so both take the
+      // path that opens or finds the pull request. The first one's write
+      // records the link; the second finds it already recorded.
+      vi.mocked(claimGithubPrLink)
+        .mockResolvedValueOnce({ success: true, data: { linked: true } })
+        .mockResolvedValueOnce({ success: true, data: { linked: false } });
+
+      expect((await promote()).status).toBe(200);
+      expect((await promote()).status).toBe(200);
+
+      expect(claimGithubPrLink).toHaveBeenCalledTimes(2);
+      expect(promotedEmits()).toHaveLength(1);
+    });
+
+    it("is not emitted by the promotion that finds the link already recorded", async () => {
+      vi.mocked(claimGithubPrLink).mockResolvedValueOnce({
+        success: true,
+        data: { linked: false },
+      });
+      expect((await promote()).status).toBe(200);
+      expect(promotedEmits()).toHaveLength(0);
+    });
+
+    it("is not emitted when the pull request's link could not be recorded", async () => {
+      vi.mocked(claimGithubPrLink).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("write failed", "DATABASE_ERROR", 500),
+      });
       vi.mocked(updateChangeStatus).mockResolvedValue({
         success: false,
         error: new AppError("write failed", "DATABASE_ERROR", 500),
       });
       expect((await promote()).status).toBe(400);
       expect(promotedEmits()).toHaveLength(0);
+    });
+
+    it("is emitted when the status write fails after the link was recorded, since a retry only re-pushes", async () => {
+      vi.mocked(updateChangeStatus).mockResolvedValue({
+        success: false,
+        error: new AppError("write failed", "DATABASE_ERROR", 500),
+      });
+      expect((await promote()).status).toBe(400);
+      expect(promotedEmits()).toHaveLength(1);
+    });
+
+    it("is not emitted on a held promotion whose link was not recorded", async () => {
+      vi.mocked(claimGithubPrLink).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("write failed", "DATABASE_ERROR", 500),
+      });
+      vi.mocked(updateChangeStatus).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("Evaluation is still pending", "EVALUATION_PENDING", 409),
+      });
+      vi.mocked(recordGithubPrLink).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("write failed", "DATABASE_ERROR", 500),
+      });
+      const res = await promote();
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("EVALUATION_PENDING");
+      expect(promotedEmits()).toHaveLength(0);
+    });
+
+    it("does not try to link a pull request the change already records", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, ...reusableStoredPr, githubPrState: "closed" },
+      });
+      fetchMock.mockResolvedValueOnce(duplicateHead());
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify([stratumOpenedPr(7)]), { status: 200 }),
+      );
+      expect((await promote()).status).toBe(200);
+      expect(claimGithubPrLink).not.toHaveBeenCalled();
     });
   });
 });

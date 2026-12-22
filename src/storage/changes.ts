@@ -885,23 +885,7 @@ export async function recordGithubPrLink(
   id: string,
   link: GithubPrLink,
 ): Promise<Result<void, AppError>> {
-  const columns: Array<[string, unknown]> = [
-    ["github_owner", link.githubOwner],
-    ["github_repo", link.githubRepo],
-    ["github_branch", link.githubBranch],
-    ["github_pr_number", link.githubPrNumber],
-    ["github_pr_url", link.githubPrUrl],
-    ["github_pr_state", link.githubPrState],
-    [
-      "github_pr_draft",
-      link.githubPrDraft !== undefined ? (link.githubPrDraft ? 1 : 0) : undefined,
-    ],
-    ["github_pr_opened_as", link.githubPrOpenedAs],
-    ["github_pr_author", link.githubPrAuthor],
-    ["github_pr_opened_as_app_because", link.githubPrOpenedAsAppBecause],
-    ["github_head_sha", link.githubHeadSha],
-  ];
-  const set = columns.filter(([, value]) => value !== undefined);
+  const set = githubPrLinkColumns(link);
   if (set.length === 0) return ok(undefined);
   try {
     await db
@@ -922,6 +906,77 @@ export async function recordGithubPrLink(
     logger.error("Failed to record GitHub PR link", appError, { changeId: id });
     return err(appError);
   }
+}
+
+/** A GitHub PR link that names its pull request: repository and number. */
+export type NamedGithubPrLink = GithubPrLink &
+  Required<Pick<GithubPrLink, "githubOwner" | "githubRepo" | "githubPrNumber">>;
+
+/**
+ * Record a change's link to a pull request unless the change already records
+ * that very pull request (same repository, same number), and answer whether
+ * this write is the one that linked it (SI-393).
+ *
+ * The test and the write are one statement, so of two promotions racing to
+ * link the same pull request, both having read the change before either wrote,
+ * exactly one gets `linked: true`: the second finds the link already there and
+ * writes nothing. Only that one announces `change.promoted`. Like
+ * {@link recordGithubPrLink}, it is never held by a pending run.
+ */
+export async function claimGithubPrLink(
+  db: D1Database,
+  logger: Logger,
+  id: string,
+  link: NamedGithubPrLink,
+): Promise<Result<{ linked: boolean }, AppError>> {
+  const set = githubPrLinkColumns(link);
+  try {
+    const result = await db
+      .prepare(
+        `UPDATE changes SET ${set.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ? AND NOT (github_owner IS ? AND github_repo IS ? AND github_pr_number IS ?)`,
+      )
+      .bind(
+        ...set.map(([, value]) => value),
+        id,
+        link.githubOwner,
+        link.githubRepo,
+        link.githubPrNumber,
+      )
+      .run();
+    const linked = (result?.meta?.changes ?? 0) > 0;
+    logger.debug("GitHub PR link claimed", { changeId: id, linked });
+    return ok({ linked });
+  } catch (error) {
+    const appError = new AppError(
+      error instanceof Error ? error.message : "Failed to record GitHub PR link",
+      "DATABASE_ERROR",
+      500,
+      { operation: "claimGithubPrLink", changeId: id },
+    );
+    logger.error("Failed to claim GitHub PR link", appError, { changeId: id });
+    return err(appError);
+  }
+}
+
+/** The columns a PR link writes, leaving out the fields it does not set. */
+function githubPrLinkColumns(link: GithubPrLink): Array<[string, unknown]> {
+  const columns: Array<[string, unknown]> = [
+    ["github_owner", link.githubOwner],
+    ["github_repo", link.githubRepo],
+    ["github_branch", link.githubBranch],
+    ["github_pr_number", link.githubPrNumber],
+    ["github_pr_url", link.githubPrUrl],
+    ["github_pr_state", link.githubPrState],
+    [
+      "github_pr_draft",
+      link.githubPrDraft !== undefined ? (link.githubPrDraft ? 1 : 0) : undefined,
+    ],
+    ["github_pr_opened_as", link.githubPrOpenedAs],
+    ["github_pr_author", link.githubPrAuthor],
+    ["github_pr_opened_as_app_because", link.githubPrOpenedAsAppBecause],
+    ["github_head_sha", link.githubHeadSha],
+  ];
+  return columns.filter(([, value]) => value !== undefined);
 }
 
 /**

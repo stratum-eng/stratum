@@ -404,7 +404,7 @@ describe("chatBody: promotions, posted findings, titles and gates (SI-393)", () 
         expect(line).toMatch(/<https:\/\/stratum\.example\.com\/changes\/chg_1[|>]/);
         if (format === "slack") expect(line).toContain("&lt;!channel&gt;");
         else {
-          expect(line).toContain("\\[x\\]\\(https://evil.test\\)");
+          expect(line).toContain(`\\[x\\]\\(https:${ZWSP}//evil.${ZWSP}test\\)`);
           expect(body.allowed_mentions).toEqual({ parse: [] });
         }
       }
@@ -419,6 +419,77 @@ describe("chatBody: promotions, posted findings, titles and gates (SI-393)", () 
     const text = parse(chatBody("slack", event, ORIGIN)).text as string;
     expect(text).toContain(`\u201c${"t".repeat(99)}\u2026\u201d`);
     expect(text).not.toContain("second line");
+  });
+
+  // Slack links a bare address on its own, and Discord a bare https one, even
+  // with every bracket escaped: no address in event text may stay whole.
+  describe("addresses in event text are not linked", () => {
+    const addresses = ["https://evil.test/login", "evil.example.com", "www.evil.example"];
+    const title = `See ${addresses[0]} or ${addresses[1]} or ${addresses[2]}`;
+    const unbroken = (text: string) => text.replaceAll(ZWSP, "");
+
+    it.each(["slack", "discord"] as const)("in a title, in %s", (format) => {
+      for (const event of [
+        makeEvent({ type: "change.created", payload: { changeId: "chg_1", title } }),
+        makeEvent({
+          type: "change.promoted",
+          payload: { changeId: "chg_1", pullRequestNumber: 7, title },
+        }),
+        makeEvent({
+          type: "review.findings_posted",
+          payload: { changeId: "chg_1", pullRequestNumber: 7, count: 2, title },
+        }),
+      ]) {
+        const raw = chatBody(format, event, ORIGIN) as string;
+        const body = parse(raw);
+        const line = (format === "slack" ? body.text : body.content) as string;
+        for (const address of addresses) {
+          expect(raw).not.toContain(address);
+          expect(line).not.toContain(address);
+        }
+        expect(line).not.toMatch(/https?:\/\/evil/);
+        expect(line).not.toMatch(/www\./i);
+        // Our own link to the change is left whole, and is the only one.
+        expect(line).toContain(`${ORIGIN}/changes/chg_1`);
+        expect(line.match(/https?:\/\//g)).toHaveLength(1);
+        // A reader sees the title as written.
+        expect(unbroken(line)).toContain(title);
+      }
+    });
+
+    it.each(["slack", "discord"] as const)(
+      "in the project, workspace, gate and login, in %s",
+      (format) => {
+        const address = "https://evil.test";
+        for (const event of [
+          makeEvent({
+            type: "change.created",
+            project: "evil.example.com",
+            payload: { changeId: "chg_1", workspace: address },
+          }),
+          makeEvent({
+            type: "change.evaluated",
+            payload: { changeId: "chg_1", passed: false, blockingGate: address },
+          }),
+          makeEvent({
+            type: "change.merged",
+            payload: { changeId: "chg_1", commit: "abc", via: "github", githubMergedBy: address },
+          }),
+        ]) {
+          const line = Object.values(parse(chatBody(format, event, ORIGIN))).find(
+            (value) => typeof value === "string",
+          ) as string;
+          expect(line).not.toContain(address);
+          expect(line).not.toContain("evil.example.com");
+          expect(line).toContain(`${ORIGIN}/changes/chg_1`);
+        }
+      },
+    );
+
+    it("leaves text without an address as it was", () => {
+      expect(slackText("Fix: the login redirect. Done")).toBe("Fix: the login redirect. Done");
+      expect(discordText("Retry on 5xx only")).toBe("Retry on 5xx only");
+    });
   });
 });
 
@@ -446,13 +517,13 @@ describe("chatBody: nothing pings and nothing leaks", () => {
     expect(escaped).toContain(`<${ZWSP}@${ZWSP}&456\\>`);
     expect(escaped).toContain(`<${ZWSP}#789\\>`);
     expect(discordText("[click](https://evil.test) `x` **b**")).toBe(
-      "\\[click\\]\\(https://evil.test\\) \\`x\\` \\*\\*b\\*\\*",
+      `\\[click\\]\\(https:${ZWSP}//evil.${ZWSP}test\\) \\\`x\\\` \\*\\*b\\*\\*`,
     );
   });
 
   it("keeps event text on one short line", () => {
     expect(slackText("a\n\n<!channel>\tb\u2028c")).toBe("a &lt;!channel&gt; b c");
-    const long = slackText("w".repeat(500));
+    const long = slackText("t".repeat(500));
     expect(long).toHaveLength(100);
     expect(long.endsWith("…")).toBe(true);
   });

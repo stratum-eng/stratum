@@ -1009,8 +1009,11 @@ example:
 > Change “Fix the login redirect” in @acme/web was blocked by evaluation (Secret scan): View change
 
 Titles and names are escaped so they can't mention `@channel`, `@everyone` or
-anyone else, or add a link of their own. The link, always to the change in
-Stratum, appears only when the instance's `APP_URL` is set.
+anyone else, or add a link of their own. An address in them, such as
+`https://example.com` or `example.com`, gets an invisible zero-width space after
+each `:` and `.`, so Slack and Discord show it as text rather than a link. The
+link, always to the change in Stratum, appears only when the instance's
+`APP_URL` is set.
 
 Chat messages are not signed and carry none of the `X-Stratum-*` headers, since
 Slack and Discord don't check them; the webhook keeps its signing secret, unused.

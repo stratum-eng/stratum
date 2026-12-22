@@ -10950,11 +10950,61 @@ components:
         createdAt: { type: string, format: date-time }
 
     WebhookEventBody:
-      type: object
       description: >
         The JSON body of a project webhook delivery. `payload` holds the
-        event's own fields; the shapes of the change events are given below.
-        A change's `title` is its author's text, left out when it has none.
+        event's own fields. For the change and review events below, `type`
+        decides the payload's shape: a body whose `type` is one of them
+        carries that event's payload. Any other event type carries its own
+        fields. A change's `title` is its author's text, left out when it has
+        none.
+      allOf:
+        - $ref: "#/components/schemas/WebhookEventEnvelope"
+      oneOf:
+        - type: object
+          required: [type, payload]
+          properties:
+            type: { const: change.created }
+            payload: { $ref: "#/components/schemas/ChangeCreatedPayload" }
+        - type: object
+          required: [type, payload]
+          properties:
+            type: { const: change.evaluated }
+            payload: { $ref: "#/components/schemas/ChangeEvaluatedPayload" }
+        - type: object
+          required: [type, payload]
+          properties:
+            type: { const: change.promoted }
+            payload: { $ref: "#/components/schemas/ChangePromotedPayload" }
+        - type: object
+          required: [type, payload]
+          properties:
+            type: { const: review.findings_posted }
+            payload: { $ref: "#/components/schemas/ReviewFindingsPostedPayload" }
+        - type: object
+          required: [type, payload]
+          properties:
+            type: { const: change.merged }
+            payload: { $ref: "#/components/schemas/ChangeMergedPayload" }
+        - type: object
+          description: Any other event type (issues, deployments and the rest), with its own fields
+          required: [type, payload]
+          properties:
+            type:
+              type: string
+              not:
+                enum:
+                  - change.created
+                  - change.evaluated
+                  - change.promoted
+                  - review.findings_posted
+                  - change.merged
+            payload:
+              type: object
+              additionalProperties: true
+
+    WebhookEventEnvelope:
+      type: object
+      description: The fields every webhook delivery body has, whatever its event type.
       required: [id, type, project, actorType, payload, createdAt]
       properties:
         id:
@@ -10969,15 +11019,8 @@ components:
           enum: [user, agent, system]
         actorId: { type: string }
         payload:
-          anyOf:
-            - $ref: "#/components/schemas/ChangeCreatedPayload"
-            - $ref: "#/components/schemas/ChangeEvaluatedPayload"
-            - $ref: "#/components/schemas/ChangePromotedPayload"
-            - $ref: "#/components/schemas/ReviewFindingsPostedPayload"
-            - $ref: "#/components/schemas/ChangeMergedPayload"
-            - type: object
-              description: Any other event type's fields
-              additionalProperties: true
+          type: object
+          description: The event's own fields; see `WebhookEventBody` for their shapes
         createdAt: { type: string, format: date-time }
 
     ChangeCreatedPayload:
