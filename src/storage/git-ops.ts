@@ -1823,6 +1823,31 @@ export async function batchMergeWorkspaces(
 }
 
 /**
+ * One object's loose-object ("wrapped") bytes, `<type> <len>\0<content>`: the
+ * bytes its oid is the SHA-1 of, and what placeLooseObject expects.
+ *
+ * isomorphic-git answers an object read from a packfile in the `content`
+ * format even when `wrapped` is asked for (its docs say so), and every clone
+ * stores what it fetched as a packfile. Taking `object` as it comes therefore
+ * yields the bare content for any cloned object, which hashes to a different
+ * oid and cannot be placed back (SI-389). This wraps the content when that
+ * happens.
+ */
+export async function readWrappedObject(fs: NodeFS, dir: string, oid: string): Promise<Uint8Array> {
+  const read = await git.readObject({ fs, dir, oid, format: "wrapped" });
+  const bytes = read.object as Uint8Array;
+  if (read.format === "wrapped") return bytes;
+  if (read.format !== "content") {
+    throw new Error(`Object ${oid} came back as ${read.format}, not wrapped or content`);
+  }
+  const header = new TextEncoder().encode(`${read.type} ${bytes.byteLength}\0`);
+  const out = new Uint8Array(header.byteLength + bytes.byteLength);
+  out.set(header, 0);
+  out.set(bytes, header.byteLength);
+  return out;
+}
+
+/**
  * Collect every object reachable from a tree (the tree, its subtrees, and the
  * blobs) as loose-object ("wrapped") bytes — the inverse of placeLooseObject, used
  * to stage a workspace's tip tree to R2 so the merge needs no fork fetch. Returns
@@ -1836,10 +1861,7 @@ export async function extractTreeObjects(
   const out: { oid: string; bytes: Uint8Array }[] = [];
   const seen = new Set<string>();
 
-  const wrapped = async (oid: string): Promise<Uint8Array> => {
-    const r = await git.readObject({ fs, dir, oid, format: "wrapped" });
-    return r.object as Uint8Array;
-  };
+  const wrapped = (oid: string): Promise<Uint8Array> => readWrappedObject(fs, dir, oid);
 
   const visit = async (oid: string): Promise<void> => {
     if (seen.has(oid)) return;
