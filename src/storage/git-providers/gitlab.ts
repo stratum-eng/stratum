@@ -318,8 +318,9 @@ export class GitLabProvider implements GitProviderClient {
 
   buildCloneUrl(owner: string, repo: string, auth?: ProviderAuthConfig): string {
     if (auth?.token) {
-      // GitLab uses oauth2 token in URL
-      return `https://oauth2:${auth.token}@gitlab.com/${owner}/${repo}.git`;
+      // GitLab takes a token as the password of the user `oauth2`. Percent-encoded
+      // so a reserved character in it can't end the userinfo early.
+      return `https://oauth2:${encodeURIComponent(auth.token)}@gitlab.com/${owner}/${repo}.git`;
     }
     return `https://gitlab.com/${owner}/${repo}.git`;
   }

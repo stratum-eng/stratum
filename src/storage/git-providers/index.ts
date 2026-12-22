@@ -167,6 +167,15 @@ export async function resolveAuthConfig(
   return undefined;
 }
 
+/** The URL's host (no userinfo, path or query), or undefined when it doesn't parse. */
+function urlHost(url: string): string | undefined {
+  try {
+    return new URL(url).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Branch used when the provider's real default branch cannot be resolved. */
 export const FALLBACK_DEFAULT_BRANCH = "main";
 
@@ -201,8 +210,10 @@ export async function resolveDefaultBranch(
 ): Promise<string> {
   const parsed = parseRepoUrl(url);
   if (!parsed) {
+    // Only the host: an unrecognised URL may carry userinfo (a token or password)
+    // that must not reach the logs.
     logger.warn("resolveDefaultBranch: unrecognized repository URL, falling back to 'main'", {
-      url,
+      host: urlHost(url),
     });
     return FALLBACK_DEFAULT_BRANCH;
   }

@@ -280,3 +280,53 @@ describe("bulk import job status (SI-288)", () => {
     expect(get).not.toHaveBeenCalled();
   });
 });
+
+describe("bulk import repository URLs (SI-373)", () => {
+  async function post(repos: unknown[]) {
+    return appFor(bulkImportRouter, "alice").request(
+      "/api/bulk-import",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repos }),
+      },
+      env,
+    );
+  }
+
+  it.each([
+    "http://github.com/octo/api",
+    "http://gitlab.com/octo/tools/api",
+    "http://bitbucket.org/octo/api",
+    "git@github.com:octo/api.git",
+  ])("refuses %s, as single import does, and starts nothing", async (url) => {
+    const put = vi.spyOn(kv, "put");
+    const res = await post([{ url, namespace: "@alice", slug: "api", branch: "main" }]);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: unknown; message?: unknown };
+    expect(JSON.stringify(body)).toContain(url);
+    expect(JSON.stringify(body)).toContain("https://");
+    expect(put).not.toHaveBeenCalled();
+    expect((await getProjectByPath(env.STATE, "@alice", "api", logger)).success).toBe(false);
+  });
+
+  it("refuses the whole batch when one entry is http://", async () => {
+    const res = await post([
+      repo("@alice", "one"),
+      { url: "http://github.com/octo/two", namespace: "@alice", slug: "two", branch: "main" },
+    ]);
+    expect(res.status).toBe(400);
+    expect((await getProjectByPath(env.STATE, "@alice", "one", logger)).success).toBe(false);
+  });
+
+  it("still takes an https:// URL on each provider", async () => {
+    const { jobId } = await start("alice", [
+      { url: "https://github.com/octo/gh", namespace: "@alice", slug: "gh", branch: "main" },
+      { url: "https://gitlab.com/octo/tools/gl", namespace: "@alice", slug: "gl", branch: "main" },
+      { url: "https://bitbucket.org/octo/bb", namespace: "@alice", slug: "bb", branch: "main" },
+    ]);
+    const done = await finished("alice", jobId);
+    expect(done.errors).toBeUndefined();
+    expect(done.status).toBe("completed");
+  });
+});

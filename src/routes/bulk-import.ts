@@ -11,12 +11,7 @@ import {
   gaugePath,
 } from "../billing/private-project-gauge";
 import { recordGaugeCharge } from "../storage/gauge-index";
-import {
-  detectProvider,
-  isValidRepoUrl,
-  parseRepoUrl,
-  resolveDefaultBranch,
-} from "../storage/git-providers";
+import { detectProvider, parseRepoUrl, resolveDefaultBranch } from "../storage/git-providers";
 import { createImportJob, updateImportStatus } from "../storage/imports";
 import {
   claimNamespace,
@@ -40,7 +35,12 @@ import {
   ok,
   unauthorized,
 } from "../utils/response";
-import { isValidNamespace, isValidSlug, validateCloneDepth } from "../utils/validation";
+import {
+  isValidNamespace,
+  isValidRepoUrl,
+  isValidSlug,
+  validateCloneDepth,
+} from "../utils/validation";
 import { resolveImportTargetOwner } from "./projects";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -524,13 +524,17 @@ app.post("/", async (c) => {
   for (const repo of body.repos) {
     if (!repo.url || typeof repo.url !== "string") {
       invalidUrls.push("missing-url");
-    } else if (!isValidRepoUrl(repo.url)) {
+    } else if (!isValidRepoUrl(repo.url) || !parseRepoUrl(repo.url)) {
+      // The single-import rule (https only, so the clone can't be downgraded),
+      // plus the provider parse the import needs for its owner, repo and slug.
       invalidUrls.push(repo.url);
     }
   }
 
   if (invalidUrls.length > 0) {
-    return badRequest(`Invalid repository URLs: ${invalidUrls.join(", ")}`);
+    return badRequest(
+      `Invalid repository URLs (each must be an https:// URL on github.com, gitlab.com or bitbucket.org): ${invalidUrls.join(", ")}`,
+    );
   }
 
   // Anything but "public" is private to access checks, so a value the gauge

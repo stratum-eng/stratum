@@ -1239,6 +1239,21 @@ describe("Bitbucket API calls", () => {
     expect(result.commitsBehind).toBe(2);
   });
 
+  it("clones with an access token as x-token-auth, ahead of an app password (SI-373)", () => {
+    const url = new URL(
+      bitbucket.buildCloneUrl("acme-ws", "widgets", {
+        token: TOKEN,
+        username: "builder",
+        password: APP_PASSWORD,
+      }),
+    );
+    expect(url.host).toBe("bitbucket.org");
+    expect(url.pathname).toBe("/acme-ws/widgets.git");
+    expect(url.username).toBe("x-token-auth");
+    expect(decodeURIComponent(url.password)).toBe(TOKEN);
+    expect(bitbucket.buildCloneUrl("acme-ws", "widgets", { token: TOKEN })).toBe(url.toString());
+  });
+
   it("builds clone and commit URLs", () => {
     expect(bitbucket.buildCloneUrl("acme-ws", "widgets")).toBe(
       "https://bitbucket.org/acme-ws/widgets.git",
@@ -1253,6 +1268,66 @@ describe("Bitbucket API calls", () => {
       "https://bitbucket.org/acme-ws/widgets/commits/abc",
     );
   });
+});
+
+// ============================================================================
+// Clone URLs with reserved characters in the credentials (SI-373)
+// ============================================================================
+
+describe("clone URL credentials", () => {
+  // Every character that would end the userinfo early or move the host if left raw.
+  const RESERVED = fakeCredential("p@ss:w/rd", "?#%[] +&=");
+
+  it.each([
+    [
+      "GitHub",
+      () => new GitHubProvider().buildCloneUrl("acme", "widgets", { token: RESERVED }),
+      "github.com",
+      "/acme/widgets.git",
+      RESERVED,
+      "",
+    ],
+    [
+      "GitLab",
+      () => new GitLabProvider().buildCloneUrl("acme/tools", "widgets", { token: RESERVED }),
+      "gitlab.com",
+      "/acme/tools/widgets.git",
+      "oauth2",
+      RESERVED,
+    ],
+    [
+      "Bitbucket (access token)",
+      () => new BitbucketProvider().buildCloneUrl("acme-ws", "widgets", { token: RESERVED }),
+      "bitbucket.org",
+      "/acme-ws/widgets.git",
+      "x-token-auth",
+      RESERVED,
+    ],
+    [
+      "Bitbucket (app password)",
+      () =>
+        new BitbucketProvider().buildCloneUrl("acme-ws", "widgets", {
+          username: "build@er:x/y",
+          password: RESERVED,
+        }),
+      "bitbucket.org",
+      "/acme-ws/widgets.git",
+      "build@er:x/y",
+      RESERVED,
+    ],
+  ])(
+    "%s keeps the host and path and round-trips the credentials",
+    (_name, build, host, path, user, password) => {
+      const url = new URL(build());
+      expect(url.protocol).toBe("https:");
+      expect(url.host).toBe(host);
+      expect(url.pathname).toBe(path);
+      expect(url.search).toBe("");
+      expect(url.hash).toBe("");
+      expect(decodeURIComponent(url.username)).toBe(user);
+      expect(decodeURIComponent(url.password)).toBe(password);
+    },
+  );
 });
 
 // ============================================================================
@@ -1348,7 +1423,33 @@ describe("resolveDefaultBranch", () => {
     ).resolves.toBe("main");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("unrecognized"), {
-      url: "https://example.com/acme/widgets",
+      host: "example.com",
     });
+  });
+
+  it("logs only the host of an unrecognised URL, never its userinfo (SI-373)", async () => {
+    stubFetch(() => json(githubMetadata));
+    const logger = makeLogger();
+    await expect(
+      resolveDefaultBranch(
+        `https://builder:${APP_PASSWORD}@git.example.com:8443/acme/widgets?x=1`,
+        {},
+        logger,
+      ),
+    ).resolves.toBe("main");
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("unrecognized"), {
+      host: "git.example.com:8443",
+    });
+    expect(loggedText(logger)).not.toContain(APP_PASSWORD);
+    expect(loggedText(logger)).not.toContain("builder");
+  });
+
+  it("logs no host for a URL that doesn't parse", async () => {
+    const logger = makeLogger();
+    await resolveDefaultBranch(`${TOKEN}@not a url`, {}, logger);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("unrecognized"), {
+      host: undefined,
+    });
+    expect(loggedText(logger)).not.toContain(TOKEN);
   });
 });

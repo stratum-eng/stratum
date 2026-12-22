@@ -317,9 +317,15 @@ export class BitbucketProvider implements GitProviderClient {
   }
 
   buildCloneUrl(owner: string, repo: string, auth?: ProviderAuthConfig): string {
+    // Same precedence as buildHeaders: an access token first, then an app password.
+    // Bitbucket takes an access token over HTTPS as the password of the fixed user
+    // `x-token-auth`. Credentials are percent-encoded so an @, : or / in them stays
+    // in the userinfo instead of moving the host.
+    if (auth?.token) {
+      return `https://x-token-auth:${encodeURIComponent(auth.token)}@bitbucket.org/${owner}/${repo}.git`;
+    }
     if (auth?.username && auth?.password) {
-      // For app passwords: https://username:apppassword@bitbucket.org/owner/repo.git
-      return `https://${auth.username}:${auth.password}@bitbucket.org/${owner}/${repo}.git`;
+      return `https://${encodeURIComponent(auth.username)}:${encodeURIComponent(auth.password)}@bitbucket.org/${owner}/${repo}.git`;
     }
     return `https://bitbucket.org/${owner}/${repo}.git`;
   }
