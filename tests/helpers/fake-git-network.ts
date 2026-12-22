@@ -12,12 +12,15 @@
 import { cloneRepo, type NodeFS } from "../../src/storage/git-ops";
 import type { Logger } from "../../src/utils/logger";
 import { copyRepository } from "./fake-artifacts-namespace";
+import { fakeCredential } from "./fake-credential";
 import { FakeGitRemote } from "./fake-git-server";
 
+/** The password every repository accepts (a placeholder built at runtime, not a real credential). */
+export const GOOD_PASSWORD = fakeCredential("good-", "placeholder");
 /** The credential every repository accepts; the `?expires=` suffix is stripped before use. */
-export const TOKEN = "good-secret?expires=4102444800";
+export const TOKEN = `${GOOD_PASSWORD}?expires=4102444800`;
 /** A credential no repository accepts. */
-export const BAD_TOKEN = "stale-secret?expires=1";
+export const BAD_TOKEN = `${fakeCredential("stale-", "placeholder")}?expires=1`;
 
 export const quietLogger: Logger = {
   trace: () => {},
@@ -49,7 +52,7 @@ export class FakeGitNetwork {
     const remote = match ? this.remotes.get(match[1] as string) : undefined;
     if (!remote) return new Response("repository not found", { status: 404 });
     const auth = new Headers(init?.headers).get("Authorization") ?? "";
-    if (auth !== `Basic ${btoa("x:good-secret")}`) {
+    if (auth !== `Basic ${btoa(`x:${GOOD_PASSWORD}`)}`) {
       return new Response("auth required", {
         status: 401,
         headers: { "WWW-Authenticate": 'Basic realm="git"' },

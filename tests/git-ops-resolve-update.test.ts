@@ -27,6 +27,7 @@ import { commitFiles } from "./helpers/fake-artifacts-namespace";
 import {
   BAD_TOKEN,
   FakeGitNetwork,
+  GOOD_PASSWORD,
   isPushAdvertisement,
   quietLogger as logger,
   TOKEN,
@@ -880,7 +881,7 @@ describe("squashMerge failures", () => {
       remote: "workspace",
       ref: "main",
       singleBranch: true,
-      onAuth: () => ({ username: "x", password: "good-secret" }),
+      onAuth: () => ({ username: "x", password: GOOD_PASSWORD }),
     });
     return { project, fs, dir, wsSha, finalSha };
   }
