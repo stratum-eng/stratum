@@ -361,6 +361,15 @@ Once a day an instance checks its own evaluation in three ways:
   Read); without them the log says so (`nativeReadsUnknown`) and nothing is
   reported. When they are set but the counts can't be read, the log says why
   and an alert already open stays open.
+- **Artifacts operations (a report, never an alert).** Each Artifacts call the
+  instance makes (repository create and fork, token mint and revoke, content
+  reads, logs, clones, fetches and pushes) is counted in the same dataset by
+  kind, with the weight Artifacts bills it at. The check logs a section headed
+  *Artifacts operations (last 24 hours)*: calls and billed operations per kind,
+  the total, and a 30-day projection in dollars (10,000 operations a month
+  included, then $0.15 per 1,000; content reads count 1/100, token create and
+  revoke 5, ref and tree listings 0). It needs the same two settings as the
+  native read counts, and says *skipped* without them.
 - **The AI Gateway spend limit.** When the gateway refuses a model call for its
   spend limit (a `402`, or a `403` or `429` whose body names a spend limit, a
   budget or a balance), the review is recorded as not run with the reason
