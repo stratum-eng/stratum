@@ -443,6 +443,16 @@ describe("dispatch", () => {
     expect((await mergeChange(id)).status).toBe(403);
   });
 
+  it("fails closed without contacting the runner when the checks URL is http (SI-395)", async () => {
+    basePolicy = BASE_POLICY.replace(`url: ${RUNNER_URL}`, "url: http://ci.example.com/stratum");
+    const { id } = await createChange();
+
+    expect(dispatches).toHaveLength(0);
+    const checks = await listChecks(id);
+    expect(checks.map((c) => c.status)).toEqual(["errored", "errored"]);
+    expect(checks[0]?.summary).toContain("the checks URL is not allowed (Must use https)");
+  });
+
   it("dispatches from the queue consumer once the verdict lands, using APP_URL", async () => {
     const send = vi.fn(async () => undefined);
     env.EVALUATION_QUEUE = { send } as unknown as Env["EVALUATION_QUEUE"];

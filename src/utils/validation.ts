@@ -473,17 +473,13 @@ export function validateWebhookUrl(value: unknown, logger?: Logger): ValidationR
 }
 
 /**
- * A project webhook's URL (SI-390): everything {@link validateWebhookUrl}
- * checks, and https only, so a delivery's payload and signature never cross
- * the network in the clear. Checked when a webhook is created and again
- * before every delivery, so one saved with an http URL before this rule stops
- * delivering (each attempt is recorded as failed, with the reason) until its
- * owner replaces it.
+ * An outbound hook URL (SI-390, SI-395): everything {@link validateWebhookUrl}
+ * checks, and https only, so a payload, its signature and a diff never cross
+ * the network in the clear. Used for project webhooks (when created and before
+ * every delivery, so one saved with an http URL earlier stops delivering), the
+ * policy `webhook` evaluator and the `checks` evaluator's dispatch.
  */
-export function validateProjectWebhookUrl(
-  value: unknown,
-  logger?: Logger,
-): ValidationResult<string> {
+export function validateHttpsWebhookUrl(value: unknown, logger?: Logger): ValidationResult<string> {
   const result = validateWebhookUrl(value, logger);
   if (!result.success) return result;
   if (new URL(result.data).protocol !== "https:") {

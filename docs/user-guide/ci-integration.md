@@ -240,9 +240,10 @@ it takes effect on the next evaluation with no policy change.
   `X-Stratum-Signature: sha256=<hex>` carries an HMAC-SHA256 of the exact
   request body, keyed with the secret. Verify it
   before trusting the payload.
-- The URL must target a **public host over http/https** — localhost, private
-  IP ranges, `.internal`/`.local` names, and bare single-label hostnames are
-  rejected and the evaluation fails closed (score 0). Redirects are **not
+- The URL must be **`https://` on a public host**. An `http://` URL, localhost,
+  private IP ranges, `.internal`/`.local` names, and bare single-label hostnames
+  are rejected and the evaluation fails closed (score 0), with the reason in the
+  result (for http: "URL not allowed (Must use https)"). Redirects are **not
   followed**; a 3xx counts as failure.
 
 One property of the current contract is worth knowing before you point a

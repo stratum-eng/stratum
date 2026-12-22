@@ -75,7 +75,7 @@ import { constantTimeEqual } from "../utils/crypto";
 import { AppError, diffFailureStatus } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
-import { validateWebhookUrl } from "../utils/validation";
+import { validateHttpsWebhookUrl } from "../utils/validation";
 import {
   buildCiJobSpec,
   CI_DEADLINE_ALLOWANCE_MS,
@@ -252,9 +252,9 @@ async function deliverDispatch(
   runs: CheckRun[],
   deadline: string,
 ): Promise<string | null> {
-  // Same private-host filter as the webhook evaluator: the URL is repository
-  // content, and this is a server-side request on its behalf.
-  const urlCheck = validateWebhookUrl(entry.url, logger);
+  // Same rule as the webhook evaluator, https only (SI-395): the URL is
+  // repository content, and this is a server-side request on its behalf.
+  const urlCheck = validateHttpsWebhookUrl(entry.url, logger);
   if (!urlCheck.success) {
     return `the checks URL is not allowed (${urlCheck.error[0]?.message ?? "invalid URL"})`;
   }
