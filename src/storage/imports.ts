@@ -455,8 +455,58 @@ export async function updateImportProgress(
   logger: Logger,
   retryCount = 0,
 ): Promise<Result<ImportProgress, AppError>> {
+  return updateJobProgress(db, namespace, slug, undefined, updates, logger, retryCount);
+}
+
+/**
+ * The job a write is for: the one named by `importId` when there is one, or
+ * else the newest job for the path.
+ *
+ * A queue message carries the id of the job it runs (SI-370). The newest job
+ * for the path is not necessarily that one: a retry can create a newer job
+ * while an older message is still in flight or being redelivered, and writing
+ * the older message's status to the newest row would mark the newer job failed
+ * (or completed) for work it never did. A job id that names no row, or a row on
+ * another path, is reported as not found rather than falling back to the newest
+ * job, which is exactly the write this exists to prevent.
+ */
+async function readTargetJob(
+  db: D1Database,
+  namespace: string,
+  slug: string,
+  importId: string | undefined,
+  logger: Logger,
+): Promise<Result<ImportProgress | null, AppError>> {
+  if (!importId) {
+    return getImportProgress(db, namespace, slug, logger);
+  }
+  const byId = await getImportById(db, importId, logger);
+  if (!byId.success || !byId.data) {
+    return byId;
+  }
+  // Pinned to the path as well as the id, so a message can only ever write a
+  // job of the project it was queued for.
+  if (byId.data.namespace !== namespace || byId.data.slug !== slug) {
+    return ok(null);
+  }
+  return byId;
+}
+
+/**
+ * {@link updateImportProgress}, for the job `importId` names when one is given
+ * (see {@link readTargetJob}), or for the newest job for the path when not.
+ */
+async function updateJobProgress(
+  db: D1Database,
+  namespace: string,
+  slug: string,
+  importId: string | undefined,
+  updates: Partial<ImportProgress>,
+  logger: Logger,
+  retryCount = 0,
+): Promise<Result<ImportProgress, AppError>> {
   // Get current state to determine expected version
-  const existingResult = await getImportProgress(db, namespace, slug, logger);
+  const existingResult = await readTargetJob(db, namespace, slug, importId, logger);
   if (!existingResult.success) {
     return existingResult;
   }
@@ -523,7 +573,7 @@ export async function updateImportProgress(
       await new Promise((resolve) => setTimeout(resolve, delay));
 
       // Retry the update (logs/errors will be re-merged with latest state)
-      return updateImportProgress(db, namespace, slug, updates, logger, retryCount + 1);
+      return updateJobProgress(db, namespace, slug, importId, updates, logger, retryCount + 1);
     }
 
     // Handle other errors
@@ -678,6 +728,15 @@ export async function deleteImportJobById(
   }
 }
 
+/**
+ * Set an import job's status, with a log line when `message` is given.
+ *
+ * `importId` names the job to write. A caller that runs one specific job (a
+ * queue message, which carries its job's id) must pass it: without it the
+ * write lands on the newest job for the path, which after a retry is a
+ * different job (SI-370). Callers that act on "the project's current import",
+ * such as the request routes, leave it out.
+ */
 export async function updateImportStatus(
   db: D1Database,
   namespace: string,
@@ -685,6 +744,7 @@ export async function updateImportStatus(
   status: ImportStatus,
   logger: Logger,
   message?: string,
+  importId?: string,
 ): Promise<Result<ImportProgress, AppError>> {
   // Validate status
   try {
@@ -712,7 +772,7 @@ export async function updateImportStatus(
     ];
   }
 
-  return updateImportProgress(db, namespace, slug, updates, logger);
+  return updateJobProgress(db, namespace, slug, importId, updates, logger);
 }
 
 export async function cancelImportJob(
@@ -756,13 +816,20 @@ export async function cancelImportJob(
   );
 }
 
+/**
+ * Whether the import was cancelled: the job `importId` names when one is given,
+ * or the newest job for the path when not. A queue message passes its own job's
+ * id, so a cancel of a newer job is that job's to act on, not an older
+ * message's (SI-370).
+ */
 export async function isImportCancelled(
   db: D1Database,
   namespace: string,
   slug: string,
   logger: Logger,
+  importId?: string,
 ): Promise<boolean> {
-  const progressResult = await getImportProgress(db, namespace, slug, logger);
+  const progressResult = await readTargetJob(db, namespace, slug, importId, logger);
   if (!progressResult.success || !progressResult.data) {
     return false;
   }
@@ -775,19 +842,48 @@ export async function isImportCancelled(
   return progressResult.data.status === "cancelling" || progressResult.data.status === "cancelled";
 }
 
+/**
+ * Remove a cancelled import's rows: every row for the path, which is how a
+ * cancel tears down the project's import state.
+ *
+ * With `importId` (a queue message clearing up its own cancelled job), every
+ * row for the path goes only while that job is still the newest one. Once a
+ * newer job exists, only the given job's row goes, so an older message never
+ * deletes the newer job or its history (SI-370).
+ */
 export async function deleteImportJob(
   db: D1Database,
   namespace: string,
   slug: string,
   logger: Logger,
+  importId?: string,
 ): Promise<Result<void, AppError>> {
   try {
-    await db
-      .prepare("DELETE FROM import_jobs WHERE namespace = ? AND slug = ?")
-      .bind(namespace, slug)
-      .run();
+    if (importId) {
+      await db
+        .prepare(
+          `DELETE FROM import_jobs
+           WHERE namespace = ? AND slug = ?
+           AND (
+             id = ?
+             OR ? = (
+               SELECT newest.id FROM import_jobs AS newest
+               WHERE newest.namespace = ? AND newest.slug = ?
+               ORDER BY newest.started_at DESC
+               LIMIT 1
+             )
+           )`,
+        )
+        .bind(namespace, slug, importId, importId, namespace, slug)
+        .run();
+    } else {
+      await db
+        .prepare("DELETE FROM import_jobs WHERE namespace = ? AND slug = ?")
+        .bind(namespace, slug)
+        .run();
+    }
 
-    logger.debug("Import job deleted", { namespace, slug });
+    logger.debug("Import job deleted", { namespace, slug, importId });
     return ok(undefined);
   } catch (error) {
     logger.error("Failed to delete import job", error instanceof Error ? error : undefined);

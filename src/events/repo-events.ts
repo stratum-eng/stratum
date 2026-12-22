@@ -665,6 +665,8 @@ async function onProjectImported(
       "failed",
       logger,
       `Import failed: ${message}`,
+      // The job this event claimed, not whichever is newest by now (SI-370).
+      job.id,
     );
     return { kind: "import", projectId: project.id, action: "failed" };
   }

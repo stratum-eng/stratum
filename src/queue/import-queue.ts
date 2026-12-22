@@ -170,14 +170,20 @@ function validateSyncMessage(body: unknown): SyncJobMessage | null {
 }
 
 /**
- * Helper to check for import cancellation and handle cleanup
+ * Helper to check for import cancellation and handle cleanup.
+ *
+ * `importId` is the job the caller runs: the check, the `cancelled` write and
+ * the clean-up are all for that job, never for a newer job at the same path
+ * (SI-370). Every status write in this file passes the job's id for the same
+ * reason; one that is left out lands on the newest job for the path.
  */
 async function checkAndHandleCancellation(
   env: Env,
   namespace: string,
   slug: string,
+  importId: string,
 ): Promise<boolean> {
-  const isCancelled = await isImportCancelled(env.DB, namespace, slug, logger);
+  const isCancelled = await isImportCancelled(env.DB, namespace, slug, logger, importId);
   if (isCancelled) {
     logger.info("Import cancelled by user", { namespace, slug });
     await updateImportStatus(
@@ -187,8 +193,9 @@ async function checkAndHandleCancellation(
       "cancelled",
       logger,
       "Import cancelled by user",
+      importId,
     );
-    await deleteImportJob(env.DB, namespace, slug, logger);
+    await deleteImportJob(env.DB, namespace, slug, logger, importId);
   }
   return isCancelled;
 }
@@ -304,17 +311,25 @@ async function processImportJob(
     }
 
     // Check cancellation before starting
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
+    if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
       await recordImportCancelled(env.DB, namespace, slug, logger);
       msg.ack();
       return;
     }
 
     // Update status to cloning
-    await updateImportStatus(env.DB, namespace, slug, "cloning", logger, "Cloning repository");
+    await updateImportStatus(
+      env.DB,
+      namespace,
+      slug,
+      "cloning",
+      logger,
+      "Cloning repository",
+      importId,
+    );
 
     // Check cancellation after status update
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
+    if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
       await recordImportCancelled(env.DB, namespace, slug, logger);
       msg.ack();
       return;
@@ -333,7 +348,7 @@ async function processImportJob(
 
     if (!importResult.success) {
       // Check if it was cancelled during the operation
-      if (await checkAndHandleCancellation(env, namespace, slug)) {
+      if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
         await recordImportCancelled(env.DB, namespace, slug, logger);
         msg.ack();
         return;
@@ -358,13 +373,14 @@ async function processImportJob(
         "failed",
         logger,
         `Import failed: ${importResult.error.message}`,
+        importId,
       );
       msg.ack();
       return;
     }
 
     // Check cancellation before updating project
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
+    if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
       await recordImportCancelled(env.DB, namespace, slug, logger);
       msg.ack();
       return;
@@ -385,11 +401,19 @@ async function processImportJob(
     const err = error instanceof Error ? error : new Error(String(error));
 
     // Check if this was a cancellation
-    const wasCancelled = await isImportCancelled(env.DB, namespace, slug, logger);
+    const wasCancelled = await isImportCancelled(env.DB, namespace, slug, logger, importId);
     if (wasCancelled) {
-      await updateImportStatus(env.DB, namespace, slug, "cancelled", logger, "Import cancelled");
+      await updateImportStatus(
+        env.DB,
+        namespace,
+        slug,
+        "cancelled",
+        logger,
+        "Import cancelled",
+        importId,
+      );
       await recordImportCancelled(env.DB, namespace, slug, logger);
-      await deleteImportJob(env.DB, namespace, slug, logger);
+      await deleteImportJob(env.DB, namespace, slug, logger, importId);
     } else {
       // Handle failure with logging, storage, and alerting
       await handleImportFailure(env, {
@@ -410,6 +434,7 @@ async function processImportJob(
         "failed",
         logger,
         `Import failed: ${err.message}`,
+        importId,
       );
     }
 
@@ -466,6 +491,7 @@ export async function finishImport(
     "processing",
     logger,
     "Repository cloned, finalizing import",
+    importId,
   );
 
   // Fail closed on git submodules (#258). The raw import above (Artifacts
@@ -488,7 +514,7 @@ export async function finishImport(
   // cancel gets told their repo was refused for submodules instead of that
   // it was cancelled. Every other phase boundary in this job checks here for
   // the same reason.
-  if (await checkAndHandleCancellation(env, namespace, slug)) {
+  if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
     await recordImportCancelled(env.DB, namespace, slug, logger);
     return "cancelled";
   }
@@ -518,7 +544,7 @@ export async function finishImport(
       // started this import is never told why it stopped.
       ...(initiatedBy !== undefined ? { initiatedBy } : {}),
     });
-    await updateImportStatus(env.DB, namespace, slug, "failed", logger, error.message);
+    await updateImportStatus(env.DB, namespace, slug, "failed", logger, error.message, importId);
     return "failed";
   }
   // Built here, persisted below. `importCompleted: true` must not reach KV
@@ -532,7 +558,7 @@ export async function finishImport(
   };
 
   // Final cancellation check before completing
-  if (await checkAndHandleCancellation(env, namespace, slug)) {
+  if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
     await recordImportCancelled(env.DB, namespace, slug, logger);
     return "cancelled";
   }
@@ -557,7 +583,7 @@ export async function finishImport(
   // Re-check: the snapshot walk clones the repo, so it is long enough for a
   // cancel to land inside it. Writing "completed" without re-checking would
   // silently overwrite that cancellation.
-  if (await checkAndHandleCancellation(env, namespace, slug)) {
+  if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
     await recordImportCancelled(env.DB, namespace, slug, logger);
     return "cancelled";
   }
@@ -583,6 +609,7 @@ export async function finishImport(
       "failed",
       logger,
       `Failed to update project: ${setResult.error.message}`,
+      importId,
     );
     return "failed";
   }
@@ -595,6 +622,7 @@ export async function finishImport(
     "completed",
     logger,
     "Import completed successfully",
+    importId,
   );
 
   await recordImportCompleted(env.DB, namespace, slug, duration, logger);
@@ -662,7 +690,7 @@ async function processSyncJob(
     }
 
     // Check cancellation before starting
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
+    if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
       await recordImportCancelled(env.DB, namespace, slug, logger);
       await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
       msg.ack();
@@ -704,6 +732,7 @@ async function processSyncJob(
         "cancelled",
         logger,
         "Sync cancelled: the project now mirrors to GitHub and no longer syncs from it",
+        importId,
       );
       // Release the claim too. Left in place it would outlive the mirror: were
       // the mirror disabled again, pushes and manual syncs would stand aside
@@ -726,6 +755,7 @@ async function processSyncJob(
       "syncing",
       logger,
       "Syncing repository",
+      importId,
     );
     if (!syncingStatusResult.success) {
       logger.error("Failed to record 'syncing' status; continuing with sync", undefined, {
@@ -758,7 +788,7 @@ async function processSyncJob(
 
     if (syncError) {
       // Check if it was cancelled during the operation
-      if (await checkAndHandleCancellation(env, namespace, slug)) {
+      if (await checkAndHandleCancellation(env, namespace, slug, importId)) {
         await recordImportCancelled(env.DB, namespace, slug, logger);
         await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
         msg.ack();
@@ -814,6 +844,7 @@ async function processSyncJob(
         "failed",
         logger,
         `Sync failed: ${syncError.message}`,
+        importId,
       );
       msg.ack();
       return;
@@ -874,6 +905,7 @@ async function processSyncJob(
       "completed",
       logger,
       "Sync completed successfully",
+      importId,
     );
 
     // Record completion with duration
@@ -936,11 +968,19 @@ async function processSyncJob(
     const err = error instanceof Error ? error : new Error(String(error));
 
     // Check if this was a cancellation
-    const wasCancelled = await isImportCancelled(env.DB, namespace, slug, logger);
+    const wasCancelled = await isImportCancelled(env.DB, namespace, slug, logger, importId);
     if (wasCancelled) {
-      await updateImportStatus(env.DB, namespace, slug, "cancelled", logger, "Sync cancelled");
+      await updateImportStatus(
+        env.DB,
+        namespace,
+        slug,
+        "cancelled",
+        logger,
+        "Sync cancelled",
+        importId,
+      );
       await recordImportCancelled(env.DB, namespace, slug, logger);
-      await deleteImportJob(env.DB, namespace, slug, logger);
+      await deleteImportJob(env.DB, namespace, slug, logger, importId);
       await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
     } else {
       // Handle failure with logging and metrics
@@ -976,6 +1016,7 @@ async function processSyncJob(
         "failed",
         logger,
         `Sync failed: ${err.message}`,
+        importId,
       );
       // While another delivery is coming the claim stays, so nothing starts a
       // second sync beside the retry. After the last one nobody is left to
