@@ -130,10 +130,11 @@ secret.
 | `BACKUP_PINNED_PROJECTS` | Comma-separated `@namespace/slug` projects snapshotted in every run. See [pinned projects](#pinned-projects). | none |
 | `MAX_BACKUP_BYTES` | Per-repo object budget; larger repos are skipped, not failed. | 128 MiB |
 
-The daily run fires from its own `0 4 * * *` cron (production and default
-configs) — deliberately separate from the `0 6 * * *` housekeeping so a slow
-project sync can't starve the backup of its ~15-minute invocation budget.
-Staging has no backup cron by design — validate there via the manual endpoint.
+The daily run fires from its own `0 4 * * *` cron — deliberately separate from
+the `0 6 * * *` housekeeping so a slow project sync can't starve the backup of
+its ~15-minute invocation budget. Staging inherits the top-level crons, so it
+backs up daily too, and on Mondays the same job then runs the
+[weekly restore drill](#the-weekly-automatic-drill).
 
 ## Triggering and verifying a run
 
@@ -287,21 +288,67 @@ in CI** — there is no local Artifacts emulator. Validate it on staging:
 Do this after any change to `repo-restore.ts`, `git-ops.ts` push handling, or the
 Artifacts client, and before relying on backups in production.
 
-## Restore drill (quarterly)
+## Restore drill
 
-A backup is only proven by restoring it. Run this drill **once a quarter**, and
-also after any change listed in the previous section. Run it against
-**staging only**. Never restore into production to test a backup.
+A backup is only proven by restoring it. Drills run against **staging only**.
+Never restore into production to test a backup.
 
 **Before you start:** pin the drill repo on staging (`BACKUP_PINNED_PROJECTS` in
 `[env.staging.vars]`) so every run has a pack to restore. Pick a repo with real
 history: several commits, at least one branch besides the default, and at
 least one tag.
 
-1. **Take a backup.** Staging has no backup cron, so trigger a run:
-   `POST /api/admin/backup`. In the response, confirm that `summary.healthy` is
-   `true` and that the drill repo is listed in `summary.repos.pinned`, not in
-   `failed` or `skipped`. Note the `runTs`.
+### The weekly automatic drill
+
+Staging drills itself every **Monday**, straight after the 04:00 UTC backup
+(staging inherits the top-level crons). The drill runs inside the `backup` job,
+so it uses the run that backup has just written:
+
+1. It skips the drill if the day's backup did not run (another run held the
+   lock), and records why.
+2. It reads that run's restore plan (the same check as
+   `GET /api/admin/restore/<runTs>/plan`).
+3. For each pinned repo it runs the drill (the same as `{ "drill": true }`
+   below): restore to a scratch repo, compare its refs with the manifest, delete
+   the scratch repo.
+4. It stores the result in KV and, when a repo fails, raises an ops alert.
+
+It never runs anywhere `STRATUM_ENVIRONMENT` is not `staging`, production
+included, and it drills only the pinned repos, once a week, so it adds no
+monthly cost. With no `BACKUP_PINNED_PROJECTS` on staging it records that it
+had nothing to drill, logs the reason, and alerts no one.
+
+**Reading the result.** As an admin:
+
+```bash
+curl "$STAGING/api/admin/restore/drill" -H "X-Admin-API-Key: $ADMIN_KEY"
+```
+
+`drill.passes` holds the last 12 drills, newest first. Each has the `date`, the
+`runTs` it drilled, a `status` (`passed`, `failed`, `nothing-to-drill` or
+`no-backup`), the plan's `planRestorable`, and one entry per pinned repo with
+its `outcome` (`verified`, `failed` or `skipped`), `verificationOk`,
+`refsChecked`, `mismatches`, `scratchDeleted` and, on a failure, a `reason`. A
+`passed` drill is the evidence the cutover's backup box asks for.
+
+**When it fails.** A failed verification, a restore that errors, a scratch
+repo the drill could not delete, or a `BACKUP_PINNED_PROJECTS` entry that names
+no project (listed in `pinnedMissing`) opens one issue titled "The weekly restore
+drill on staging failed" in `OPS_ALERT_PROJECT` (or only logs it, when that is
+unset), mailed to `OPS_ALERT_EMAIL` if set. A scratch repo left behind is named
+in the issue as `scratchRepo`: delete it from Artifacts by hand. The next
+drill that passes closes the issue.
+
+### Manual drill
+
+The weekly drill does not replace a manual one. Run this by hand **after any
+change listed in the previous section** (`repo-restore.ts`, `git-ops.ts` push
+handling, or the Artifacts client) before you rely on it, rather than waiting
+for Monday, and once a quarter to look at the result yourself.
+
+1. **Take a backup.** Trigger a run: `POST /api/admin/backup`. In the response,
+   confirm that `summary.healthy` is `true` and that the drill repo is listed in
+   `summary.repos.pinned`, not in `failed` or `skipped`. Note the `runTs`.
 2. **Check that the run is restorable.** Call `GET /api/admin/restore/<runTs>/plan`
    and confirm `restorable: true`.
 3. **Run the drill.** It restores to a generated scratch repo and never touches the
@@ -319,7 +366,7 @@ least one tag.
    is `false`, delete the repo named by `repoName` yourself.
 6. **Record it.** Add a row to the drill log below: the date, who ran it,
    the repo, the `runTs`, and the result. On a failure, link the issue
-   you filed.
+   you filed. The weekly drill keeps its own results, so it needs no row.
 
 ### Drill log
 

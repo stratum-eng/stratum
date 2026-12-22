@@ -176,8 +176,9 @@ The backup subsystem (`src/backup/`, documented in
 [`docs/runbooks/backup-restore.md`](https://github.com/stratum-eng/stratum/blob/main/docs/runbooks/backup-restore.md)) writes to
 the `BACKUPS` R2 bucket:
 
-- **When:** daily from its own cron, `0 4 * * *` (UTC), in production, plus on
-  demand through an admin endpoint. Staging has no backup cron.
+- **When:** daily from its own cron, `0 4 * * *` (UTC), plus on demand through
+  an admin endpoint. Staging runs the same cron, and on Mondays restores its
+  pinned repos into scratch repos to prove the backup can be restored.
 - **What:** one NDJSON dump per D1 table, apart from the tables listed as not
   backed up below and short-lived ones such as sign-in links and OAuth states,
   the project and workspace registry

@@ -1271,6 +1271,13 @@ POSTHOG_HOST = "https://app.posthog.com"
 # because named envs don't inherit top-level vars — the same footgun as the
 # telemetry kill switch below.
 STRATUM_ENVIRONMENT = "staging"
+# The weekly restore drill (SI-381) restores these projects' repos from the
+# Monday backup into scratch repos, checks their refs and deletes them. It
+# runs on staging only (STRATUM_ENVIRONMENT above). Unset, the drill records
+# that it had nothing to drill and alerts no one. Pin a staging project with
+# real history: several commits, a branch besides the default, and a tag.
+# See docs/runbooks/backup-restore.md#restore-drill.
+# BACKUP_PINNED_PROJECTS = "@your-org/drill-repo"
 # AI reviews run as their own reviewer jobs, blocking ones included, with a
 # 10-minute budget (SI-33; see the commented examples under [vars]). Staging
 # first, then production.
