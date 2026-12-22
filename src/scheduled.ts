@@ -1,5 +1,6 @@
 import { runBackupAndDrill } from "./backup/restore-drill";
 import { reportReviewCost } from "./billing/review-cost-report";
+import { reportReviewMarks } from "./billing/review-marks-report";
 import { reconcileReviewSpend } from "./billing/review-reconcile";
 import { sweepGitHubChecks } from "./github/actions-checks";
 import { sweepPushMirrors } from "./github/mirror";
@@ -62,6 +63,7 @@ export type ScheduledJob =
   | "invite-purge"
   | "review-spend-reconcile"
   | "review-cost-report"
+  | "review-marks-report"
   | "promotion-reminder-sweep"
   | "deploy-lag-check"
   | "deployed-notes"
@@ -103,6 +105,12 @@ const IMPORT_RETENTION_DAYS = 30;
  * one bounded read of last week's AI review runs and one issue comment with
  * the median cost per review, overall and per model. Every other day it returns
  * at once.
+ *
+ * `review-marks-report` (SI-386) rides beside it, Mondays only too: one list
+ * of the review-feedback keys in KV, a bounded read of the marked changes,
+ * their projects and the shown findings' runs, and one issue comment listing
+ * last week's findings marked Useful or Wrong. Off unless `OPS_ALERT_PROJECT`
+ * is set.
  *
  * `evaluation-sweep` (#412) is the same shape — one indexed query, a bounded
  * batch of conditional writes and queue sends — and the change it recovers is
@@ -213,6 +221,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "invite-purge",
         "review-spend-reconcile",
         "review-cost-report",
+        "review-marks-report",
         "webhook-secret-seal",
       ];
     default:
@@ -288,6 +297,7 @@ const JOB_RUNNERS: JobRunners = {
   "invite-purge": (env, logger) => purgeFinishedInvites(env.DB, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
+  "review-marks-report": (env, logger) => reportReviewMarks(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
   "deploy-lag-check": (env, logger) => checkDeployLag(env, logger),
   "deployed-notes": (env, logger) => noteDeployedChanges(env, logger),
