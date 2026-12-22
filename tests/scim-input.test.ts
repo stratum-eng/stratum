@@ -40,6 +40,7 @@ import type { Env } from "../src/types";
 import { AppError, ConflictError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
 import { err } from "../src/utils/result";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -474,7 +475,7 @@ describe("unknown schemas and attributes", () => {
         groups: [{ value: "admins" }],
         [ENTERPRISE_SCHEMA]: { manager: { value: "usr_owner" }, department: "Eng" },
         "urn:example:unknown:1.0": { isAdmin: true },
-        password: "hunter2",
+        password: fakeCredential("pw-", "placeholder"),
         meta: { resourceType: "Group" },
         id: "usr_chosen_by_idp",
       },
