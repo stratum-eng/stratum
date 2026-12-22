@@ -305,6 +305,40 @@ describe("buildCloneFreeCommit", () => {
       expect(blobObject).toHaveBeenCalledTimes(5);
     });
 
+    it("stops sibling folders built in parallel once the object limit trips", async () => {
+      const { repo, base, baseTree } = await setup();
+      // Ten new folders of ten files each are built side by side.
+      const c = changes(
+        Array.from({ length: 100 }, (_, i): [string, FileChange] => [
+          `wide/d${i % 10}/f${i}.ts`,
+          { content: `export const n = ${i};\n` },
+        ]),
+      );
+      const r = await buildCloneFreeCommit(repo, { ...input(base, baseTree, c), maxObjects: 5 });
+      expect(!r.success && r.error.code).toBe("PUSH_TOO_LARGE");
+      // Once one folder trips the limit, each sibling finishes at most the
+      // encode it was awaiting and keeps nothing: far fewer than 100 encodes.
+      expect(vi.mocked(blobObject).mock.calls.length).toBeLessThanOrEqual(5 + 10);
+    });
+
+    it("refuses budget options that are not whole positive numbers", async () => {
+      const { repo, base, baseTree } = await setup();
+      const c = changes([["a", { content: "1" }]]);
+      for (const bad of [
+        { maxObjects: Number.NaN },
+        { maxObjects: 0 },
+        { maxObjects: 2.5 },
+        { maxRequestBytes: Number.NaN },
+        { maxRequestBytes: Number.POSITIVE_INFINITY },
+        { maxRequestBytes: -1 },
+      ]) {
+        const r = await buildCloneFreeCommit(repo, { ...input(base, baseTree, c), ...bad });
+        expect(r.success, JSON.stringify(bad)).toBe(false);
+        expect(!r.success && r.error.message).toMatch(/must be a whole number of at least 1/);
+      }
+      expect(blobObject).not.toHaveBeenCalled();
+    });
+
     it("never raises the caps above Artifacts' limits", async () => {
       const { repo, base, baseTree } = await setup();
       const mib = new Uint8Array(1024 * 1024);

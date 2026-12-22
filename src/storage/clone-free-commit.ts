@@ -244,8 +244,24 @@ function stop(built: Built, error: AppError): never {
   throw built.stopped;
 }
 
+/**
+ * A budget option as a whole number from 1 up to the Artifacts limit. NaN,
+ * infinities, fractions and non-positive values are refused rather than
+ * clamped, since `Math.min(NaN, limit)` is NaN and every `>` check against it
+ * is false.
+ */
+function budget(name: string, value: number, limit: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    refuse(`${name} must be a whole number of at least 1`);
+  }
+  return Math.min(value, limit);
+}
+
 /** Add a new object, refusing as soon as the push (with its commit) passes the object limit. */
 function addObject(built: Built, type: "blob" | "tree", object: GitObject): void {
+  // A sibling folder may have tripped a budget while this one was awaiting its
+  // encode: keep nothing more once the build has stopped.
+  if (built.stopped) throw built.stopped;
   if (built.objects.has(object.oid)) return;
   built.objects.set(object.oid, { type, object });
   if (built.objects.size + 1 > built.maxObjects) {
@@ -450,11 +466,13 @@ export async function buildCloneFreeCommit(
     }
     if (!OID_RE.test(input.base.tree)) refuse("the base tree must be a 40-character oid");
     if (!isBranchRef(input.ref)) refuse(`not a branch ref: ${input.ref}`);
-    const maxBytes = Math.min(
+    const maxBytes = budget(
+      "maxRequestBytes",
       input.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES,
       ARTIFACTS_PUSH_LIMIT_BYTES,
     );
-    const maxObjects = Math.min(
+    const maxObjects = budget(
+      "maxObjects",
       input.maxObjects ?? ARTIFACTS_PUSH_OBJECT_LIMIT,
       ARTIFACTS_PUSH_OBJECT_LIMIT,
     );
