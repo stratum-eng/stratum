@@ -48,10 +48,11 @@
  * inline` is the old ceiling, 120 seconds a call, for comparing with rows
  * measured before. The summary and the results file name the budget used.
  *
- * Under the summary, two lines say whether the run meets the launch bars
- * (SI-217, thresholds in launch-bar.json): recall placed on the bar set and
- * the median cost per review. `--launch-bar` makes the run exit 1 when either
- * fails or can't be told (no price, no bar cases), for scripted comparisons.
+ * Under the summary, two lines give recall placed on the bar set, for
+ * information, and whether the run meets the launch bar (SI-217, threshold in
+ * launch-bar.json): the median cost per review. Recall is not a launch bar
+ * (product decision, Dec 22, 2026, SI-413). `--launch-bar` makes the run exit 1
+ * when the cost bar fails or can't be told (no price), for scripted comparisons.
  * Every run then prints its row for the launch-bar history (SI-232),
  * docs/developer/launch-bar-runs.md, ready to paste; `--record` appends it to
  * that file.
@@ -191,7 +192,7 @@ type Args = ReviewerArgs & {
   cases: string[];
   concurrency?: number;
   explain?: boolean;
-  /** Exit 1 unless both launch bars pass (SI-217). */
+  /** Exit 1 unless the launch bar, the cost bar, passes (SI-217, SI-413). */
   launchBar?: boolean;
   /** Append the run's row to the launch-bar history (SI-232). */
   record?: boolean;

@@ -1,6 +1,7 @@
 /**
- * `npm run launch-bar:status`: the recall bar and the cost bar in one table
- * (SI-321). The rules are in scripts/launch-bar-status.ts.
+ * `npm run launch-bar:status`: the cost bar, with recall and precision for
+ * information, in one table (SI-321, SI-413). The rules are in
+ * scripts/launch-bar-status.ts.
  *
  *   npm run launch-bar:status [-- --token-file <path>] [--runs <path>]
  *
@@ -23,8 +24,8 @@ import process from "node:process";
 import { LAUNCH_BAR } from "../tests/review-eval/launch-bar";
 import { LAUNCH_BAR_RUNS_PATH } from "../tests/review-eval/launch-bar-record";
 import {
-  type ProductionRead,
   launchBarStatus,
+  type ProductionRead,
   parseLaunchBarRuns,
   readProductionCost,
   renderLaunchBarStatus,

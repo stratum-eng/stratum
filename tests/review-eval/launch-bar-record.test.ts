@@ -43,6 +43,11 @@ function cells(row: string): string[] {
 }
 
 describe("the launch-bar row", () => {
+  it("names the recall column as information, not a bar", () => {
+    expect(LAUNCH_BAR_COLUMNS).toContain("Recall (info)");
+    expect(LAUNCH_BAR_COLUMNS).not.toContain("Recall bar");
+  });
+
   it("has every column, in the header's order", () => {
     const row = cells(launchBarRow(run()));
     expect(row).toHaveLength(LAUNCH_BAR_COLUMNS.length);
@@ -55,7 +60,7 @@ describe("the launch-bar row", () => {
       "0.75 (9.0 of 12)",
       "$0.0123",
       "$0.0141",
-      "fail",
+      "info",
       "pass",
     ]);
   });
@@ -77,7 +82,7 @@ describe("the launch-bar row", () => {
     );
     expect(row[4]).toBe("3");
     expect(row[5]).toBe("0.80 (9.6 of 12; rounds 0.67 to 0.92)");
-    expect(row[8]).toBe("fail");
+    expect(row[8]).toBe("info");
   });
 
   it('says "no price" for a model with no price, and the cost bar is unknown', () => {
@@ -97,7 +102,7 @@ describe("the launch-bar row", () => {
     );
     expect(row[6]).toBe("no price");
     expect(row[7]).toBe("no price");
-    expect(row[8]).toBe("pass");
+    expect(row[8]).toBe("info");
     expect(row[9]).toBe("unknown");
   });
 
@@ -116,7 +121,8 @@ describe("the launch-bar row", () => {
       ),
     );
     expect(none[5]).toBe("no bar cases");
-    expect(none[8]).toBe("unknown");
+    expect(none[8]).toBe("info");
+    expect(none[9]).toBe("pass");
     const partial = cells(
       launchBarRow(
         run({
@@ -130,7 +136,7 @@ describe("the launch-bar row", () => {
       ),
     );
     expect(partial[5]).toBe("0.75 (3.0 of 4, 5 bar cases left out)");
-    expect(partial[8]).toBe("unknown");
+    expect(partial[8]).toBe("info");
   });
 
   it("keeps a reviewer name with a pipe or a line break inside its one cell", () => {
@@ -172,8 +178,9 @@ describe("recording", () => {
     const text = readFileSync(path, "utf8");
     expect(text.startsWith(launchBarRunsHeader())).toBe(true);
     expect(text).toContain("tests/review-eval/launch-bar.json");
-    expect(text).toContain("at least 83%");
-    expect(text).toContain("under $0.06 per review");
+    expect(text).toContain("is cost only: a median under\n$0.06 per review");
+    expect(text).toContain("Recall is not a launch bar (product decision, Dec 22, 2026)");
+    expect(text).not.toMatch(/at least \d+%/);
     expect(text).toContain(`| ${LAUNCH_BAR_COLUMNS.join(" | ")} |`);
     expect(text.endsWith(`${row}\n`)).toBe(true);
   });

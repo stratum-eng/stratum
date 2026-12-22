@@ -1,7 +1,8 @@
 /**
  * The launch-bar history (SI-232): one row per recorded run in
  * docs/developer/launch-bar-runs.md, so how the reviewer trends against the
- * launch bars across models, prompts and budgets is in one place.
+ * cost bar, and its recall for information, across models, prompts and
+ * budgets is in one place.
  *
  * Every run prints its row under the launch-bar lines, ready to paste.
  * `--record` also appends it to the file, creating the file with its header
@@ -22,13 +23,21 @@ export const LAUNCH_BAR_COLUMNS = [
   "Bar recall placed",
   "Median $/review",
   "Mean $/review",
-  "Recall bar",
+  "Recall (info)",
   "Cost bar",
 ] as const;
 
-/** The file's opening: what the bars are, where they live, and the table's header. */
+/**
+ * The name the "Recall (info)" column had while recall was a launch bar
+ * (before Dec 22, 2026). A history whose table still has it is read the same.
+ */
+export const LEGACY_RECALL_COLUMN = "Recall bar";
+
+/** What a new row puts in the "Recall (info)" column: recall passes or fails nothing. */
+export const RECALL_INFO_CELL = "info";
+
+/** The file's opening: what the bar is, where it lives, and the table's header. */
 export function launchBarRunsHeader(thresholds: LaunchBarThresholds = LAUNCH_BAR): string {
-  const needed = Math.round(thresholds.minBarRecallPlaced * 100);
   const cases = [...BAR_PRS].sort((a, b) => a - b);
   return [
     "# Launch-bar runs",
@@ -36,13 +45,14 @@ export function launchBarRunsHeader(thresholds: LaunchBarThresholds = LAUNCH_BAR
     "One row per review eval run recorded with `npm run eval:review -- --launch-bar --record`",
     "(see [Review evals](review-evals.md)). Newest at the bottom; earlier rows are never rewritten.",
     "",
-    "The launch bars, from `tests/review-eval/launch-bar.json`:",
+    "The launch bar, from `tests/review-eval/launch-bar.json`, is cost only: a median under",
+    `$${thresholds.maxMedianDollarsPerReview.toFixed(2)} per review. The bar reads \`unknown\` when the model has no price.`,
     "",
-    `- **Recall:** at least ${needed}% of the bar set's expected findings placed at the right spot, the mean`,
-    `  of the rounds. The bar set is the #${cases[0]} to #${cases.at(-1)} cases.`,
-    `- **Cost:** a median under $${thresholds.maxMedianDollarsPerReview.toFixed(2)} per review.`,
-    "",
-    "A bar reads `unknown` when the run can't say: no price for the model, or bar cases left out.",
+    "Recall is not a launch bar (product decision, Dec 22, 2026). It is still measured and recorded,",
+    "for information: the share of the bar set's expected findings placed at the right spot, the mean",
+    `of the rounds. The bar set is the #${cases[0]} to #${cases.at(-1)} cases. The "Recall (info)" column held the`,
+    `recall bar's verdict while recall was a bar; rows recorded since read \`${RECALL_INFO_CELL}\`, and earlier rows`,
+    "keep the verdict as recorded.",
     "",
     "Before asking for a run, run `npm run eval:review -- --launch-bar --estimate` with the run's flags",
     "less `--record`, and quote the low and high figures it prints. It calls no model.",
@@ -156,7 +166,7 @@ export function launchBarRow(run: LaunchBarRun): string {
     recallCell(run),
     dollarsCell(run.medianDollars),
     dollarsCell(run.meanDollars),
-    run.verdict.recall.outcome,
+    RECALL_INFO_CELL,
     run.verdict.cost.outcome,
   ].map(cell);
   return `| ${cells.join(" | ")} |`;

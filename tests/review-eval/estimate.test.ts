@@ -657,6 +657,8 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
       "| 2026-12-13 | 456 | workers-ai x | job | 3 | 0.6 | no price | no price | fail | unknown |",
       "| short | row |",
       "| 2026-12-14 | 789 | workers-ai y | job | 3 | 0.6 | $0.0200 | $0.0300 | fail | pass",
+      // Since Dec 22, 2026 the recall column is information only (SI-413).
+      "| 2026-12-23 | abd | workers-ai z | job | 3 | 0.1 | $0.0040 | $0.0050 | info | pass |",
     ].join("\n");
     expect(priorFromHistory(history, "workers-ai m")).toEqual({
       source: "launch-bar history (2026-12-12)",
@@ -667,6 +669,11 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
       source: "launch-bar history (2026-12-13)",
     });
     expect(priorFromHistory(history, "workers-ai nobody")).toBeUndefined();
+    expect(priorFromHistory(history, "workers-ai z")).toEqual({
+      source: "launch-bar history (2026-12-23)",
+      meanDollars: 0.005,
+      medianDollars: 0.004,
+    });
     // A row someone pasted without its closing bar still reads.
     expect(priorFromHistory(history, "workers-ai y")).toEqual({
       source: "launch-bar history (2026-12-14)",
