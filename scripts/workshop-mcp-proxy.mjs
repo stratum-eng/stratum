@@ -526,8 +526,9 @@ export function skippedFor(body) {
  * The relay's claim gate for one run's issue: `check()` re-checks and, the
  * first time the issue is found taken, writes the scoreboard line; after that
  * it stays taken without asking again. The line is written once: not when the
- * scoreboard already has as many skipped lines for the issue as started lines
- * (at least one), by the same author. It names the newest started line for the
+ * same author's skipped lines already give back every started line for the
+ * issue, counted as `startedToday` counts them (or, with no start today, when
+ * one skipped line is there already). It names the newest started line for the
  * issue that no skipped line names yet, so two relays that read at the same
  * moment and both write name the same start, and `startedToday` gives it back
  * once (SI-346).
@@ -548,12 +549,17 @@ export function claimGate({ stratum, issue, scoreboard, log = () => {} }) {
           ours.filter((comment) => markedIssue(comment.body, marker) === issue);
         const skipped = lines(SKIPPED_MARKER);
         const started = lines(STARTED_MARKER);
-        if (skipped.length >= Math.max(1, started.length)) return;
-        const named = new Set(skipped.map((comment) => skippedFor(comment.body)));
+        // A resume (no start today) writes one line, which gives nothing back.
+        if (started.length === 0 && skipped.length > 0) return;
+        // The same count as `startedToday`: each named start is given back
+        // once, and each line that names none gives back one more.
+        const named = new Set(skipped.map((comment) => skippedFor(comment.body)).filter(Boolean));
+        const unnamed = skipped.filter((comment) => skippedFor(comment.body) === null).length;
         const open = started.filter(
-          (comment) => typeof comment.id === "string" && !named.has(comment.id),
+          (comment) => !(typeof comment.id === "string" && named.has(comment.id)),
         );
-        startedId = open.at(-1)?.id ?? null;
+        if (started.length > 0 && open.length - unnamed <= 0) return;
+        startedId = open.filter((comment) => typeof comment.id === "string").at(-1)?.id ?? null;
       } catch {
         // Can't tell: write it, naming no start. A second line for one start gives back nothing more.
       }

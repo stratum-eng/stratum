@@ -675,6 +675,33 @@ describe("the agent job checks the claim again (SI-338)", () => {
     expect(startedToday(fake.state.comments, "usr_owner")).toBe(1);
   });
 
+  it("still writes for a later start after two lines named an earlier one (SI-346)", async () => {
+    const fake = fakeStratum({
+      issue: ownerIssue(274, { labels: [BUILDER_CLAIMED_LABEL] }),
+      comments: [
+        { id: "icm_a", body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" },
+        { id: "icm_s1", body: skippedLine(274, ["x"], "icm_a"), authorId: "usr_owner" },
+        { id: "icm_s2", body: skippedLine(274, ["x"], "icm_a"), authorId: "usr_owner" },
+        { id: "icm_b", body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" },
+      ],
+    });
+    await expect(start(fake)).rejects.toThrow();
+    expect(fake.state.posted.map(skippedFor)).toEqual(["icm_b"]);
+    expect(startedToday(fake.state.comments, "usr_owner")).toBe(0);
+  });
+
+  it("writes nothing more when older lines that name no start give back every start", async () => {
+    const fake = fakeStratum({
+      issue: ownerIssue(274, { labels: [BUILDER_CLAIMED_LABEL] }),
+      comments: [
+        { id: "icm_a", body: `${STARTED_MARKER} SI-274 (x)`, authorId: "usr_owner" },
+        { id: "icm_s1", body: skippedLine(274, ["x"]), authorId: "usr_owner" },
+      ],
+    });
+    await expect(start(fake)).rejects.toThrow();
+    expect(fake.state.posted).toEqual([]);
+  });
+
   it("refuses a batch that calls a gated tool as a whole", async () => {
     const fake = fakeStratum({ issue: ownerIssue(274) });
     const server = await start(fake);
