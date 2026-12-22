@@ -38,6 +38,35 @@ export interface OrgTokenLifetimeChange {
   at: string;
 }
 
+/**
+ * A change to the org's "Require SSO for verified domains" setting, or a
+ * break-glass sign-in by its owner (SI-411), from the audit log.
+ */
+export interface OrgSsoChange {
+  kind: "on" | "off" | "break_glass";
+  /**
+   * Who made the change, or the owner who signed in. Absent when Stratum
+   * itself turned the requirement off (the connection had changed).
+   */
+  actorId?: string;
+  at: string;
+  /** Set when the requirement was turned off because the connection changed. */
+  reason?: "connection_disabled" | "connection_deleted" | "domains_changed" | "connection_changed";
+}
+
+const SSO_CHANGE_TEXT: Record<OrgSsoChange["kind"], string> = {
+  on: "required single sign-on for the verified domains",
+  off: "stopped requiring single sign-on",
+  break_glass: "signed in with an email link instead of single sign-on (break-glass)",
+};
+
+const SSO_STOP_REASON_TEXT: Record<NonNullable<OrgSsoChange["reason"]>, string> = {
+  connection_disabled: "by disabling the SSO connection",
+  connection_deleted: "by deleting the SSO connection",
+  domains_changed: "by changing the SSO connection's domains",
+  connection_changed: "because the SSO connection changed after it was turned on",
+};
+
 /** The feed's filters, already checked against the org's projects and the known types. */
 export interface OrgActivityFilters {
   project?: string;
@@ -67,6 +96,8 @@ interface OrgActivityPageProps {
   policyChanges?: OrgPolicyChange[];
   /** The latest changes to the org's maximum API token lifetime, newest first (SI-403). */
   tokenLifetimeChanges?: OrgTokenLifetimeChange[];
+  /** The latest single sign-on requirement changes and break-glass sign-ins (SI-411). */
+  ssoChanges?: OrgSsoChange[];
 }
 
 /** The page's address with these filters and cursor, leaving out what is unset. */
@@ -104,6 +135,7 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
   paged,
   policyChanges = [],
   tokenLifetimeChanges = [],
+  ssoChanges = [],
 }) => {
   const byId = new Map(projects.map((project) => [project.id, project]));
   const contextFor = (event: EventRecord): ActivityContext => {
@@ -172,6 +204,31 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
           {isAdmin && (
             <p class="settings-help">
               <a href={`/orgs/${org.slug}/settings#token-lifetime`}>See the security settings</a>
+            </p>
+          )}
+        </div>
+      )}
+
+      {ssoChanges.length > 0 && (
+        <div class="card" id="sso-required-changes">
+          <h2>Single sign-on</h2>
+          <ul class="org-policy-changes">
+            {ssoChanges.map((entry) => (
+              <li key={`${entry.at}-${entry.actorId ?? "stratum"}-${entry.kind}`}>
+                {entry.actorId !== undefined ? (
+                  <ActorName type="user" id={entry.actorId} names={actors} />
+                ) : (
+                  "Stratum"
+                )}{" "}
+                {SSO_CHANGE_TEXT[entry.kind]}
+                {entry.reason !== undefined ? ` ${SSO_STOP_REASON_TEXT[entry.reason]}` : ""}{" "}
+                <Timestamp iso={entry.at} />
+              </li>
+            ))}
+          </ul>
+          {isAdmin && (
+            <p class="settings-help">
+              <a href={`/orgs/${org.slug}/settings#sso-required`}>See the security settings</a>
             </p>
           )}
         </div>

@@ -785,6 +785,7 @@ describe("passkeys as a second factor", () => {
         requireSecondFactor: true,
         ipAllowlist: [],
         maxTokenLifetimeDays: null,
+        requireSsoForVerifiedDomains: false,
       });
       expect(auditActions(raw)).toContain("org.second_factor_policy_changed");
       // Org-scoped, so it shows up in the org's own audit log (#255).
@@ -801,6 +802,7 @@ describe("passkeys as a second factor", () => {
         requireSecondFactor: true,
         ipAllowlist: [],
         maxTokenLifetimeDays: null,
+        requireSsoForVerifiedDomains: false,
         secondFactorImpact: { members: 0, apiTokens: 0, agents: 0, oauthGrants: 0, accountKeys: 2 },
       });
     });

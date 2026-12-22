@@ -183,6 +183,12 @@ interface PickerPageOptions {
   identifier?: string;
   redirectTo?: string | null;
   status?: 200 | 404 | 429;
+  /**
+   * Show the "use single sign-on" page for this org (SI-411) instead of the
+   * picker: where a refused sign-in or an ended session is sent. The slug is
+   * the org's stored one, never the request's.
+   */
+  ssoFor?: { slug: string };
 }
 
 /** The SSO picker page, styled to match src/routes/login.tsx (shared /ui.css tokens). */
@@ -190,7 +196,7 @@ function renderPickerPage(
   c: SsoContext,
   opts: PickerPageOptions = {},
 ): Response | Promise<Response> {
-  const { error, identifier = "", redirectTo = null, status = 200 } = opts;
+  const { error, identifier = "", redirectTo = null, status = 200, ssoFor } = opts;
   return c.html(
     <html lang="en">
       <head>
@@ -372,50 +378,71 @@ function renderPickerPage(
           </a>
         </nav>
         <main class="auth-container">
-          <div class="auth-card">
-            <div class="auth-header">
-              <h1 class="auth-title">Single sign-on</h1>
-              <p class="auth-subtitle">
-                Sign in with your organization's identity provider. Enter your organization name or
-                your work email address.
-              </p>
-            </div>
-
-            {error && <div class="alert alert-error">{error}</div>}
-
-            <form action="/auth/sso" method="get">
-              <div class="form-group">
-                <label class="form-label" for="identifier">
-                  Organization or work email
-                </label>
-                <input
-                  class="form-input"
-                  type="text"
-                  id="identifier"
-                  name="identifier"
-                  placeholder="acme or you@acme.com"
-                  value={identifier}
-                  required
-                  autoComplete="email"
-                />
+          {ssoFor !== undefined ? (
+            <div class="auth-card">
+              <div class="auth-header">
+                <h1 class="auth-title">Sign in with single sign-on</h1>
+                <p class="auth-subtitle">
+                  The organization <strong>{ssoFor.slug}</strong> signs its members in through its
+                  identity provider. If you were sent here after signing in another way, your
+                  organization requires single sign-on for your email address, and that sign-in
+                  method can't be used.
+                </p>
               </div>
-              {redirectTo && <input type="hidden" name="redirect_to" value={redirectTo} />}
-              <button type="submit" class="btn">
-                Continue
-              </button>
-            </form>
-
-            <div class="auth-help">
-              Your organization's administrator sets up single sign-on. If you're not sure whether
-              your organization uses it, ask your administrator.
+              <a class="btn" href={`/auth/sso/${encodeURIComponent(ssoFor.slug)}/start`}>
+                Continue with single sign-on
+              </a>
+              <div class="auth-help">
+                API tokens, agent tokens and connected apps keep working. If your identity provider
+                is unavailable, ask your organization's owner for help.
+              </div>
             </div>
+          ) : (
+            <div class="auth-card">
+              <div class="auth-header">
+                <h1 class="auth-title">Single sign-on</h1>
+                <p class="auth-subtitle">
+                  Sign in with your organization's identity provider. Enter your organization name
+                  or your work email address.
+                </p>
+              </div>
 
-            <div class="auth-footer">
-              <p class="auth-footer-text">
-                Prefer email? <a href="/auth/login">Sign in with a magic link</a>
-              </p>
+              {error && <div class="alert alert-error">{error}</div>}
+
+              <form action="/auth/sso" method="get">
+                <div class="form-group">
+                  <label class="form-label" for="identifier">
+                    Organization or work email
+                  </label>
+                  <input
+                    class="form-input"
+                    type="text"
+                    id="identifier"
+                    name="identifier"
+                    placeholder="acme or you@acme.com"
+                    value={identifier}
+                    required
+                    autoComplete="email"
+                  />
+                </div>
+                {redirectTo && <input type="hidden" name="redirect_to" value={redirectTo} />}
+                <button type="submit" class="btn">
+                  Continue
+                </button>
+              </form>
+
+              <div class="auth-help">
+                Your organization's administrator sets up single sign-on. If you're not sure whether
+                your organization uses it, ask your administrator.
+              </div>
+
+              <div class="auth-footer">
+                <p class="auth-footer-text">
+                  Prefer email? <a href="/auth/login">Sign in with a magic link</a>
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </main>
         <SourceFooter />
       </body>
@@ -472,6 +499,29 @@ app.get("/", async (c) => {
   if (redirectTo) params.set("redirect_to", redirectTo);
   const query = params.toString();
   return c.redirect(`/auth/sso/${orgResult.data.slug}/start${query ? `?${query}` : ""}`);
+});
+
+// GET /auth/sso/:slug/required — where a sign-in refused, or a session ended,
+// by an org's "Require SSO for verified domains" (SI-411) is sent. Answers
+// exactly as /start does for a slug with no usable connection (the generic
+// 404), and its text is the same whether or not the org requires SSO, so it
+// tells a visitor nothing /auth/sso does not. The button is built from the
+// connection's org slug, never from the request.
+app.get("/:slug/required", async (c) => {
+  const unconfigured = ssoUnconfigured(c);
+  if (unconfigured) return unconfigured;
+
+  const logger = requestLogger(c);
+  const slug = c.req.param("slug");
+  const connectionResult = await getSsoConnectionByOrgSlug(c.env.DB, logger, slug);
+  if (!connectionResult.success || !loginUsable(connectionResult.data)) {
+    return renderPickerPage(c, { error: NO_CONNECTION_MESSAGE, status: 404 });
+  }
+  const orgResult = await getOrg(c.env.DB, logger, connectionResult.data.orgId);
+  if (!orgResult.success) {
+    return renderPickerPage(c, { error: NO_CONNECTION_MESSAGE, status: 404 });
+  }
+  return renderPickerPage(c, { ssoFor: { slug: orgResult.data.slug } });
 });
 
 // GET /auth/sso/:slug/start — begin the authorization-code + PKCE flow.
@@ -1012,6 +1062,9 @@ app.get("/callback", async (c) => {
     // /start, but a DB value must not be trusted as a redirect target.
     redirectTo: validateRedirectTo(loginState.redirectTo) ?? "/",
     ssoOrgId: connection.orgId,
+    // The IdP's email: checked with the account's own against every org that
+    // requires SSO (SI-411). This org's own requirement is met by this sign-in.
+    assertedEmail: extraction.claims.email,
     // Org-scoped (#255): the sign-in shows up in this org's own audit log.
     auditOrgId: connection.orgId,
     auditDetail: { orgId: connection.orgId },

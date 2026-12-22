@@ -174,6 +174,14 @@ export type AuditAction =
   // lifetime (SI-403). Records the new limit and the previous one (null for
   // off) and how (`via`: page or api).
   | "org.token_lifetime_changed"
+  // An org admin turned "Require SSO for verified domains" on or off (SI-411),
+  // or the SSO admin routes turned it off because the connection was
+  // disabled, deleted or re-domained (`via: "connection"`, with `reason`).
+  // Records the new value and the previous one and how.
+  | "org.sso_required_changed"
+  // The org's owner signed in by magic link while the org requires SSO
+  // (SI-411 break-glass). One entry per sign-in; the owner is emailed too.
+  | "org.sso_break_glass_sign_in"
   | "org.ip_access_denied"
   // GitHub issue import (#421): copies a repository's issues into the project
   // using the instance's GitHub credential, so who started one is recorded.

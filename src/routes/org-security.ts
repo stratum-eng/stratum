@@ -4,6 +4,13 @@ import {
   ipAllowedByList,
   validateIpAllowlistInput,
 } from "../services/org-ip-allowlist";
+import {
+  noActiveConnectionMessage,
+  readOrgSsoRequiredInForce,
+  type SsoConnectionState,
+  ssoConnectionState,
+  writeOrgSsoRequired,
+} from "../services/org-sso-required";
 import { tokenLifetimeImpactFor, writeOrgTokenLifetime } from "../services/org-token-lifetime";
 import { recordAudit } from "../storage/audit";
 import {
@@ -42,6 +49,12 @@ import { badRequest, forbidden, internalError, notFound, ok } from "../utils/res
  *   token that can reach the org must expire within that many days of its
  *   creation. Kept in KV, not on the org row. Enforced in authz and
  *   `orgTokenLifetimeMiddleware`; see src/services/org-token-lifetime.ts.
+ * - `requireSsoForVerifiedDomains` (SI-411): browser sign-in for an address on
+ *   one of the org's verified SSO domains must go through the org's IdP. Can
+ *   be turned on only while the org's OIDC connection is enabled with verified
+ *   domains (409 `SSO_CONNECTION_NOT_ACTIVE` otherwise). Kept in KV. Enforced
+ *   at every browser sign-in and session use; see
+ *   src/services/org-sso-required.ts.
  *
  * Any member may read the policy (they are subject to it); only an org admin
  * or the owner may change it.
@@ -104,11 +117,13 @@ function policyBody(org: {
   requireSecondFactor: boolean;
   ipAllowlist: string[];
   maxTokenLifetimeDays: TokenLifetimeDays | null;
+  requireSsoForVerifiedDomains: boolean;
 }) {
   return {
     requireSecondFactor: org.requireSecondFactor,
     ipAllowlist: org.ipAllowlist,
     maxTokenLifetimeDays: org.maxTokenLifetimeDays,
+    requireSsoForVerifiedDomains: org.requireSsoForVerifiedDomains,
   };
 }
 
@@ -118,6 +133,9 @@ app.get("/:slug/security", async (c) => {
   const lifetime = await getOrgTokenLifetime(c.env.STATE, ctx.org.id, ctx.logger);
   if (!lifetime.success) return internalError("Could not read the token lifetime limit");
   const maxTokenLifetimeDays = lifetime.data?.maxDays ?? null;
+  const ssoRequired = await readOrgSsoRequiredInForce(c.env, ctx.logger, ctx.org.id);
+  if (!ssoRequired.success) return internalError("Could not read the single sign-on requirement");
+  const requireSsoForVerifiedDomains = ssoRequired.data;
   // Admins only: the counts describe other members' credentials.
   const impact = ctx.isAdmin ? await secondFactorImpactFor(c, ctx.org, ctx.logger) : undefined;
   const lifetimeImpact =
@@ -125,7 +143,7 @@ app.get("/:slug/security", async (c) => {
       ? await tokenLifetimeImpactFor(c.env, ctx.org, maxTokenLifetimeDays, ctx.logger)
       : undefined;
   return ok({
-    ...policyBody({ ...ctx.org, maxTokenLifetimeDays }),
+    ...policyBody({ ...ctx.org, maxTokenLifetimeDays, requireSsoForVerifiedDomains }),
     ...(impact !== undefined ? { secondFactorImpact: impact } : {}),
     ...(lifetimeImpact !== undefined ? { tokenLifetimeImpact: lifetimeImpact } : {}),
   });
@@ -136,6 +154,7 @@ interface PolicyUpdate {
   ipAllowlist?: unknown;
   allowSelfLockout?: unknown;
   maxTokenLifetimeDays?: unknown;
+  requireSsoForVerifiedDomains?: unknown;
 }
 
 /** The body's `maxTokenLifetimeDays`: null or "off" turns the limit off. */
@@ -165,11 +184,18 @@ app.put("/:slug/security", async (c) => {
   if (
     body.requireSecondFactor === undefined &&
     body.ipAllowlist === undefined &&
-    body.maxTokenLifetimeDays === undefined
+    body.maxTokenLifetimeDays === undefined &&
+    body.requireSsoForVerifiedDomains === undefined
   ) {
     return badRequest(
-      "Provide requireSecondFactor (boolean), ipAllowlist (array) and/or maxTokenLifetimeDays (30, 90, 365 or null)",
+      "Provide requireSecondFactor (boolean), ipAllowlist (array), maxTokenLifetimeDays (30, 90, 365 or null) and/or requireSsoForVerifiedDomains (boolean)",
     );
+  }
+  if (
+    body.requireSsoForVerifiedDomains !== undefined &&
+    typeof body.requireSsoForVerifiedDomains !== "boolean"
+  ) {
+    return badRequest("requireSsoForVerifiedDomains must be a boolean");
   }
   if (body.requireSecondFactor !== undefined && typeof body.requireSecondFactor !== "boolean") {
     return badRequest("requireSecondFactor must be a boolean");
@@ -190,6 +216,23 @@ app.put("/:slug/security", async (c) => {
     const stored = await getOrgTokenLifetime(c.env.STATE, org.id, logger);
     if (!stored.success) return internalError("Could not read the token lifetime limit");
     currentMaxTokenLifetime = stored.data?.maxDays ?? null;
+  }
+
+  // Require SSO (SI-411): read, and checked against the connection, before any
+  // write, so a refusal changes nothing.
+  const requireSso =
+    typeof body.requireSsoForVerifiedDomains === "boolean"
+      ? body.requireSsoForVerifiedDomains
+      : undefined;
+  let currentRequireSso = false;
+  if (requireSso === undefined) {
+    const stored = await readOrgSsoRequiredInForce(c.env, logger, org.id);
+    if (!stored.success) return internalError("Could not read the single sign-on requirement");
+    currentRequireSso = stored.data;
+  } else if (requireSso) {
+    const state = await ssoConnectionState(c.env, logger, org.id);
+    if (state === null) return internalError("Could not read the SSO connection");
+    if (state !== "active") return ssoConnectionNotActive(c, state);
   }
 
   let ipAllowlist: string[] | undefined;
@@ -236,6 +279,23 @@ app.put("/:slug/security", async (c) => {
           409,
         );
       }
+    }
+  }
+
+  // Every check is done. The SSO requirement is written FIRST: it is the one
+  // write that can still be refused (its connection may have changed since the
+  // check above), so a 409 or 500 from it means nothing else was written.
+  if (requireSso !== undefined) {
+    const written = await writeOrgSsoRequired(c.env, logger, {
+      org,
+      actorId: userId,
+      required: requireSso,
+      via: "api",
+    });
+    if (written.outcome === "failed") return internalError(written.message);
+    // The connection changed between the check above and the write.
+    if (written.outcome === "no_active_connection") {
+      return ssoConnectionNotActive(c, written.state);
     }
   }
 
@@ -291,8 +351,21 @@ app.put("/:slug/security", async (c) => {
       requireSecondFactor: required ?? org.requireSecondFactor,
       ipAllowlist: ipAllowlist ?? org.ipAllowlist,
       maxTokenLifetimeDays,
+      requireSsoForVerifiedDomains: requireSso ?? currentRequireSso,
     }),
   );
 });
+
+/** 409: "Require SSO" needs an enabled connection with verified domains (SI-411). */
+function ssoConnectionNotActive(c: AppContext, state: SsoConnectionState): Response {
+  return c.json(
+    {
+      error: noActiveConnectionMessage(state),
+      code: "SSO_CONNECTION_NOT_ACTIVE",
+      connection: state,
+    },
+    409,
+  );
+}
 
 export { app as orgSecurityRouter };

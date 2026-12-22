@@ -26,6 +26,7 @@ import {
   OrgActivityPage,
   type OrgActivityProject,
   type OrgPolicyChange,
+  type OrgSsoChange,
   type OrgTokenLifetimeChange,
 } from "../ui/pages/org-activity";
 import { canReadProject, canWriteProject, credentialBindingFrom } from "../utils/authz";
@@ -172,6 +173,8 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
   // Its maximum API token lifetime (SI-403) is the org's own too, read the same way.
   const lifetimeChanges =
     before === undefined ? await orgTokenLifetimeChanges(c, logger, org.data.id) : [];
+  // As is its single sign-on requirement (SI-411), with each break-glass sign-in.
+  const ssoChanges = before === undefined ? await orgSsoChanges(c, logger, org.data.id) : [];
 
   const idsOf = (actorType: "user" | "agent") => [
     ...events.flatMap((e) =>
@@ -179,6 +182,9 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
     ),
     ...(actorType === "user" ? policyChanges.map((entry) => entry.actorId) : []),
     ...(actorType === "user" ? lifetimeChanges.map((entry) => entry.actorId) : []),
+    ...(actorType === "user"
+      ? ssoChanges.flatMap((entry) => (entry.actorId !== undefined ? [entry.actorId] : []))
+      : []),
   ];
   const changeIdsByProject = new Map<string, string[]>();
   for (const event of events) {
@@ -237,6 +243,7 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
       paged={before !== undefined}
       policyChanges={policyChanges}
       tokenLifetimeChanges={lifetimeChanges}
+      ssoChanges={ssoChanges}
     />,
   );
 }
@@ -294,4 +301,59 @@ async function orgTokenLifetimeChanges(
     if (entry.actorId === undefined || (value !== null && maxDays === null)) return [];
     return [{ maxDays, actorId: entry.actorId, at: entry.createdAt }];
   });
+}
+
+/**
+ * The latest changes to the org's "Require SSO for verified domains" setting
+ * (SI-411) and its owner's break-glass sign-ins, from its audit log, newest
+ * first: who, what and when. A failed read shows none rather than failing the
+ * feed.
+ */
+async function orgSsoChanges(
+  c: AppContext,
+  logger: Logger,
+  orgId: string,
+): Promise<OrgSsoChange[]> {
+  const [changed, breakGlass] = await Promise.all([
+    queryAuditLog(c.env.DB, logger, {
+      orgId,
+      action: "org.sso_required_changed",
+      limit: ORG_POLICY_CHANGES_SHOWN,
+    }),
+    queryAuditLog(c.env.DB, logger, {
+      orgId,
+      action: "org.sso_break_glass_sign_in",
+      limit: ORG_POLICY_CHANGES_SHOWN,
+    }),
+  ]);
+  const entries: OrgSsoChange[] = [];
+  if (changed.success) {
+    for (const entry of changed.data.entries) {
+      const required = entry.detail.requireSso;
+      if (typeof required !== "boolean") continue;
+      const reason = entry.detail.reason;
+      // Stratum turns it off itself, with no actor, only for a changed connection.
+      if (entry.actorId === undefined && reason !== "connection_changed") continue;
+      entries.push({
+        kind: required ? "on" : "off",
+        ...(entry.actorId !== undefined ? { actorId: entry.actorId } : {}),
+        at: entry.createdAt,
+        ...(reason === "connection_disabled" ||
+        reason === "connection_deleted" ||
+        reason === "domains_changed" ||
+        reason === "connection_changed"
+          ? { reason }
+          : {}),
+      });
+    }
+  }
+  if (breakGlass.success) {
+    for (const entry of breakGlass.data.entries) {
+      if (entry.actorId === undefined) continue;
+      entries.push({ kind: "break_glass", actorId: entry.actorId, at: entry.createdAt });
+    }
+  }
+  return entries
+    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+    .slice(0, ORG_POLICY_CHANGES_SHOWN);
 }

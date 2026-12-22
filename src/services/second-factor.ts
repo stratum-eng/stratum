@@ -3,13 +3,27 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { captureAuthCompleted } from "../analytics/auth";
 import type { AuthKind, AuthProvider } from "../analytics/events";
 import { recordAudit } from "../storage/audit";
-import { createSession, type SessionSecondFactor, sessionCreatedAtMs } from "../storage/sessions";
+import { BREAK_GLASS_SESSION_LIFETIME_MS } from "../storage/org-sso-required";
+import {
+  createSession,
+  deleteSession,
+  type SessionSecondFactor,
+  sessionCreatedAtMs,
+} from "../storage/sessions";
 import { countPasskeys, RECOVERY_CODE_COUNT, replaceRecoveryCodes } from "../storage/webauthn";
 import type { Env } from "../types";
 import { hashToken } from "../utils/crypto";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
+import {
+  auditSsoRequiredRefusal,
+  decideBrowserSignIn,
+  recordBreakGlassSignIn,
+  SSO_CHECK_UNAVAILABLE_PATH,
+  type SsoSignInDecision,
+  ssoRequiredPath,
+} from "./org-sso-required";
 
 /**
  * The browser sign-in funnel, and the second-factor gate inside it (#256).
@@ -20,6 +34,12 @@ import { err, ok, type Result } from "../utils/result";
  * parked in KV behind a short-lived, single-use token (cookie scoped to
  * `/auth/2fa`) and the browser is sent to the assertion page. Only a verified
  * passkey assertion, or an unused recovery code, turns it into a session.
+ *
+ * Both halves also apply an org's "Require SSO for verified domains" (SI-411,
+ * `services/org-sso-required.ts`): `completeBrowserSignIn` refuses before the
+ * passkey is asked for, and `mintBrowserSession` (the one place a browser
+ * session is minted) decides again, so a sign-in parked while the rule was
+ * off cannot finish after it was turned on.
  *
  * Keeping the half-signed-in state OUT of the sessions table is deliberate: a
  * "pending" session row is one forgotten check away from being a session, and
@@ -60,6 +80,13 @@ export interface BrowserSignIn {
   auditOrgId?: string;
   /** Funnel analytics, when the flow reports one. */
   analytics?: { kind: AuthKind; provider: AuthProvider };
+  /**
+   * The address the provider asserted for this sign-in (the magic link's
+   * address, GitHub's or Google's verified email, the IdP's email), when the
+   * flow has one. Checked with the account's own address against an org's
+   * "Require SSO for verified domains" (SI-411).
+   */
+  assertedEmail?: string;
 }
 
 interface PendingRecord {
@@ -87,6 +114,14 @@ export async function completeBrowserSignIn(
   logger: Logger,
   signIn: BrowserSignIn,
 ): Promise<Result<Response, AppError>> {
+  // An org requiring SSO (SI-411) refuses before the passkey is asked for, and
+  // `mintBrowserSession` asks again once it has been: the policy may change in
+  // between.
+  const decision = await ssoDecisionFor(c, logger, signIn);
+  if (decision.outcome === "refuse" || decision.outcome === "unavailable") {
+    return ok(c.redirect(ssoRefusalPath(decision)));
+  }
+
   const passkeys = await countPasskeys(c.env.DB, logger, signIn.userId);
   if (!passkeys.success) return err(passkeys.error);
 
@@ -116,7 +151,9 @@ export async function completeBrowserSignIn(
     return ok(c.redirect("/auth/2fa"));
   }
 
-  return issueBrowserSession(c, logger, signIn);
+  const minted = await mintCheckedSession(c, logger, signIn, decision);
+  if (!minted.success) return err(minted.error);
+  return ok(c.redirect(minted.data));
 }
 
 /** Mint the session, audit it, set the cookie, and redirect. */
@@ -132,6 +169,50 @@ export async function issueBrowserSession(
 }
 
 /**
+ * Judge a sign-in against an org's "Require SSO for verified domains"
+ * (SI-411), auditing a refusal in that org's log.
+ */
+async function ssoDecisionFor(
+  c: AppContext,
+  logger: Logger,
+  signIn: BrowserSignIn,
+): Promise<SsoSignInDecision> {
+  const decision = await decideBrowserSignIn(c.env, logger, {
+    userId: signIn.userId,
+    method: signIn.method,
+    ...(signIn.ssoOrgId !== undefined ? { ssoOrgId: signIn.ssoOrgId } : {}),
+    ...(signIn.assertedEmail !== undefined ? { assertedEmail: signIn.assertedEmail } : {}),
+  });
+  if (decision.outcome === "refuse") {
+    logger.warn("Sign-in refused: the org requires SSO for this account", {
+      userId: signIn.userId,
+      orgId: decision.org.id,
+      method: signIn.method,
+    });
+    await auditSsoRequiredRefusal(c, logger, {
+      userId: signIn.userId,
+      method: signIn.method,
+      org: decision.org,
+      via: "sign_in",
+    });
+  } else if (decision.outcome === "unavailable") {
+    logger.warn("Sign-in refused: the SSO requirement could not be checked", {
+      userId: signIn.userId,
+    });
+  }
+  return decision;
+}
+
+/** Where a refused sign-in goes: the org's SSO page, or "try again". */
+function ssoRefusalPath(
+  decision: Extract<SsoSignInDecision, { outcome: "refuse" | "unavailable" }>,
+): string {
+  return decision.outcome === "refuse"
+    ? ssoRequiredPath(decision.org.slug)
+    : SSO_CHECK_UNAVAILABLE_PATH;
+}
+
+/**
  * Mint the session, audit it, and set the cookie on `c`. Returns where the
  * browser should go next — the caller decides whether that is a redirect or a
  * JSON answer to a script (the passkey ceremony runs in `fetch`).
@@ -142,11 +223,62 @@ export async function mintBrowserSession(
   signIn: BrowserSignIn,
   secondFactor?: SessionSecondFactor,
 ): Promise<Result<string, AppError>> {
-  const sessionResult = await createSession(c.env.DB, signIn.userId, logger, signIn.rememberMe, {
+  return mintCheckedSession(
+    c,
+    logger,
+    signIn,
+    await ssoDecisionFor(c, logger, signIn),
+    secondFactor,
+  );
+}
+
+/**
+ * {@link mintBrowserSession} with the SSO decision already made. A refused
+ * sign-in mints nothing and answers where to go instead; a break-glass one is
+ * marked, audited and emailed once its session exists.
+ */
+async function mintCheckedSession(
+  c: AppContext,
+  logger: Logger,
+  signIn: BrowserSignIn,
+  decision: SsoSignInDecision,
+  secondFactor?: SessionSecondFactor,
+): Promise<Result<string, AppError>> {
+  if (decision.outcome === "refuse" || decision.outcome === "unavailable") {
+    return ok(ssoRefusalPath(decision));
+  }
+  // A break-glass session (SI-411) lives 12 hours whatever "remember me" said.
+  const breakGlass = decision.outcome === "break_glass";
+  const factors = {
     ...(secondFactor !== undefined ? { secondFactor } : {}),
     ...(signIn.ssoOrgId !== undefined ? { ssoOrgId: signIn.ssoOrgId } : {}),
-  });
+  };
+  const sessionResult = breakGlass
+    ? await createSession(
+        c.env.DB,
+        signIn.userId,
+        logger,
+        signIn.rememberMe,
+        factors,
+        BREAK_GLASS_SESSION_LIFETIME_MS,
+      )
+    : await createSession(c.env.DB, signIn.userId, logger, signIn.rememberMe, factors);
   if (!sessionResult.success) return err(sessionResult.error);
+
+  if (decision.outcome === "break_glass") {
+    const marked = await recordBreakGlassSignIn(c, logger, {
+      userId: signIn.userId,
+      org: decision.org,
+      sessionId: sessionResult.data.id,
+      expiresAt: sessionResult.data.expiresAt,
+    });
+    if (!marked) {
+      // Unmarked, the session would be ended on its first use: take it back
+      // now and say so, rather than hand out a cookie that cannot work.
+      await deleteSession(c.env.DB, sessionResult.data.id, signIn.userId, logger);
+      return err(new AppError("Failed to start a break-glass session", "STORAGE_ERROR", 500));
+    }
+  }
 
   await recordAudit(c.env.DB, logger, {
     action: "session.created",
@@ -167,7 +299,11 @@ export async function mintBrowserSession(
     httpOnly: true,
     secure: true,
     sameSite: "Lax",
-    maxAge: signIn.rememberMe ? THIRTY_DAYS_SECONDS : ONE_DAY_SECONDS,
+    maxAge: breakGlass
+      ? BREAK_GLASS_SESSION_LIFETIME_MS / 1000
+      : signIn.rememberMe
+        ? THIRTY_DAYS_SECONDS
+        : ONE_DAY_SECONDS,
     path: "/",
   });
   return ok(signIn.redirectTo);

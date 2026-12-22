@@ -6594,6 +6594,17 @@ paths:
         audited as `org.token_lifetime_changed`.
 
 
+        `requireSsoForVerifiedDomains` (SI-411) refuses browser sign-in other
+        than this org's SSO for addresses on its connection's verified domains,
+        and ends such accounts' other browser sessions on next use
+        (`401 SSO_REQUIRED` for an API call riding the cookie). API tokens,
+        agent tokens and OAuth grants are not affected; the owner keeps an
+        audited magic-link break-glass. Turning it on needs the connection to
+        be enabled with verified domains (`409 SSO_CONNECTION_NOT_ACTIVE`
+        otherwise, and nothing is saved). Stored in KV. Changes are audited as
+        `org.sso_required_changed`.
+
+
         Send any of the fields, alone or together.
       requestBody:
         required: true
@@ -6617,8 +6628,11 @@ paths:
         "409":
           description: >
             The acting admin has no passkey (code ADMIN_SECOND_FACTOR_REQUIRED),
-            or the IP allowlist excludes the caller's own address (code
-            IP_ALLOWLIST_SELF_LOCKOUT, with the `ip` seen)
+            the IP allowlist excludes the caller's own address (code
+            IP_ALLOWLIST_SELF_LOCKOUT, with the `ip` seen), or SSO is to be
+            required while the org's connection is not enabled with verified
+            domains (code SSO_CONNECTION_NOT_ACTIVE, with `connection`: none,
+            unverified or disabled)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -9879,11 +9893,16 @@ components:
         setAt: { type: string, format: date-time }
     OrgSecurityPolicy:
       type: object
-      required: [requireSecondFactor, ipAllowlist, maxTokenLifetimeDays]
+      required: [requireSecondFactor, ipAllowlist, maxTokenLifetimeDays, requireSsoForVerifiedDomains]
       properties:
         requireSecondFactor:
           type: boolean
           description: Members must sign in with a second factor (passkey, or this org's SSO)
+        requireSsoForVerifiedDomains:
+          type: boolean
+          description: >
+            Browser sign-in for addresses on the org's verified SSO domains must
+            go through the org's SSO (SI-411).
         maxTokenLifetimeDays:
           type: [integer, "null"]
           enum: [30, 90, 365, null]
@@ -9945,9 +9964,15 @@ components:
         - required: [requireSecondFactor]
         - required: [ipAllowlist]
         - required: [maxTokenLifetimeDays]
+        - required: [requireSsoForVerifiedDomains]
       properties:
         requireSecondFactor:
           type: boolean
+        requireSsoForVerifiedDomains:
+          type: boolean
+          description: >
+            Require SSO for the org's verified domains. `true` needs the org's
+            connection to be enabled with verified domains.
         maxTokenLifetimeDays:
           description: >
             30, 90 or 365 days, or `null` (or the string `"off"`) for no limit.

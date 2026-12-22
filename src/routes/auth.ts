@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { MAX_VERIFIED_EMAILS } from "../beta/signup-access";
+import { ssoRefusalForAssertedEmail } from "../services/org-sso-required";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { getIdentityByIssuerSubject, upsertIdentity } from "../storage/identities";
 import { deleteSession, getSession } from "../storage/sessions";
@@ -274,6 +275,16 @@ app.get("/github/callback", async (c) => {
 
   const githubId = String(githubUser.id);
 
+  // An org requiring SSO for the verified address GitHub asserts (SI-411):
+  // refused before the account is looked up, the GitHub id linked onto it, or
+  // a sign-up parked. The account's own address is checked again when the
+  // session would be minted (`completeBrowserSignIn`).
+  const ssoRefusal = await ssoRefusalForAssertedEmail(c, logger, {
+    emails: [verifiedEmail],
+    method: "github-oauth",
+  });
+  if (ssoRefusal !== undefined) return c.redirect(ssoRefusal);
+
   // A returning, already-linked user's credential is the GitHub account id
   // itself, so they are not locked out because GitHub currently lists no
   // verified address. That path only ever matches by id — it links and creates
@@ -364,6 +375,7 @@ app.get("/github/callback", async (c) => {
     method: "github-oauth",
     rememberMe: true,
     redirectTo: nextPath ?? remembered,
+    assertedEmail: signInEmail,
     // `signin`, never `signup`: a first-time GitHub identity was diverted to
     // the username step above and is counted there, once the account exists.
     analytics: { kind: "signin", provider: "github" },
@@ -483,6 +495,16 @@ app.get("/google/callback", async (c) => {
   // normalizes; identities.email is normalized the same way in storage.
   const googleEmail = googleUser.email?.trim().toLowerCase();
 
+  // An org requiring SSO for the verified address Google asserts (SI-411):
+  // refused before the identity is resolved, recorded or a sign-up parked. An
+  // unverified address proves nothing and is not checked here; the account's
+  // own address is checked when the session would be minted.
+  const ssoRefusal = await ssoRefusalForAssertedEmail(c, logger, {
+    emails: [googleUser.email_verified === true ? googleEmail : undefined],
+    method: "google-oauth",
+  });
+  if (ssoRefusal !== undefined) return c.redirect(ssoRefusal);
+
   // Resolve by the stable (issuer, sub) pair first — the identity persisted at
   // a prior login. The sub, not the email, is the credential for a returning
   // linked user (mirroring github_id-first above), so the verified-email
@@ -572,6 +594,7 @@ app.get("/google/callback", async (c) => {
     method: "google-oauth",
     rememberMe: true,
     redirectTo: consumed.next ?? remembered,
+    assertedEmail: identityEmail,
     // Reached only for an email that already has an account; a new Google
     // identity is diverted to the username step and counted there.
     analytics: { kind: "signin", provider: "google" },

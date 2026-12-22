@@ -42,10 +42,16 @@ reversible deactivation enforced at every credential path. See
 [CURRENT_CAPABILITIES.md](./CURRENT_CAPABILITIES.md) and
 [api/authentication.md](./api/authentication.md). Still open:
 
-- **SSO login enforcement toggle** — magic-link login still works for
-  corporate emails, so IdP MFA/conditional-access can be bypassed until an
-  org can require SSO. (Offboarding is still effective: disabled users fail
-  every login path.)
+- **SSO login enforcement toggle** — ✅ done (SI-411): an org admin can
+  require SSO for the org's verified domains (`requireSsoForVerifiedDomains`
+  on `PUT /api/orgs/:slug/security`, or the org settings page). Magic link,
+  GitHub and Google sign-in are refused for those addresses and their browser
+  sessions end on next use; the owner keeps an audited magic-link
+  break-glass, emailed to the owner and every other admin, capped at 12 hours
+  and not refreshable. Not covered: tokens already issued are not revoked
+  (use the SI-403 token lifetime), and the session check's SQL can't
+  normalise a Unicode or trailing-dot address (sign-in itself refuses those).
+  See [api/authentication.md](./api/authentication.md#organization-single-sign-on).
 - **SAML** — only if a customer requires it; OIDC covers the major IdPs.
 - **SCIM Groups** — group push / team mapping; only Users sync today.
 - **SSO management UI** — configuration is API-only today.
