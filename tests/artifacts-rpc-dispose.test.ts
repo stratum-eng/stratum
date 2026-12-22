@@ -90,6 +90,8 @@ const GET_ALLOWED = new Set([
   "storage/git-ops.ts",
   "storage/rpc-dispose.ts",
   "backup/repo-restore.ts",
+  // SI-383: reads the drill fixture's remote and disposes the stub in a finally.
+  "backup/drill-fixture.ts",
 ]);
 
 /** A `get` call on the Artifacts binding, however it is named at the call site. */
