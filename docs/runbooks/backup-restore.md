@@ -138,9 +138,11 @@ backs up daily too, and on Mondays the same job then runs the
 
 ## Triggering and verifying a run
 
-Manual trigger (admin only — `X-Admin-API-Key` or an admin session):
+Manual trigger (admin only — `X-Admin-API-Key` or an admin session). Read the
+instance's admin API key first, without typing it on a command line:
 
 ```bash
+read -rs ADMIN_API_KEY
 curl -X POST https://<host>/api/admin/backup -H "X-Admin-API-Key: $ADMIN_API_KEY"
 ```
 
@@ -359,10 +361,12 @@ first commit and an annotated tag `drill-annotated` on the tip.
 The name is a constant in `src/backup/drill-fixture.ts`; the drill creates or
 deletes no other repo except its own scratch repos (`restore-drill-<uuid>`).
 
-**Reading the result.** As an admin:
+**Reading the result.** As an admin, with staging's admin API key:
 
 ```bash
-curl "$STAGING/api/admin/restore/drill" -H "X-Admin-API-Key: $ADMIN_KEY"
+STAGING=https://staging.app.usestratum.dev
+read -rs ADMIN_API_KEY
+curl "$STAGING/api/admin/restore/drill" -H "X-Admin-API-Key: $ADMIN_API_KEY"
 ```
 
 `drill.passes` holds the last 12 drills, newest first. Each has the `date`, the
@@ -404,10 +408,10 @@ for Monday, and once a quarter to look at the result yourself.
 2. **Check that the run is restorable.** Call `GET /api/admin/restore/<runTs>/plan`
    and confirm `restorable: true`.
 3. **Run the drill.** It restores to a generated scratch repo and never touches the
-   live one:
+   live one. `STAGING` and `ADMIN_API_KEY` are set as in "Reading the result" above:
    ```bash
    curl -X POST "$STAGING/api/admin/restore/<runTs>/repos/<projectId>" \
-     -H "X-Admin-API-Key: $ADMIN_KEY" -d '{"drill": true}'
+     -H "X-Admin-API-Key: $ADMIN_API_KEY" -d '{"drill": true}'
    ```
 4. **Read the result.** The drill passes when `verification.ok` is `true`, with
    `checked` covering the default branch, the other branches and the tags. The
