@@ -7,6 +7,311 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-22
+
+### Fixed
+- **Every part of a large AI review now carries line numbers.** Parts were
+  packed to the call's window by the diff's own length, and the line numbers
+  then pushed most of them over it, so they went out without numbers and the
+  reviewer had to count lines to place a finding. Parts are now sized with the
+  numbers included; only a single piece of a file that cannot fit numbered on
+  its own is still sent without them.
+- **The review eval's automatic run on a ready pull request reviews again.** With no model named it used the gate's default, a third-party model, but sent it down the Workers AI `/ai/run/` route, so every case failed with "No route for that URI" and the run measured nothing. It now goes to the Unified Billing endpoint, like a run that names the model.
+- Release Autopilot now waits until every check `main` requires has reported on the release pull request before it merges. It used to start watching as soon as the first one appeared, so a release could try to merge before its tests had started and fail. (SI-337)
+- **Workshop:** a task skipped because its issue was taken gives back its daily start once, even when two relays write a skipped line for it at the same moment. Each skipped line now names the started line it gives back.
+- The mirror alert sweep reads Stratum's head again before closing a project's second mirror alert, so a merge that lands between the two closes keeps the second alert open instead of closing it early.
+- **Change emails: settings and "already sent" records now live in the
+  database.** Turning off one kind of change email from its link no longer
+  risks turning the other kind back on when two changes land at once, and a
+  commit whose AI review was already emailed is never emailed again, even
+  months later or when the same event arrives twice. Account deletion removes
+  these settings, and the account download includes them. Settings saved
+  before this release keep working and move over on their next change.
+- Reads straight from storage now accept a fully qualified branch (`refs/heads/<name>`), a tag (`refs/tags/<name>`) and `HEAD`. Before, such a ref read as not found instead of the branch's or tag's contents.
+- **Change emails: a failed attempt no longer blocks a commit's email for
+  good, and two emails can't slip out in the same hour.** If preparing a
+  change email failed and the cleanup after it failed too, that commit was
+  never emailed; now another attempt picks it up after ten minutes, and a
+  commit whose email was already handed to the mail service is still never
+  emailed twice. The once-an-hour limit per change is now kept in the
+  database, so two deliveries at the same moment can't both send, and one
+  delivery can't lift the limit another one set.
+- A late or retried import or sync message now records its status on its own import job. Before, it wrote to the newest job for the project, so a failed retry of an older import could mark a newer import failed and leave the older one showing as queued, and an older message could act on (and delete) a newer import's cancel.
+- A late or repeated import or sync message whose own import job is gone (cancelled and cleared away, or deleted), or names a job of another project, is now dropped without cloning, syncing or updating the project. Before, only its status writes failed and the work itself still ran.
+- A sync message dropped because its import job is gone now clears its own "sync in progress" mark, so later pushes and manual syncs are not held back until the mark expires. A mark left by a newer sync is not touched.
+- A cancelled sync now clears the "sync in progress" mark only when the mark is its own, or names no sync. Before, an older sync cancelled while it waited could clear the mark of a newer sync that was still running, so another sync could start beside it.
+- **A conflict resolution refused for its credentials now says so.** When the project
+  repository refuses the resolution's push with HTTP 401 or 403, the request now fails with
+  a 401 auth error instead of a generic 502 upstream failure. A failure whose text merely
+  mentions "401" or "forbidden" (for example a file of that name that could not be staged)
+  is no longer misreported as an expired token.
+- **A commit that fails on Stratum's side now says so.** When the workspace's
+  repository fails the clone or the push during a commit, the answer is `502
+  ARTIFACTS_ERROR` with the same message, instead of a `400` that read as "your
+  request was wrong", so an agent knows to send it again. Bad diffs, patches
+  that don't apply and a stale base are still refused as before.
+- **A workspace that could not be recorded no longer leaves its repository
+  behind.** Creating a workspace whose record could not be written answered
+  `500` but kept the repository it had just made; that repository is now
+  deleted again once the record is confirmed missing. If the delete fails, or
+  the record cannot be checked, the repository is kept and logged for an
+  operator.
+- **Import metrics count the first day of each window.** The 24-hour, 7-day and
+  30-day counts, the 30-day error types and the health check's 24-hour failure
+  count compared SQLite timestamps against ISO boundaries as text, so rows from
+  the window's first day were left out. They are now counted. The active-imports
+  count also includes imports that are syncing.
+- **One sync per project, even when requests arrive together.** The claim that
+  makes a push and a manual sync stand aside while a sync runs is now taken and
+  released in single database statements. Two pushes arriving at once start one
+  sync, and a cancelled or dropped sync that ends just as a newer sync starts no
+  longer clears the newer sync's claim. A sync that ends without queuing (no new
+  commits, a failed check) frees the project at once.
+- **A sync that starts while another holds the project no longer takes over its
+  status.** It used to mark the project "in progress" under its own name, and
+  the sync that held the project then could not clear that mark when it was
+  cancelled, so the project read "syncing" until the mark expired.
+- **Repo backups now store each object with its git header**, so a restore
+  passes the hash check. Objects a clone holds come out of a packfile as bare
+  content, and the backup and staged-tree code took them that way, so a
+  restore of those backups stopped on the first one. Restore also repairs
+  backups taken before this fix: for each stored object it finds the object
+  type whose header makes the bytes hash to the object's id, so the existing
+  backups restore as they are.
+- **The staging restore drill cleans up after itself in one more case.** If building the drill's fixture history fails after its repository was created, the empty repository is deleted, so the next weekly pass starts clean. An error that carries a non-Artifacts code no longer counts as a missing fixture.
+- **The hourly missed-push check stops at its time limit even after slow lookups.** It now checks the limit again just before each GitHub read, so a run can't start a read after its deadline.
+- **A `change.promoted` webhook event is no longer lost after a brief database error.** If recording the pull request link failed once but the promotion's next write recorded it, the event is now still sent.
+
+### Changed
+- **The AI review keeps docs in the part with their code.** A Markdown page,
+  changelog entry or OpenAPI file goes in the same part as the code it names or
+  shares path words with, when that leaves no file unread and takes no extra
+  call, so a doc that disagrees with its code can be caught.
+- **AI review defaults to GPT-6 Luna.** A policy whose `llm` entry names no `model` now reviews with `openai/gpt-6-luna` instead of `openai/gpt-5.6-luna`. Its list price is under half of GPT-5.6 Luna's ($0.10 input and $0.50 output per million tokens, against $0.20 and $1.20), so the same review costs less against the review budget. A policy that names a `model`, GPT-5.6 Luna included, keeps it. A change evaluated again at the same commit after the upgrade gets a fresh review rather than reusing its earlier one, because the model is part of what an earlier review is matched against.
+- **The `webhook` evaluator and the `checks` evaluator's dispatch URL must use `https://`.** A policy that names an `http://` URL now fails the webhook evaluator with "URL not allowed (Must use https)", and errors the declared checks without contacting the runner, so a change's diff never crosses the network unencrypted. Change the URL in `.stratum/policy.yaml` to `https://`.
+- **The launch-bar set has 23 expected findings, not 25.** Two near-duplicates were folded away: a finding that only restated another on the same lines, and a wording nit. Earlier bar scores are out of 25.
+- **The review eval's launch-bar set has 30 expected findings, not 23.** The unlisted findings of a three-round GPT-6 Luna run were triaged by hand: seven real ones on the bar cases (and two on #328) are now expected, one of which makes `pr-495-d3d04f7` a case that should fail, and six wrong ones are now known false alarms. Earlier bar scores are out of 23.
+- **The review eval can review as production does.** `npm run eval:review -- --model ID+policy`
+  (or `--policy FILE`) reviews each case under the repository's `.stratum/policy.yaml`: its `llm`
+  settings, the whole policy as policy context, `.stratum/review.md` as review guidance and the
+  policy's review checks, with the model from the command line. Without it a run keeps the gate's
+  bare defaults, as before. Case descriptions no longer show the reviewer the `## Stratum review`
+  block that promotion adds to GitHub pull requests, since production's gate never sees it.
+- **Lint runs on Biome 2** in the main project, the CLI and the CI executor
+  (Biome 1.9.4 to 2.6.11). The rule set is the same: every rule that failed
+  lint under 1.9 still fails it, including the ones Biome 2 now leaves off or
+  reports only as a warning, and the src/ rule that refuses Node built-ins
+  (now `style/noRestrictedImports`) blocks the same imports with the same
+  message. Lint checks the same files as before; Markdown, which Biome 2 can
+  now format, stays out. One new Biome 2 rule is off in tests only:
+  `noTemplateCurlyInString`, because the tests compare GitHub Actions
+  expressions such as `${{ github.token }}` and source text on purpose. A new
+  test fails if a Biome config's `$schema` names another major than the
+  installed Biome, or a package asks for another major than the root.
+- **Branch and tag lists read refs straight from Artifacts.** Listing branches and
+  tags, resolving `?ref=`, creating and deleting a branch, the GitHub mirror, the
+  break-glass resync, the deploy-lag and workspace-cleanup checks and the restore
+  check now read a repository's refs with the Artifacts binding's `listRefs` instead
+  of a git ref handshake, so those reads no longer mint a repository token. Branch
+  create and delete mint one token, for their push. Where `listRefs` is not available
+  (an older runtime, the local simulator, a self-hosted git remote) the handshake is
+  used as before.
+- **Whole-tree reads list the tree in one pass instead of folder by folder.** The
+  repository page and file list, the repository snapshot, the import's submodule
+  check and the deploy tree now read a commit's tree with the Artifacts binding's
+  recursive listing, about one read per 1,000 entries, where they used one read per
+  folder. Where the listing is not available (an older runtime, the local simulator)
+  or cannot serve a tree in full, the folder-by-folder read is used as before.
+- **A repository too large to list is no longer cloned.** A repository with more than
+  200,000 files and folders used to be read by a full clone once it passed 500
+  folders. It is now refused: `GET .../files` answers `413 ARTIFACTS_TREE_TOO_LARGE`,
+  the repository page shows its file list as unavailable, and the snapshot is left as
+  it was. A deploy refuses a file over the per-file limit by its listed size, before
+  reading it.
+- **Download your data:** the `projects` section reads only as many project records as it writes, plus one to tell whether there are more, instead of every project in the account's namespace. Past 5,000 projects it holds the first 5,000 by name, newest first.
+- **The sync settings page says when syncs run instead of offering a frequency.** The "every 5, 15, 30 or 60 minutes" selector is gone, since nothing read it. The page now says: pushes sync as they happen, Stratum also checks hourly for a missed push, and runs a full sync daily at 06:00 UTC.
+- **Project webhooks must use `https://`.** A new webhook with an `http://` URL is refused with "Must use https", so a delivery's payload and signature never cross the network unencrypted. A webhook saved with `http://` earlier stops delivering: each attempt is recorded as failed with the reason. Add a new webhook with its `https://` URL and delete the old one. On the hosted service no webhook used `http://`.
+
+### Added
+- **GPT-6 Luna has a built-in price.** A policy that names `openai/gpt-6-luna` is counted against the review budget at its list price ($0.10 input, $0.01 cached input and $0.50 output per million tokens) rather than the fallback rate, and the review eval prices it too.
+- **Download your data.** **Settings → Privacy → Download your data** gives you one
+  JSON file with what Stratum holds about your account: your profile, sign-in
+  sessions and passkeys, the names, scopes and dates of your tokens and connected
+  applications, your organizations and teams, the projects you own, the changes and
+  issues you opened, your marks on AI review findings and the audit entries for what
+  you did. It never contains a token, password hash, key or secret. Each section holds
+  the newest 5,000 entries and says when it was cut. Once an hour, from a signed-in
+  browser only; the same file is at `GET /api/me/export`.
+- **Opt-in emails about your changes.** Under **Notifications** in Settings you
+  can turn on an email for when the AI review of a change you own finds a
+  blocking problem, and one for when the change's pull request merges on
+  GitHub. Both are off by default and sent at most once an hour per change, so
+  a second blocked commit inside that hour gets no email of its own. They go
+  only to the change's owner while they can still read the project. Each has a
+  link that turns that kind off without signing in when the instance serves
+  over HTTPS and has `DEPLOY_SECRET_KEY` set; otherwise it links to Settings.
+- **Stratum counts its own Artifacts operations by kind.** Each call to the
+  Artifacts binding (repository create, import and delete, fork, token mint
+  and revoke, content reads, `log`, `listRefs`, tree listings) and each clone, fetch or push
+  to an Artifacts remote writes one data point to the `ANALYTICS` dataset, with
+  only its kind, whether it succeeded, its billed weight and the environment.
+  The daily evaluation health check logs the last 24 hours under the heading
+  "Artifacts operations (last 24 hours)": calls per kind, billed operations,
+  and a 30-day cost projection with the pricing it assumes (10,000 operations
+  included a month, then $0.15 per 1,000; reads of files, trees, commits and
+  logs count 1/100, token create and revoke 1/5, `listRefs` 0, everything else
+  1). It is a report, never an alert. Without `ANALYTICS` bound nothing is
+  counted; without `CLOUDFLARE_ACCOUNT_ID`, `REVIEW_RECONCILE_API_TOKEN` or
+  `STRATUM_ENVIRONMENT` the section says it was skipped and names what is
+  unset.
+- **Launch bar status shows review precision.** `npm run launch-bar:status`
+  adds a row with production precision: the share of AI review findings marked
+  Useful out of those marked Useful or Wrong, over the last four weekly reports
+  (28 days), with the number of marks and the models. Below 20 marks it reads
+  "not enough marks". It is shown for information; no bar is set for it.
+- **Workspace answers carry a request id.** Every answer from the workspace
+  endpoints has an `X-Request-Id` header, refusals from sign-in and rate
+  limiting included, and a `5xx` body has a `requestId`
+  field with the same id, which is logged with the failure. The `500` message
+  is unchanged.
+- **`npm run eval:review -- --check`.** Before a recorded review eval run, it
+  checks that the Cloudflare token is active, can read Workers AI and can see
+  the AI Gateway the run uses, and that the model has a price. It uses
+  Cloudflare's free read endpoints only, calls no model, prints one line per
+  check, and exits 1 on any failure.
+- **Bulk import takes private GitHub repositories.** Each repository in a bulk
+  import is checked the way a single import checks it: a private GitHub
+  repository is imported through the Stratum GitHub App when an installation
+  linked to the project's owner covers it. One that no linked installation
+  covers, or one asked to be public, fails on its own with the same message as
+  a single import, and the rest of the batch goes ahead.
+- **A project that follows GitHub catches up within the hour when a push webhook is lost.** Once an hour Stratum reads the head of each following project's default branch on GitHub (one GitHub API read per project) and compares it with the commit it last synced. When they match, nothing else happens. When they differ, a second read asks GitHub's compare API how they relate, and only when GitHub is ahead does the same sync a push would start runs, and the sync history records it as `auto` with the reason `missed webhook`. It covers layer-mode projects (no push mirror) with auto-sync on or linked to the Stratum GitHub App, reads with the App's token for that one repository where there is one and anonymously otherwise (never for a private repository), checks at most 200 projects an hour, the ones checked longest ago first, and stops early on a GitHub rate limit or four minutes into the run. A branch that is behind or has diverged (a force-push or reset), or whose last synced commit GitHub no longer has, starts nothing and is logged. Before this, a lost webhook left a project behind until the daily auto-sync, or until the next push when auto-sync was off.
+- **Sync history says how each sync started.** `GET …/sync/history` entries carry a `reason` (`missed webhook`) beside `trigger` when there is one, and the sync page now lists past syncs with a Trigger column, for example "Auto (missed webhook)". Migration 121 adds the nullable `reason` column to `sync_history`; existing rows are unchanged.
+- **Staging runs the backup restore drill on its own every week.** On Mondays,
+  right after the 04:00 UTC backup, staging restores each pinned repository
+  (`BACKUP_PINNED_PROJECTS`) from that run into a scratch repository, checks its
+  branches and tags against the backup's manifest, and deletes the scratch
+  repository. Admins read the last 12 results at `GET /api/admin/restore/drill`.
+  A failed check, or a scratch repository left behind, opens an operational
+  alert in `OPS_ALERT_PROJECT`, and the next passing drill closes it. It never
+  runs outside staging, and with no pinned project it records that it had
+  nothing to drill. A manual drill is still needed after changes to the restore
+  code; see `docs/runbooks/backup-restore.md`.
+- **The staging restore drill brings its own repository.** The weekly drill no
+  longer waits for someone to pin a project on staging. It keeps a small
+  repository of its own, `stratum.restore-drill-fixture`, with a fixed history (three
+  commits, a second branch, a lightweight and an annotated tag), creates it on
+  its first run, backs it up into that day's backup and restores it with the
+  pinned repositories each Monday. If the fixture's branches or tags have moved,
+  the drill recreates it and says so in its result. The fixture is not a
+  project and appears nowhere in the app. Production still never runs the
+  drill. See `docs/runbooks/backup-restore.md`.
+- **Project webhooks retry a failed delivery, and pause a webhook that keeps
+  failing.** A delivery that fails with a network error, the 10-second timeout,
+  or a `5xx`, `408` or `429` answer is tried again for that webhook alone after
+  about 1 minute, 5 minutes, 30 minutes and 2 hours (5 attempts in all). Other
+  `4xx` answers are not retried. Every attempt is signed with the webhook's
+  current secret, keeps the same `X-Stratum-Delivery-Event` id so receivers can
+  drop repeats, and carries a new `X-Stratum-Delivery-Attempt` header. Each
+  attempt is its own row in the delivery log, with its attempt number (the new
+  `attempt` field in the deliveries API). After 20 events in a row fail to reach
+  a webhook, Stratum turns it off, records a `webhook.paused` audit entry, and
+  the Webhooks page shows "Paused after repeated failures" with a **Resume**
+  button (`POST /api/projects/{namespace}/{slug}/webhooks/{id}/resume`). The
+  webhook's creator gets one email about it when they have change emails turned
+  on.
+- **Project webhooks post readable messages to Slack and Discord.** Point a
+  webhook at a Slack (`https://hooks.slack.com/services/...`) or Discord
+  (`https://discord.com/api/webhooks/...`) incoming webhook and Stratum sends a
+  short line with a link to the change when a change is opened, passes or is
+  blocked by evaluation, or merges, instead of its JSON. Other events are not
+  sent to those addresses. Messages hold names and links only, never code or
+  findings, and can't mention a channel. The Webhooks page shows each
+  webhook's format. Every other webhook gets exactly the JSON it did before.
+- **A weekly list of the AI review findings people marked Useful or Wrong.**
+  Each Monday the instance adds a comment to the standing issue "Review
+  findings marked this week" in `OPS_ALERT_PROJECT`: one line per marked
+  finding from the week just ended, grouped by mark, with the project, a link to
+  the change, the file and line, the severity, the model and any note, up to
+  100 lines. It is the place to start before `npm run eval:candidates`, with no
+  token or checkout needed. Findings on private projects are shown only for the
+  ops project and the projects named in the new `REVIEW_EVAL_SOURCE_PROJECTS`
+  var; other private projects' marks are counted with nothing about them shown.
+  Nothing runs without `OPS_ALERT_PROJECT`.
+- **Security emails.** Stratum now emails an account's own address whenever an
+  API token is created or the account API key is replaced, an application or
+  agent is connected over OAuth (such as an MCP client), a passkey is added or
+  removed, two-factor sign-in is turned off by removing the last passkey, or
+  recovery codes are regenerated. Each email says what happened, when (UTC),
+  and the country and browser family it came from when known, and links to the
+  page where it can be revoked. It never contains a token, a code, a secret or
+  an IP address. These emails are sent for every account and cannot be turned
+  off. At most one of each kind goes out per account every 10 minutes, and the
+  next one says how many more happened in between. A failed send never stops
+  the action. The list is on **Settings → Security** and in the trust guide.
+- **Organization default policy.** An org admin can set one default policy for
+  the organization, and every project of the org whose repository has no
+  `.stratum/policy.yaml` (or `stratum.config.json`) on its default branch is
+  evaluated with it. A repository's own policy file always wins entirely; the
+  two are never merged. Projects in a personal namespace are unchanged. Set it
+  on the org's new **Settings** page (`/orgs/{slug}/settings`), with
+  `PUT /api/orgs/{slug}/default-policy` (and `GET` and `DELETE`), or with the
+  MCP tool `stratum_set_org_default_policy`. Org admins only, and never an
+  agent credential. The YAML is checked with the same rules and limits as a
+  repository's policy file before it is saved, and an invalid one, or one that
+  declares `deploys`, is refused with nothing stored. Every set, change and
+  removal is written to the org's audit log (`org.default_policy_changed`,
+  without the policy text) and listed on the org's activity page. A change's
+  verdict, the project's **Gates on this project** card and the policy check
+  (`POST .../policy/check` and `stratum_check_policy`) now say which policy
+  applies: "This repository's policy file", "Your organization's default
+  policy" or "No policy". The quick start now sets up the organization first,
+  then one default policy.
+- **Project webhooks hear about promotions and posted review findings.** Two
+  new events: `change.promoted`, with the pull request's number and link, when
+  a change is linked to a new pull request on GitHub (pushing a new revision to
+  the pull request it already has does not send it again), and
+  `review.findings_posted`, with how many findings a review posted to the pull
+  request, never their text. `change.evaluated` now names the gate that
+  blocked a change in `blockingGate`, and the change events carry the change's
+  `title`. Slack and Discord webhooks get a line for both new events, and their
+  messages show the title and the blocking gate, escaped like every other name.
+  The user guide and the API reference list every event's payload.
+- **Break-glass resync dry run.** `POST /api/projects/{namespace}/{slug}/resync`
+  accepts `{"dryRun": true}`. It runs every check the real resync runs (the
+  same admin-only permission, the GitHub App's access, both branches, the
+  pinned commit, the fast-forward test) and answers with both heads, the number
+  of commits that would come in and the first 20 of them, or with the refusal
+  the real call would give. Nothing changes: no branch moves, no event or
+  webhook is sent, and the mirror is left as it is. Each dry run writes one
+  `branch.resync_dry_run` audit entry. The break-glass runbook now runs it
+  before the real resync.
+- **Organizations can cap how long API tokens may live.** An org admin can set a
+  maximum API token lifetime of 30, 90 or 365 days on the org's Settings page or
+  with `PUT /api/orgs/{slug}/security` (`maxTokenLifetimeDays`). A token limited
+  to the org or one of its projects can't then be created without an expiry
+  within the limit. Existing tokens are not deleted: a token that breaks the
+  limit is refused on the org's projects (API, MCP and git) with
+  `TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` and keeps working everywhere else, and the
+  Settings page shows how many such tokens members hold. Changes are audited and
+  listed on the org's Activity page. MCP connections and CLI sign-ins are not
+  affected.
+
+### Security
+- **The workshop installs dependencies only after it drops root.** In the role job, `npm ci` now runs after the Stratum relay and the command sandbox are set up and sudo is removed, with lifecycle scripts off; only `@biomejs/biome`, `esbuild` and `workerd` run their install scripts, through `npm rebuild`.
+- **Bulk import takes `https://` repository URLs only**, the same rule as single import. An `http://` or SSH URL in a batch now refuses the request with `400` instead of importing over an unencrypted connection.
+- **Credentials in provider clone URLs are percent-encoded**, so a token or app password containing `@`, `:` or `/` can no longer change where a clone goes. A Bitbucket access token is now used for clones (as `x-token-auth`) when one is configured, ahead of an app password.
+- **An unrecognised repository URL is logged by host only**, so a token or password in its userinfo stays out of the logs.
+- **Session refresh only extends the caller's own session.** `POST /auth/sessions/refresh`
+  now checks that the session named by the `stratum_session` cookie belongs to the
+  authenticated user. A request signed with one user's API key and carrying another
+  user's session cookie no longer extends that session; it gets the same
+  "Session not found" answer as a cookie that names no session.
+- **OAuth client registration is limited per address, and unused clients are removed.** `POST /oauth/register` now allows at most 10 registrations an hour from one IP address and answers the 11th with `429` and a `Retry-After` header. A registered client that nobody has authorized is deleted once it is 7 days old; a client that was ever authorized is kept (with `AUDIT_LOG_RETENTION_DAYS` set, only clients created within that window are deleted). Client names must be 1 to 64 characters with no control characters or text-direction marks, so a registration can no longer fill the consent screen or the connected-application email with a long or disguised name.
+
+### Deprecated
+- **`syncFrequency` in `POST …/sync/settings` is ignored.** It is still accepted, stored and echoed back for compatibility, and still validated as a positive whole number, but it does not change when syncs run.
+
 ## [0.12.0] - 2026-12-21
 
 ### Fixed
@@ -2938,7 +3243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/stratum-eng/stratum/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/stratum-eng/stratum/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/stratum-eng/stratum/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/stratum-eng/stratum/compare/v0.9.0...v0.10.0
