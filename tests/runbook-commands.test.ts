@@ -11,15 +11,20 @@
  *   and `https://<host>` forms, and a bare `POST /api/...` line), in a fenced
  *   block or an inline code span, reaches a route of the app: called once
  *   unauthenticated and once with the credential the runbook passes, neither
- *   call may fall through to the app's not-found fallback or answer 405;
+ *   call may fall through to the app's not-found fallback or answer 405, and
+ *   the credentialed call may not answer 401 or 403 (a credential the app
+ *   refuses, or none where the route needs one); a single-quoted `$VAR` is
+ *   checked as the literal text the shell sends;
  * - every JSON body field in those calls is one the route's parser reads: the
  *   documented body answers something other than 400, and the field is either
  *   type-checked by the route (the same body with that field's value of the
  *   wrong type answers 400) or, where the parser does not check types, named
  *   in the route's parser source;
  * - every `npm run X` (and `npm test`) names a script in package.json;
- * - every `gh api` path has the form of a GitHub REST route the runbooks use,
- *   with a method that route takes. Nothing goes to GitHub.
+ * - every `gh api` path, in a fenced block or an inline code span, has the
+ *   form of a GitHub REST route the runbooks use, with a method that route
+ *   takes. Nothing goes to GitHub;
+ * - no command line leaves a quote open, which the shell would wait on.
  *
  * The app runs in-process (`worker.fetch`) on SQLite and in-memory KV and R2.
  * `fetch` is stubbed, so nothing leaves the process, and every credential is a
@@ -180,12 +185,32 @@ interface Commands {
 const OPERATORS = ["&&", "||", "$(", "<(", "|", ";", "(", ")"];
 
 /**
+ * Stands in for a `$` inside single quotes, which the shell sends as written.
+ * Placeholder and credential substitution match only a real `$`, so a
+ * single-quoted `$VAR` stays the literal text the shell sends; `literal`
+ * turns it back into a `$` once substitution is done.
+ */
+const QUOTED_DOLLAR = "\uE000";
+
+function literal(text: string): string {
+  return text.replaceAll(QUOTED_DOLLAR, "$");
+}
+
+interface Words {
+  words: string[];
+  /** The quote a word opens and never closes: the shell would wait for it. */
+  unterminated?: "'" | '"';
+}
+
+/**
  * Splits one logical shell line into words and operators, the way the shell
  * would, without expanding anything: quotes are removed, `$VARS` stay as
- * written. A `#` that starts a word ends the line.
+ * written (a `$` inside single quotes becomes QUOTED_DOLLAR). A `#` that
+ * starts a word ends the line.
  */
-function shellWords(line: string): string[] {
+function shellWords(line: string): Words {
   const out: string[] = [];
+  let unterminated: Words["unterminated"];
   let word = "";
   let inWord = false;
   const flush = () => {
@@ -198,8 +223,9 @@ function shellWords(line: string): string[] {
     const ch = line[i] as string;
     if (ch === "'") {
       const end = line.indexOf("'", i + 1);
+      if (end === -1) unterminated = "'";
       const stop = end === -1 ? line.length : end;
-      word += line.slice(i + 1, stop);
+      word += line.slice(i + 1, stop).replaceAll("$", QUOTED_DOLLAR);
       inWord = true;
       i = stop + 1;
       continue;
@@ -215,6 +241,7 @@ function shellWords(line: string): string[] {
           i++;
         }
       }
+      if (i >= line.length) unterminated = '"';
       inWord = true;
       i++;
       continue;
@@ -243,7 +270,7 @@ function shellWords(line: string): string[] {
     i++;
   }
   flush();
-  return out;
+  return unterminated ? { words: out, unterminated } : { words: out };
 }
 
 /** The words of each simple command on a line, split at operators. */
@@ -380,8 +407,19 @@ function extractCommands(file: string, text: string): Commands {
   const commands: Commands = { api: [], npm: [], gh: [], unreadable: [] };
   const lines = text.split("\n");
 
-  const readCommand = (words: string[], at: { file: string; line: number; text: string }) => {
-    for (const segment of segments(words)) {
+  const readCommand = (line: string, at: { file: string; line: number; text: string }) => {
+    const { words, unterminated } = shellWords(line);
+    const commandsOnLine = segments(words);
+    const reads = commandsOnLine.some(
+      (segment) => segment[0] === "curl" || (segment[0] === "gh" && segment[1] === "api"),
+    );
+    if (reads && unterminated) {
+      // The shell would wait for the closing quote instead of running the line.
+      const quote = unterminated === "'" ? "single" : "double";
+      commands.unreadable.push(`${file}:${at.line}: unterminated ${quote} quote in "${at.text}"`);
+      return;
+    }
+    for (const segment of commandsOnLine) {
       if (segment[0] === "curl") {
         const call = parseCurl(segment.slice(1), at);
         if (typeof call === "string") commands.unreadable.push(`${file}:${at.line}: curl ${call}`);
@@ -411,7 +449,7 @@ function extractCommands(file: string, text: string): Commands {
       for (const span of raw.matchAll(/`([^`]+)`/g)) {
         const code = (span[1] as string).trim();
         const at = { file, line: i + 1, text: code };
-        if (code.startsWith("curl ")) readCommand(shellWords(code), at);
+        if (/^(curl|gh api)\s/.test(code)) readCommand(code, at);
         const bare = code.match(BARE);
         if (bare && bare[0] === code) {
           commands.api.push({
@@ -433,8 +471,17 @@ function extractCommands(file: string, text: string): Commands {
     }
     const start = i;
     let logical = raw;
-    while (logical.endsWith("\\") && i + 1 < lines.length) {
-      logical = `${logical.slice(0, -1)} ${(lines[++i] as string).trim()}`;
+    // A trailing backslash continues the line, and so does a quote still open
+    // at its end (the shell keeps reading until it closes), up to the fence.
+    while (true) {
+      const next = lines[i + 1];
+      if (next === undefined || /^\s*(```|~~~)/.test(next)) break;
+      if (logical.endsWith("\\")) {
+        logical = `${logical.slice(0, -1)} ${next.trim()}`;
+      } else if (shellWords(logical).unterminated) {
+        logical = `${logical}\n${next}`;
+      } else break;
+      i++;
     }
     const heredoc = logical.match(/<<-?\s*['"]?(\w+)['"]?/);
     if (heredoc) heredocEnd = heredoc[1];
@@ -465,7 +512,7 @@ function extractCommands(file: string, text: string): Commands {
       continue;
     }
     lastBare = undefined;
-    readCommand(shellWords(logical), at);
+    readCommand(logical, at);
   }
 
   for (const match of text.matchAll(/\bnpm (run ([\w:.-]+)|test\b)/g)) {
@@ -604,12 +651,19 @@ function fillBodyValue(value: unknown): unknown {
 
 /** The problems with one API call; none when it still matches the app. */
 async function checkApiCall(fixture: Fixture, call: ApiCall): Promise<string[]> {
-  const where = `${call.file}:${call.line}: ${call.method} ${call.url}`;
+  const where = `${call.file}:${call.line}: ${call.method} ${literal(call.url)}`;
   const filled = fillUrl(call.url);
   if ("problem" in filled) return [`${where}: ${filled.problem}`];
-  // A bare request line names only the path.
-  const url = new URL(filled.url.startsWith("/") ? `${ORIGIN}${filled.url}` : filled.url);
-  if (url.origin !== ORIGIN || !url.pathname.startsWith("/api/")) {
+  // A bare request line names only the path. A single-quoted `$VAR` is sent
+  // as written, which is no URL curl can reach.
+  const sentUrl = literal(filled.url);
+  const url = URL.canParse(sentUrl, ORIGIN) ? new URL(sentUrl, ORIGIN) : undefined;
+  if (
+    !url ||
+    !/^(\/|https?:)/.test(sentUrl) ||
+    url.origin !== ORIGIN ||
+    !url.pathname.startsWith("/api/")
+  ) {
     return [`${where}: not a Stratum API call this test can check`];
   }
 
@@ -624,7 +678,7 @@ async function checkApiCall(fixture: Fixture, call: ApiCall): Promise<string[]> 
   for (const [name, value] of call.headers) {
     const unknown = (value.match(/\$\w+/g) ?? []).filter((v) => secrets[v] === undefined);
     if (unknown.length) return [`${where}: header ${name} uses ${unknown.join(", ")}`];
-    headers.push([name, value.replace(/\$\w+/g, (v) => secrets[v] as string)]);
+    headers.push([name, literal(value.replace(/\$\w+/g, (v) => secrets[v] as string))]);
   }
   if (call.bare) {
     headers.push(
@@ -640,7 +694,7 @@ async function checkApiCall(fixture: Fixture, call: ApiCall): Promise<string[]> 
   let rawBody = call.body;
   if (call.body !== undefined) {
     try {
-      const parsed: unknown = JSON.parse(call.body.replace(/\$REPO\b/g, MIRROR_REPO));
+      const parsed: unknown = JSON.parse(literal(call.body.replace(/\$REPO\b/g, MIRROR_REPO)));
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
         return [`${where}: the body is not a JSON object`];
       }
@@ -672,11 +726,20 @@ async function checkApiCall(fixture: Fixture, call: ApiCall): Promise<string[]> 
   }
   // The test's credential is an org admin's, so a 401 or 403 with it means the
   // documented way of signing the request (header name, scheme, token kind)
-  // no longer works, even though a route answers.
-  const sentCredential = call.bare || call.headers.some(([, value]) => /\$\w+/.test(value));
-  if (sentCredential && (authenticated.status === 401 || authenticated.status === 403)) {
+  // no longer works, even though a route answers. A command that passes no
+  // credential at all and gets a 401 or 403 is missing one: the route needs
+  // it. A route's own 404 (a private project hidden from a stranger) is an
+  // answer, not a refusal.
+  if (authenticated.status === 401 || authenticated.status === 403) {
+    const sentCredential =
+      call.bare ||
+      call.headers.some(
+        (header) => isAuth(header) || /\$\w+/.test(header[1]) || header[1].includes(QUOTED_DOLLAR),
+      );
     problems.push(
-      `${where}: the runbook's credential is refused (${authenticated.status} ${authenticated.text})`,
+      sentCredential
+        ? `${where}: the runbook's credential is refused (${authenticated.status} ${authenticated.text})`
+        : `${where}: needs a credential the runbook does not pass (${authenticated.status} ${authenticated.text})`,
     );
   }
   if (problems.length || body === undefined) return problems;
@@ -895,6 +958,77 @@ describe("the checker", () => {
     expect(problems).toEqual([
       expect.stringMatching(/admin\/backup: the runbook's credential is refused \(40[13] /),
     ]);
+  });
+
+  it("reports unterminated quotes, a single-quoted credential, an inline gh api and a missing credential", async () => {
+    const snippet = [
+      "```bash",
+      "STAGING=https://staging.example PROJECT=@acme/app REPO=acme-gh/app",
+      "read -rs ADMIN_API_KEY",
+      // Each open quote runs to the end of its block, so each gets its own.
+      'curl -s "$STAGING/api/admin/backup -H "X-Admin-API-Key: $ADMIN_API_KEY"',
+      "```",
+      "```bash",
+      'curl -s -X PUT "$STAGING/api/projects/$PROJECT/merge-freeze" -d \'{"frozen": true}',
+      "```",
+      "```bash",
+      // Single quotes send `$ADMIN_API_KEY` as those 14 characters.
+      "curl -s \"$STAGING/api/admin/backup\" -H 'X-Admin-API-Key: $ADMIN_API_KEY'",
+      // The whole -H option is gone.
+      'curl -s "$STAGING/api/admin/restore/drill"',
+      // Still fine with no credential: a route that answers anyone, and a
+      // private project's own 404.
+      'curl -s "$STAGING/api/health/simple"',
+      'curl -s "$STAGING/api/projects/$PROJECT/branches"',
+      "```",
+      'Read the rules with `gh api "repos/$REPO/rule/branches/main"`.',
+    ].join("\n");
+    const problems = await check("fixture.md", snippet, fixture);
+    expect(problems).toEqual([
+      expect.stringMatching(/fixture\.md:4: unterminated double quote/),
+      expect.stringMatching(/fixture\.md:7: unterminated single quote/),
+      expect.stringMatching(/admin\/backup: the runbook's credential is refused \(40[13] /),
+      expect.stringMatching(
+        /admin\/restore\/drill: needs a credential the runbook does not pass \(40[13] /,
+      ),
+      expect.stringMatching(/fixture\.md:15: .*rule\/branches\/main: not the form/),
+    ]);
+  });
+
+  it("reads a quoted body that runs over several lines as one command", async () => {
+    const snippet = [
+      "```bash",
+      "STAGING=https://staging.example PROJECT=@acme/app",
+      "read -rs STRATUM_AUTH",
+      'curl -s -X PUT "$STAGING/api/projects/$PROJECT/merge-freeze" -K "$STRATUM_AUTH" \\',
+      "  -H 'content-type: application/json' -d '{",
+      '    "frozen": true',
+      "  }'",
+      "```",
+    ].join("\n");
+    const { api, unreadable } = extractCommands("fixture.md", snippet);
+    expect(unreadable).toEqual([]);
+    expect(api).toEqual([expect.objectContaining({ line: 4, method: "PUT" })]);
+    expect(JSON.parse(api[0]?.body ?? "")).toEqual({ frozen: true });
+    expect(await check("fixture.md", snippet, fixture)).toEqual([]);
+  });
+
+  it("keeps a single-quoted variable as the literal the shell sends", () => {
+    const { api } = extractCommands(
+      "fixture.md",
+      [
+        "```bash",
+        'curl -X POST "$STAGING/api/x" -H \'X-Admin-API-Key: $ADMIN_KEY\' -d \'{"repo": "$REPO"}\'',
+        "```",
+      ].join("\n"),
+    );
+    expect(api).toHaveLength(1);
+    const call = api[0] as ApiCall;
+    // Only the double-quoted $STAGING is read from the shell.
+    expect(call.vars).toEqual(["STAGING"]);
+    expect(call.headers[0]?.[1]).not.toMatch(/\$ADMIN_KEY/);
+    expect(literal(call.headers[0]?.[1] as string)).toBe("$ADMIN_KEY");
+    expect(literal(call.body as string)).toBe('{"repo": "$REPO"}');
   });
 
   it("counts a route's own 404 as an answer, and the fallback's as none", async () => {
