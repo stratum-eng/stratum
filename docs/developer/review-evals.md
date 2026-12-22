@@ -23,10 +23,45 @@ npm run eval:review -- --judge location               # no judge model; see belo
 npm run eval:review -- --repeat 1                     # one round instead of three
 npm run eval:review -- --rescore results.json         # re-score a stored run, no model called
 npm run eval:review -- --estimate                     # what a run would cost, no model called
+npm run eval:review -- --check --model …              # token, Workers AI and gateway ready? no model called
 ```
 
 It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and
 one judge call per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
+
+**Check the credentials first (SI-378).** Before `--launch-bar --record`, run
+`npm run eval:review -- --check` with the run's `--provider`, `--model` and `--judge-model` (or
+`--judge location`) and the same `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `AI_GATEWAY_ID`
+the run will read. It calls no model and costs nothing: it asks only Cloudflare's free read
+endpoints, and prints one line per check, each `pass`, `FAIL` with what to fix, or `skip` with why
+the run doesn't need it:
+
+- **token:** the token is active (`/user/tokens/verify`, or the account's own path for a token the
+  account owns);
+- **workers ai:** the token can read Workers AI on the account (one page of the model list, no
+  inference);
+- **gateway:** the AI Gateway the run uses (`AI_GATEWAY_ID`, default `stratum-code-review`) exists
+  on the account, with its limit and log settings when Cloudflare returns them;
+- **price:** the model has a price, so the run's cost line will have a figure.
+
+Which checks apply depends on where the run's reviewer and judge send their calls:
+
+| Reviewer or judge                                                    | token and workers ai | gateway |
+| -------------------------------------------------------------------- | -------------------- | ------- |
+| `codex:` or `ocr:` reviewer (AI Gateway's OpenAI path first)         | yes                  | yes     |
+| `--provider workers-ai`, the default or an `@cf/` model (`/ai/run/`) | yes                  | no      |
+| `--provider workers-ai`, any other `--model` (Cloudflare's `/ai/v1`) | yes                  | no      |
+| `--provider anthropic` or `openai`, or a `replay:` reviewer          | no                   | no      |
+| an `@cf/` judge model, or any judge model on `--provider workers-ai` | yes                  | no      |
+| `--judge location`, or the reviewer's own model as judge             | as the reviewer      | no      |
+
+A check no part of the run needs prints `skip` and never fails the check; a run on Anthropic judged
+by Anthropic sends nothing to Cloudflare. The price check always runs.
+
+It exits 1 when any check fails. The token is sent only to `https://api.cloudflare.com`, and no
+line it prints carries the token or any part of it. The checks are reads: they show the token is
+active and can read Workers AI and the gateway, not that it may run inference, so a token without
+inference access still fails at the run's first model call.
 
 **Estimate first (SI-319).** Add `--estimate` to a run's flags (less `--record`, which it refuses)
 and it prints what that run would cost, without calling a model or reading a credential. Run it first, and quote its low and high

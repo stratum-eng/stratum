@@ -14,6 +14,11 @@ A bar reads `unknown` when the run can't say: no price for the model, or bar cas
 Before asking for a run, run `npm run eval:review -- --launch-bar --estimate` with the run's flags
 less `--record`, and quote the low and high figures it prints. It calls no model.
 
+Before starting an approved run, run `npm run eval:review -- --check` with the run's flags and
+credentials. Using free read endpoints only, it checks that the token is active and can read
+Workers AI and the AI Gateway, where the run uses them, and that the model has a price. It reads
+and calls no model, so it does not prove the token may run inference.
+
 ## Cost in production
 
 The weekly AI review cost report gives the cost of real reviews in production: the median, the

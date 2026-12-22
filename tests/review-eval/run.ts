@@ -12,6 +12,15 @@
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
  *     [--context-chars N] [--explore] [--launch-bar [--record]] [--out FILE] [--estimate]
  *   npm run eval:review -- --rescore FILE [--out FILE]
+ *   npm run eval:review -- --check [--model M]
+ *
+ * `--check` (SI-378) calls no model: it asks Cloudflare's free read endpoints
+ * whether CLOUDFLARE_API_TOKEN is active, can read Workers AI on
+ * CLOUDFLARE_ACCOUNT_ID, and can see the AI Gateway the run uses, and whether
+ * the model has a price. It asks only about what the run's reviewer and judge
+ * reach (a check it doesn't need prints as skipped), and it reads, so it does
+ * not prove inference access. One line per check; exit 1 on any failure (see
+ * check.ts). Run it with the run's own flags before `--launch-bar --record`.
  *
  * `--estimate` (SI-319) calls no model and reads no credential: it builds every
  * prompt the run would send, with the same cases, rounds, model, budget and
@@ -129,6 +138,7 @@ import {
   type AgentReviewer,
   CODEX_PRICES,
   codexReviewer,
+  EVAL_AI_GATEWAY_ID,
   installCodex,
   installOcr,
   OCR_EFFORTS,
@@ -140,6 +150,7 @@ import {
   replayReviewer,
 } from "./agents";
 import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
+import { checkLines, checkPlan, runChecks } from "./check";
 import {
   AGENTIC_JUDGE_NEEDED,
   agentBarEstimateLines,
@@ -193,6 +204,8 @@ type Args = {
   record?: boolean;
   /** Print what the run would cost and call no model (SI-319). */
   estimate?: boolean;
+  /** Check the token, Workers AI and the gateway, and call no model (SI-378). */
+  check?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -245,6 +258,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--launch-bar") args.launchBar = true;
     else if (flag === "--record") args.record = true;
     else if (flag === "--estimate") args.estimate = true;
+    else if (flag === "--check") args.check = true;
     else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
@@ -643,6 +657,20 @@ function resultsName(model: string): string {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (args.check) {
+    const model = modelFor(args);
+    const results = await runChecks({
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+      token: process.env.CLOUDFLARE_API_TOKEN,
+      gatewayId: EVAL_AI_GATEWAY_ID,
+      model,
+      // Only what this run's reviewer and judge reach is asked about.
+      plan: checkPlan({ provider: args.provider, model, judgeModel: args.judgeModel }),
+    });
+    for (const line of checkLines(results)) console.log(line);
+    if (results.some((r) => !r.ok)) process.exitCode = 1;
+    return;
+  }
   if (args.estimate && args.record) {
     throw new Error("--estimate makes no run, so there is nothing to --record");
   }
