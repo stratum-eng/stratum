@@ -853,7 +853,48 @@ stops at step 5, as its rollback says.
 ## Dry run on staging
 
 Run this whole runbook, end to end, against staging first, including every
-rollback, then the steps again. Use:
+rollback, then the steps again.
+
+Start with `scripts/cutover-dry-run-setup-run.ts`, from a checkout of `main`,
+once the scratch repository holds a copy of `main` and the staging App is
+installed on it. Put your scratch repository, staging project and the
+staging App's id (from the App's settings page) in place of the placeholders:
+
+```bash
+npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
+  --staging-app-id <staging App id> --project @staging-namespace/scratch-project
+npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
+  --staging-app-id <staging App id> --project @staging-namespace/scratch-project --apply
+```
+
+- The first command prints the plan and writes nothing: the Protect Main
+  ruleset it would create, the policy entries it would commit, and the staging
+  import request, each in full.
+- The ruleset is production's Protect Main, read with `gh`, with the staging
+  App's id as the `integration_id` of `stratum/evaluation`. Production's
+  ruleset id, source, links and bypass list are left out, and so is any rule
+  that names another of production's ids (a repository or a team); the plan
+  lists what it left out.
+- The policy entries are this checkout's `github_checks` entry and
+  `merge.requiredChecks`. The rest of the scratch repository's
+  `.stratum/policy.yaml` stays as it is.
+- With `--apply` it commits the entries to a new branch,
+  `cutover-dry-run-policy`, fast-forwards the scratch repository's `main` to
+  that commit, then creates the ruleset, in that order because the ruleset
+  stops direct updates to `main`. It uses your own `gh` sign-in on github.com.
+  Then it prints the import command; run that in the shell from
+  [Set up the shell](#set-up-the-shell), with your staging token in
+  `$STRATUM_AUTH`.
+- Run it again and it finds the ruleset and the entries in place and writes
+  nothing. If a Protect Main ruleset is already there with another App, or the
+  branch is there without the entries, it stops and says what to fix; it
+  never changes or deletes either.
+- It refuses `stratum-eng/stratum` as the scratch repository, production's URL,
+  production's project, the placeholder values, and a staging App id that is
+  production's App id. It never reads or prints a token, and production is only
+  read.
+
+Use:
 
 - `STRATUM_URL=https://staging.app.usestratum.dev`, and a token for staging.
 - A scratch GitHub repository, never `stratum-eng/stratum`, holding a copy of
@@ -878,8 +919,9 @@ Run `npm run cutover:check` with the staging values before step 0 and after
 each step, as in [The check script](#the-check-script). In a dry run its
 `preflight` also prints the `github_checks` entry and `merge.requiredChecks`
 the scratch project's `.stratum/policy.yaml` needs, taken from this checkout's
-own policy file, and fails if the project's file differs. Copy them into the
-scratch repository's policy file before you import it.
+own policy file, and fails if the project's file differs. It ends with the two
+`cutover:dry-run-setup` commands for that scratch repository and project;
+`--apply` puts those entries in place before you import it.
 
 Record the result as a row in the cutover log, with the staging project and
 the scratch repository you used. Fix anything this runbook got wrong before the
