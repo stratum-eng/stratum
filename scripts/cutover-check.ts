@@ -1901,21 +1901,7 @@ async function step1(ctx: Context): Promise<void> {
       "Step 1, item 2",
     );
   }
-  for (const name of ["RELEASE_AUTOPILOT", "WORKSHOP"]) {
-    const reply = await ctx.read.gh(ctx.read.repoPath(`/actions/variables/${name}`));
-    const value = asString(field(reply.body, "value"));
-    if (reply.status === 404)
-      ctx.emit("fail", `Variable ${name}`, "not set; step 1 sets it to off", source);
-    else if (reply.status !== 200)
-      ctx.emit("fail", `Variable ${name}`, describeFailure(reply, name), source);
-    else
-      ctx.emit(
-        value === "off" ? "pass" : "fail",
-        `Variable ${name}`,
-        value === "off" ? "off" : `${JSON.stringify(value)}, expected "off"`,
-        source,
-      );
-  }
+  for (const name of ["RELEASE_AUTOPILOT", "WORKSHOP"]) await checkVariableOff(ctx, name, source);
   await checkFreeze(ctx, true, source);
   ctx.emit(
     "by hand",
@@ -1923,6 +1909,23 @@ async function step1(ctx: Context): Promise<void> {
     "protect-main-before.json and repo-variables-before.txt, kept for the rollbacks",
     "Step 1, item 3",
   );
+}
+
+/** A repository variable step 1 turns off, read with `gh`. */
+async function checkVariableOff(ctx: Context, name: string, source: string): Promise<void> {
+  const reply = await ctx.read.gh(ctx.read.repoPath(`/actions/variables/${name}`));
+  const value = asString(field(reply.body, "value"));
+  if (reply.status === 404)
+    ctx.emit("fail", `Variable ${name}`, "not set; step 1 sets it to off", source);
+  else if (reply.status !== 200)
+    ctx.emit("fail", `Variable ${name}`, describeFailure(reply, name), source);
+  else
+    ctx.emit(
+      value === "off" ? "pass" : "fail",
+      `Variable ${name}`,
+      value === "off" ? "off" : `${JSON.stringify(value)}, expected "off"`,
+      source,
+    );
 }
 
 async function step2(ctx: Context): Promise<void> {
@@ -2197,16 +2200,16 @@ async function step5(ctx: Context): Promise<void> {
   );
 }
 
+/**
+ * Step 6 changes nothing on GitHub: Release Autopilot stays `active`, and its
+ * scheduled runs stay off through `RELEASE_AUTOPILOT` from step 1 until step 7
+ * (SI-316).
+ */
 async function step6(ctx: Context): Promise<void> {
   const source = "Step 6 Check";
   await checkWorkflowState(ctx, "CI - Main Branch", "active", source);
-  await checkWorkflowState(ctx, "Release Autopilot", "disabled_manually", source);
-  ctx.emit(
-    "by hand",
-    "workflows-before.json",
-    "saved before the change, for the rollback",
-    "Step 6, Deploys",
-  );
+  await checkWorkflowState(ctx, "Release Autopilot", "active", source);
+  await checkVariableOff(ctx, "RELEASE_AUTOPILOT", "Step 6, Releases");
 }
 
 /**

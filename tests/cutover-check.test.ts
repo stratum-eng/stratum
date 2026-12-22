@@ -1974,13 +1974,21 @@ describe("step checks", () => {
     ]);
   });
 
-  it("step-6: CI stays active and Release Autopilot is disabled", async () => {
+  it("step-6: CI and Release Autopilot stay active, with RELEASE_AUTOPILOT off", async () => {
     const target = stagingTarget();
     const w = stepWorld(target);
-    expect(failures((await run("step-6", target, w, { token: undefined })).report)).toEqual([
-      "Release Autopilot workflow: active, expected disabled_manually",
-    ]);
-    w.github[`repos/${target.owner}/${target.name}/actions/workflows?per_page=100`] = [
+    const repo = `repos/${target.owner}/${target.name}`;
+    const ok = await run("step-6", target, w, { token: undefined });
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.report.results.find((r) => r.check === "Release Autopilot workflow")).toMatchObject({
+      status: "pass",
+      detail: "active",
+    });
+    expect(ok.report.results.find((r) => r.check === "Variable RELEASE_AUTOPILOT")).toMatchObject({
+      status: "pass",
+      detail: "off",
+    });
+    w.github[`${repo}/actions/workflows?per_page=100`] = [
       200,
       {
         workflows: [
@@ -1989,7 +1997,14 @@ describe("step checks", () => {
         ],
       },
     ];
-    expect(failures((await run("step-6", target, w)).report)).toEqual([]);
+    w.github[`${repo}/actions/variables/RELEASE_AUTOPILOT`] = [
+      200,
+      { name: "RELEASE_AUTOPILOT", value: "on" },
+    ];
+    expect(failures((await run("step-6", target, w)).report)).toEqual([
+      "Release Autopilot workflow: disabled_manually, expected active",
+      'Variable RELEASE_AUTOPILOT: "on", expected "off"',
+    ]);
   });
 
   it("step-7 on staging: mirror pushed, CI ran its Test job, checks pull request closed", async () => {

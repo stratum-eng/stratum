@@ -226,7 +226,7 @@ What it does not check, and prints as `by hand`: the boxes only a person can
 tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
 second maintainer), the App id against the App's settings page, the
 break-glass runbook's section for our mirror, `stratum policy check` (step 3), the saved
-files from steps 1 and 6, and anything that would write. Step 5's sync refusal
+files from step 1, and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
 the repository's owner, the App's permissions and events are by hand too. So
 is a ruleset's bypass list when GitHub's answer leaves `bypass_actors` out,
@@ -428,8 +428,13 @@ Bring Stratum's copy of the project level with GitHub `main`.
 
 ```bash
 curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/sync" \
-  -K "$STRATUM_AUTH"
+  -K "$STRATUM_AUTH" \
+  -H "Content-Type: application/json"
 ```
+
+Keep the `Content-Type` header: without it the route takes the request for the
+settings page's form and answers `302` with an empty body, so there is no
+`hasUpdates` to read.
 
 Or, over MCP, `stratum_sync_project`, then `stratum_get_sync_status`. A sync
 already running answers `400` with "A sync is already in progress for this
@@ -656,8 +661,14 @@ curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/mirror" \
   -d "{\"repo\": \"$REPO\", \"enabled\": false}"
 ```
 
-Check the rollback with step 2's commands: the sync answers again, with
-`"hasUpdates": false`. Reject any `external` change the mirror brought in
+Check the rollback with step 2's commands: the sync answers again. Write
+down Stratum's `main` commit (`GET …/branches`) first. After merges in Stratum
+(step 7 on), the first sync can answer `"hasUpdates": true` once, with
+`"commitsBehind": 1` and `latestCommit` equal to Stratum's `main`: the mirror's
+pushes do not move the commit the project last synced, so GitHub's head looks
+new. That is expected, and the sync it queues brings in nothing. Repeat until
+it answers `"hasUpdates": false`, and check that Stratum's `main` is still the
+commit you wrote down. Reject any `external` change the mirror brought in
 (`GET …/changes?status=external`); its pull request stays open on GitHub.
 
 **If the mirror is not `ok`, don't disable it yet.** While it is `failed`,
@@ -821,7 +832,10 @@ today in the [cutover log](#cutover-log).
    `curl -s "$STRATUM_URL/api/changes/<id>/checks" -K "$STRATUM_AUTH" | jq '.checks[] | {name, status}'`.
    `stratum change merge <id>` before any approval is refused with "Requires 1
    approval, has 0".
-4. The second maintainer approves it (`stratum change review <id> --verdict approve`), and it merges (`stratum change merge <id>`).
+4. The second maintainer approves it on its change page, signed in to Stratum
+   in the browser: an approval needs a browser session, so an API token, and
+   the CLI with it, is refused with `403 SESSION_REQUIRED`. Then it merges
+   (**Merge** on the page, or `stratum change merge <id>`).
 5. Announce that merging is open, in Stratum only.
 6. Turn Release Autopilot's scheduled runs back on, now that merges are open
    (step 1 turned them off; the Workshop stays off, see gap 8):
@@ -891,7 +905,8 @@ The order matters. Step 5's rollback runs while `main` is still locked to the
 App, so GitHub cannot move between the mirror's last push and the project's
 return to layer mode. Every merge made in Stratum stays, because step 5's
 rollback disables the mirror only once it has pushed them all to GitHub, and
-the next sync finds nothing new. If the mirror can't get there, the rollback
+the sync after it brings in nothing new (after merges in Stratum it can answer
+`"hasUpdates": true` once first, as step 5's rollback says). If the mirror can't get there, the rollback
 stops at step 5, as its rollback says.
 
 ## Dry run on staging
@@ -1063,3 +1078,24 @@ cutover.
 13. **The staging project and scratch repository are not named anywhere in the
     repository.** The dry run needs both. Record them in the cutover log's
     column for them the first time (SI-318).
+14. **Step 2's sync sent no `Content-Type`: fixed (SI-408).** The route took
+    it for the settings page's form and answered `302` with an empty body, so
+    "repeat until `hasUpdates: false`" could not be read. Every sync `curl`
+    here now sends `Content-Type: application/json`. Found by the cutover
+    rehearsal test (SI-408).
+15. **Step 7 approved from the CLI: fixed (SI-408).** `stratum change review`
+    runs on an API token, and approvals need a browser session
+    (`403 SESSION_REQUIRED`). The second maintainer now approves on the change
+    page. Found by the cutover rehearsal test (SI-408).
+16. **The rollback after step 7 expected `hasUpdates: false` at once: fixed
+    (SI-408).** The mirror's pushes do not move the project's last-synced
+    commit, so the first sync after Stratum merges answers `hasUpdates: true`
+    once with GitHub's head equal to Stratum's `main`, and the next answers
+    `false`. Step 5's rollback now says so. Found by the cutover rehearsal test
+    (SI-408).
+17. **The check script expected Release Autopilot disabled at step 6: fixed
+    (SI-408).** Its `step-6` check wanted `disabled_manually`; the runbook
+    keeps the workflow `active` with its scheduled runs off through
+    `RELEASE_AUTOPILOT` (SI-316). It now expects `active` and checks that
+    `RELEASE_AUTOPILOT` is `off`. Found by the cutover rehearsal test
+    (SI-408).
