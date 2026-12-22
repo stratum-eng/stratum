@@ -62,12 +62,12 @@ fails when Artifacts refuses it.
 ### Repositories with more than 200,000 files
 
 Stratum lists a repository's files in the browser only up to **200,000** in one
-tree. A repository past that is not cloned to read it either, so its project
-page shows a notice and the `git clone` command instead of the file list, README
-and recent commits. Changes, reviews and merges still work; browse the files in
-a local clone. The import itself finishes, and its result says the submodule scan
-was skipped because the repository is too large to list. The API answers `413`
-with `ARTIFACTS_TREE_TOO_LARGE` for the reads that need the listing.
+tree. Past that, the project page shows a notice and the `git clone` command in
+place of the file list, README and recent commits, and the files API answers
+`413` with `ARTIFACTS_TREE_TOO_LARGE`. Changes, reviews and merges do not
+depend on that listing; browse the files in a local clone. The import itself
+finishes, and its result says the submodule scan was skipped because the
+repository is too large to list.
 
 ### Importing into an organization
 
