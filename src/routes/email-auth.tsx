@@ -15,6 +15,7 @@ import {
 } from "../beta/signup-access";
 import { getMagicLinkEmail } from "../email/templates";
 import { enforceSameOrigin } from "../middleware/csrf";
+import { ssoRefusalForAssertedEmail } from "../services/org-sso-required";
 import { completeBrowserSignIn } from "../services/second-factor";
 import {
   approveAgentSignup,
@@ -825,6 +826,14 @@ app.post("/verify", async (c) => {
         });
       }
 
+      // An org requiring SSO for this address (SI-411): no account is made
+      // for it any way but SSO.
+      const ssoRefusal = await ssoRefusalForAssertedEmail(c, logger, {
+        emails: [email],
+        method: "magic-link",
+      });
+      if (ssoRefusal !== undefined) return c.redirect(ssoRefusal);
+
       const account = await createAccountFromSignupLink(
         c,
         {
@@ -1160,6 +1169,13 @@ async function completeAgentSignup(
     logger.warn("Agent signup for an address that already has an account", { emailHash });
     return emailAuthRedirect(c, "error", "email_exists", "/auth/login");
   }
+
+  // As for an email sign-up: no account for an address an org requires SSO for (SI-411).
+  const ssoRefusal = await ssoRefusalForAssertedEmail(c, logger, {
+    emails: [email],
+    method: "magic-link",
+  });
+  if (ssoRefusal !== undefined) return c.redirect(ssoRefusal);
 
   const account = await createAccountFromSignupLink(
     c,

@@ -5,6 +5,11 @@ import {
   verificationTxtValue,
 } from "../services/domain-verification";
 import { discoverOidcConfiguration } from "../services/oidc-discovery";
+import {
+  carryOrgSsoRequiredOver,
+  readSsoConnection,
+  stopOrgSsoRequiredForConnection,
+} from "../services/org-sso-required";
 import { recordAudit } from "../storage/audit";
 import {
   deleteSsoConnection,
@@ -137,6 +142,11 @@ app.put("/:slug/sso", async (c) => {
   const secret = c.env.SSO_ENCRYPTION_SECRET as string;
   const ciphertext = await encryptToken(body.clientSecret, secret, SSO_SECRET_SALT);
 
+  // The connection's version before the save, so "Require SSO for verified
+  // domains" (SI-411), bound to that version, can be carried over a save that
+  // keeps the same verified domains.
+  const before = await readSsoConnection(c.env, logger, org.id);
+
   const upsertResult = await upsertSsoConnection(c.env.DB, logger, {
     orgId: org.id,
     issuer,
@@ -158,6 +168,17 @@ app.put("/:slug/sso", async (c) => {
     orgId: org.id,
     detail: { connectionId: connection.id, issuer, emailDomains },
   });
+  // An edited domain list clears verification and disables the connection, so
+  // "Require SSO for verified domains" (SI-411) has nothing to stand on.
+  if (!created && (connection.domainsVerifiedAt === null || !connection.enabled)) {
+    await stopOrgSsoRequiredForConnection(c.env, logger, {
+      org,
+      actorId: userId,
+      reason: "domains_changed",
+    });
+  } else if (before?.state === "active") {
+    await carryOrgSsoRequiredOver(c.env, logger, { orgId: org.id, before: before.version });
+  }
 
   return ok(
     {
@@ -206,6 +227,11 @@ app.delete("/:slug/sso", async (c) => {
     subject: org.id,
     orgId: org.id,
     detail: { connectionId: connection.id, reenabledUserIds },
+  });
+  await stopOrgSsoRequiredForConnection(c.env, logger, {
+    org,
+    actorId: userId,
+    reason: "connection_deleted",
   });
 
   return ok({ deleted: true, reenabledUserIds });
@@ -365,6 +391,11 @@ app.post("/:slug/sso/disable", async (c) => {
     orgId: org.id,
     detail: { connectionId: connection.id, enabled: false },
   });
+  await stopOrgSsoRequiredForConnection(c.env, logger, {
+    org,
+    actorId: userId,
+    reason: "connection_disabled",
+  });
 
   return ok({ enabled: false });
 });
@@ -378,8 +409,14 @@ app.post("/:slug/sso/scim-token", async (c) => {
   if (!connectionResult.success) return appError(connectionResult.error);
   const connection = connectionResult.data;
 
+  const before = await readSsoConnection(c.env, logger, org.id);
   const rotateResult = await rotateScimToken(c.env.DB, logger, connection.id);
   if (!rotateResult.success) return appError(rotateResult.error);
+  // A new SCIM token is not a new connection: "Require SSO for verified
+  // domains" (SI-411) stays on across it.
+  if (before?.state === "active") {
+    await carryOrgSsoRequiredOver(c.env, logger, { orgId: org.id, before: before.version });
+  }
 
   await recordAudit(c.env.DB, logger, {
     action: "sso.scim_token.rotated",

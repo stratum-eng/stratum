@@ -2445,8 +2445,8 @@ shapes, and [Authentication](/reference/authentication/) for the SCIM token clas
   or the owner, the response also carries `secondFactorImpact`, and
   `tokenLifetimeImpact` while a maximum token lifetime is set.
 - `PUT /api/orgs/:slug/security` — `{ "requireSecondFactor": true }` (admins/owner).
-  Each field (`requireSecondFactor`, `ipAllowlist`, `maxTokenLifetimeDays`) may
-  be sent alone.
+  Each field (`requireSecondFactor`, `ipAllowlist`, `maxTokenLifetimeDays`,
+  `requireSsoForVerifiedDomains`) may be sent alone.
 
 With `requireSecondFactor` on, a member's browser session reaches this org's
 projects and `/api/orgs/:slug/` endpoints only if it passed a passkey check or
@@ -2526,6 +2526,30 @@ org, only the oldest 10,000 are checked and `truncated: true` is added: the real
 numbers are then at least these, even when they are `0`. Counts only, never
 names. See
 [Organization API token lifetime](/guides/org-token-lifetime/).
+
+#### Require single sign-on for verified domains
+
+- `PUT /api/orgs/:slug/security` — `{ "requireSsoForVerifiedDomains": true }`
+  (admins/owner). A boolean; anything else is `400`. Turning it on needs the
+  org's OIDC connection to be enabled with verified domains, otherwise
+  `409 SSO_CONNECTION_NOT_ACTIVE` with `connection` set to `none`,
+  `unverified` or `disabled`, and nothing in the request is saved. Stored in
+  KV, bound to the connection as it is at that moment; a change writes one
+  `org.sso_required_changed` audit entry with the old and new value. The
+  setting is written before any other field in the same request, so a `409` or
+  `500` from it means nothing else was saved either.
+
+While it is on, browser sign-in other than the org's SSO is refused for
+addresses on the connection's verified domains, and such accounts' other
+browser sessions end on next use (`401 SSO_REQUIRED` for an API call riding
+the cookie). API tokens, agent tokens and OAuth grants are not affected, and
+none already issued is revoked. The owner keeps a magic-link break-glass,
+audited as `org.sso_break_glass_sign_in`, emailed to the owner and every other
+admin, and limited to a 12-hour session that can't be refreshed. Disabling or
+deleting the connection, changing its domains, or any other change to it after
+the setting was turned on, turns the requirement off and audits why (rotating
+the SCIM token or saving the same domains keeps it). See
+[Organization single sign-on](/reference/authentication/#organization-single-sign-on).
 
 ### Members and teams
 

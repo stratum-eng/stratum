@@ -25,6 +25,10 @@ const ERROR_MESSAGES: Record<string, string> = {
   // Second factor (#256): /auth/2fa.
   second_factor_expired: "Your sign-in timed out before it was verified. Please sign in again.",
   second_factor_failed: "Too many failed verification attempts. Please sign in again.",
+  // An org's "Require SSO for verified domains" (SI-411) could not be checked:
+  // the sign-in is refused rather than let through unchecked.
+  sso_check_unavailable:
+    "Your organization's single sign-on settings could not be checked just now. Please try again in a moment.",
 };
 
 const SUCCESS_MESSAGES: Record<string, string> = {

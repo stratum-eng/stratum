@@ -3,6 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authRouter } from "../src/routes/auth";
 import type { Env } from "../src/types";
 
+// This suite runs the sign-in routes on a stub DB, which the "Require SSO for
+// verified domains" lookups (SI-411) cannot read; that rule is exercised end to
+// end, on a real database, in tests/org-sso-required.test.ts.
+vi.mock("../src/services/org-sso-required", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/services/org-sso-required")>()),
+  decideBrowserSignIn: vi.fn(async () => ({ outcome: "allow" })),
+  ssoRefusalForAssertedEmail: vi.fn(async () => undefined),
+}));
+
 vi.mock("../src/storage/users", () => ({
   createUser: vi.fn(),
   getUser: vi.fn(),

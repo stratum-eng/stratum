@@ -199,8 +199,12 @@ environment (`wrangler.toml:84-85`), so it works out of the box.
   Email domains must be DNS-TXT-verified (checked over DoH) before enabling.
   Users sign in at `/auth/sso` (org slug or work email) via authorization-code
   + PKCE; verified-domain emails are JIT-provisioned into the org. Requires
-  the `SSO_ENCRYPTION_SECRET` secret (endpoints 501 without it). No
-  enforcement toggle yet: magic-link login still works for corporate emails.
+  the `SSO_ENCRYPTION_SECRET` secret (endpoints 501 without it). An org
+  admin can require SSO for the verified domains (SI-411,
+  `requireSsoForVerifiedDomains`): other browser sign-ins for those addresses
+  are refused and their sessions end on next use, with an audited magic-link
+  break-glass for the org owner (emailed to the owner and every other admin,
+  12-hour session, not refreshable).
 - SCIM 2.0 Users provisioning at `/scim/v2` (per-connection
   `stratum_scim_*` bearer): Users CRUD with userName/externalId eq filters,
   adopt-existing-account semantics, and reversible deactivation
@@ -264,7 +268,7 @@ environment (`wrangler.toml:84-85`), so it works out of the box.
   a managed offering — the metering, entitlement and enforcement machinery above is
   in the tree, but plan definitions, checkout and subscription state are not,
   and there is no org billing UI, no seat model, and no retention or storage
-  limit. OIDC SSO + SCIM shipped; SAML, SCIM Groups, an SSO enforcement toggle,
+  limit. OIDC SSO + SCIM and the SSO enforcement toggle shipped; SAML, SCIM Groups,
   and an SSO management UI (API only today) remain.
 - Durability is covered: D1 and KV identity back up to R2 daily and on demand,
   along with the reachable history of a rotating slice of repos (coverage rotates

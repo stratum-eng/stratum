@@ -19,11 +19,34 @@ export interface OrgTokenLifetimeView {
   impact?: { apiTokens: number; members: number; truncated?: true };
 }
 
+/** "Require SSO for verified domains" (SI-411) as the page shows it to an admin. */
+export interface OrgSsoRequiredView {
+  /** Whether the org requires SSO now. */
+  required: boolean;
+  /** The org's OIDC connection: the setting can be turned on only when it is active. */
+  connection: "none" | "unverified" | "disabled" | "active";
+}
+
 /** What a save or a removal did, as the redirect's closed vocabulary names it. */
 export type OrgSettingsNotice =
   | { kind: "saved"; change: "set" | "changed" | "unchanged" | "removed" }
   | { kind: "lifetime"; change: "changed" | "unchanged" }
+  | { kind: "sso"; change: "on" | "off" | "unchanged" }
   | { kind: "error"; message: string };
+
+const SSO_SAVED_TEXT: Record<"on" | "off" | "unchanged", string> = {
+  on: "Single sign-on is now required for the organization's verified email domains. Other sign-ins for those addresses are refused, and their browser sessions end the next time they are used.",
+  off: "Single sign-on is no longer required. Members can sign in their usual way again.",
+  unchanged: "Nothing to change: that is the setting already.",
+};
+
+const SSO_CONNECTION_TEXT: Record<OrgSsoRequiredView["connection"], string> = {
+  none: "The organization has no single sign-on connection yet. Set one up and verify its email domains before requiring it.",
+  unverified:
+    "The single sign-on connection's email domains are not verified yet. Verify them and enable the connection before requiring it.",
+  disabled: "The single sign-on connection is disabled. Enable it before requiring it.",
+  active: "",
+};
 
 const LIFETIME_SAVED_TEXT: Record<"changed" | "unchanged", string> = {
   changed: "Maximum API token lifetime saved. It applies to every request from now on.",
@@ -49,6 +72,8 @@ interface OrgSettingsPageProps {
   defaultPolicy: OrgDefaultPolicyView | null | "unavailable";
   /** The maximum API token lifetime, or "unavailable" when it can't be read. Absent: not shown. */
   tokenLifetime?: OrgTokenLifetimeView | "unavailable";
+  /** Require SSO (SI-411), or "unavailable" when it can't be read. Absent: not shown. */
+  ssoRequired?: OrgSsoRequiredView | "unavailable";
   notice?: OrgSettingsNotice;
   /** What the admin typed, kept when a save was refused. */
   draft?: string;
@@ -62,8 +87,9 @@ const SAVED_TEXT: Record<"set" | "changed" | "unchanged" | "removed", string> = 
 };
 
 /**
- * `GET /orgs/:slug/settings` — an org admin's settings for the org: its
- * maximum API token lifetime (SI-403), and its default policy (SI-388), the
+ * `GET /orgs/:slug/settings` — an org admin's settings for the org: whether
+ * it requires single sign-on for its verified domains (SI-411), its maximum
+ * API token lifetime (SI-403), and its default policy (SI-388), the
  * policy every project of the org runs when its repository has no policy file
  * of its own. Server-rendered with no script; the policy text is rendered as
  * text, never as markup.
@@ -73,6 +99,7 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
   org,
   defaultPolicy,
   tokenLifetime,
+  ssoRequired,
   notice,
   draft,
 }) => {
@@ -102,8 +129,77 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
               ? notice.message
               : notice.kind === "lifetime"
                 ? LIFETIME_SAVED_TEXT[notice.change]
-                : SAVED_TEXT[notice.change]}
+                : notice.kind === "sso"
+                  ? SSO_SAVED_TEXT[notice.change]
+                  : SAVED_TEXT[notice.change]}
           </p>
+        </div>
+      )}
+
+      {ssoRequired !== undefined && (
+        <div class="card" id="sso-required">
+          <h2>Require single sign-on</h2>
+          <p class="settings-help">
+            When this is on, anyone whose email address is on one of {org.name}'s verified single
+            sign-on domains must sign in to the web app through {org.name}'s identity provider.
+            Signing in with an email link, GitHub or Google is refused for those addresses, and
+            their existing browser sessions end the next time they are used. Accounts on other
+            domains, such as contractors with a personal address, keep their usual sign-in. API
+            tokens, agent tokens and connected apps keep working, under {org.name}'s other rules:
+            turning this on does not revoke any of them (limit their lifetime with the maximum API
+            token lifetime).
+          </p>
+          <p class="settings-help">
+            Break-glass: the organization's owner can still sign in with an email link if the
+            identity provider is down. Each such sign-in is recorded in the audit log, the owner and
+            every other admin are emailed every time, and the session lasts at most 12 hours and
+            can't be extended. If the owner has a passkey, break-glass asks for it too; without one,
+            it rests on the owner's mailbox alone, so the owner should register a passkey.
+          </p>
+          {ssoRequired === "unavailable" ? (
+            <p class="settings-help settings-notice" role="alert">
+              The current setting could not be read just now. Saving replaces it.
+            </p>
+          ) : (
+            ssoRequired.connection !== "active" && (
+              <p class="settings-help settings-notice">
+                {SSO_CONNECTION_TEXT[ssoRequired.connection]}
+              </p>
+            )
+          )}
+          <form
+            method="post"
+            action={`/orgs/${org.slug}/settings/sso-required`}
+            class="settings-stack-form"
+          >
+            <label>
+              Single sign-on for verified domains
+              <select name="required">
+                <option
+                  value="off"
+                  selected={ssoRequired !== "unavailable" && !ssoRequired.required}
+                >
+                  Not required
+                </option>
+                <option
+                  value="on"
+                  selected={ssoRequired !== "unavailable" && ssoRequired.required}
+                  disabled={
+                    ssoRequired !== "unavailable" &&
+                    !ssoRequired.required &&
+                    ssoRequired.connection !== "active"
+                  }
+                >
+                  Required
+                </option>
+              </select>
+            </label>
+            <div class="settings-actions">
+              <button type="submit" class="btn btn-primary">
+                Save single sign-on setting
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { breakGlassSessionKey } from "../src/storage/org-sso-required";
 import { createOrg } from "../src/storage/orgs";
 import {
   createSession,
@@ -14,6 +15,7 @@ import {
 import { hashToken } from "../src/utils/crypto";
 import { NotFoundError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
+import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const log = {
@@ -108,9 +110,9 @@ describe("Session Storage Functions", () => {
       expect(typeof refreshSession).toBe("function");
     });
 
-    it("takes the caller's user id and the rememberMe flag", () => {
+    it("takes the caller's user id, the rememberMe flag and the KV for break-glass", () => {
       const fn = refreshSession;
-      expect(fn.length).toBe(5);
+      expect(fn.length).toBe(6);
     });
   });
 
@@ -476,7 +478,7 @@ describe("refreshSession (SQLite)", () => {
     const { db, raw } = await seededD1();
     const id = await mustCreate(db, "usr_alice", false);
 
-    const long = await refreshSession(db, id, "usr_alice", true, log);
+    const long = await refreshSession(db, id, "usr_alice", true, log, makeFakeKV());
     if (!long.success) throw new Error("refresh failed");
     expect(long.data.id).toBe(id);
     expect(Date.parse(long.data.expiresAt) - Date.now()).toBeGreaterThan(29 * DAY_MS);
@@ -485,7 +487,7 @@ describe("refreshSession (SQLite)", () => {
       .get(await hashToken(id)) as { expires_at: string };
     expect(stored.expires_at).toBe(long.data.expiresAt);
 
-    const short = await refreshSession(db, id, "usr_alice", false, log);
+    const short = await refreshSession(db, id, "usr_alice", false, log, makeFakeKV());
     if (!short.success) throw new Error("refresh failed");
     const shortLeft = Date.parse(short.data.expiresAt) - Date.now();
     expect(shortLeft).toBeGreaterThan(DAY_MS - 60_000);
@@ -498,7 +500,7 @@ describe("refreshSession (SQLite)", () => {
     const past = new Date(Date.now() - 1000).toISOString();
     raw.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(past, await hashToken(id));
 
-    const result = await refreshSession(db, id, "usr_alice", true, log);
+    const result = await refreshSession(db, id, "usr_alice", true, log, makeFakeKV());
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.code).toBe("SESSION_EXPIRED");
     const stored = raw
@@ -509,7 +511,7 @@ describe("refreshSession (SQLite)", () => {
 
   it("answers not found for an unknown session", async () => {
     const { db } = await seededD1();
-    const result = await refreshSession(db, "sess_unknown", "usr_alice", true, log);
+    const result = await refreshSession(db, "sess_unknown", "usr_alice", true, log, makeFakeKV());
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
   });
@@ -521,7 +523,7 @@ describe("refreshSession (SQLite)", () => {
       .prepare("SELECT expires_at FROM sessions WHERE id = ?")
       .get(await hashToken(bob)) as { expires_at: string };
 
-    const result = await refreshSession(db, bob, "usr_alice", true, log);
+    const result = await refreshSession(db, bob, "usr_alice", true, log, makeFakeKV());
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
     const after = raw
@@ -536,7 +538,7 @@ describe("refreshSession (SQLite)", () => {
     const past = new Date(Date.now() - 1000).toISOString();
     raw.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(past, await hashToken(bob));
 
-    const result = await refreshSession(db, bob, "usr_alice", true, log);
+    const result = await refreshSession(db, bob, "usr_alice", true, log, makeFakeKV());
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
   });
@@ -554,7 +556,7 @@ describe("refreshSession (SQLite)", () => {
       },
     } as unknown as D1Database;
 
-    const result = await refreshSession(racing, id, "usr_alice", true, log);
+    const result = await refreshSession(racing, id, "usr_alice", true, log, makeFakeKV());
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
   });
@@ -574,13 +576,20 @@ describe("refreshSession (SQLite)", () => {
       },
     } as unknown as D1Database;
 
-    const result = await refreshSession(sparseWrite, id, "usr_alice", true, log);
+    const result = await refreshSession(sparseWrite, id, "usr_alice", true, log, makeFakeKV());
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(NotFoundError);
   });
 
   it("returns a storage error when the session cannot be read", async () => {
-    const result = await refreshSession(brokenD1(), "sess_any", "usr_alice", true, log);
+    const result = await refreshSession(
+      brokenD1(),
+      "sess_any",
+      "usr_alice",
+      true,
+      log,
+      makeFakeKV(),
+    );
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.code).toBe("STORAGE_ERROR");
   });
@@ -593,11 +602,69 @@ describe("refreshSession (SQLite)", () => {
     async (_label, error) => {
       const { db } = await seededD1();
       const id = await mustCreate(db, "usr_alice");
-      const result = await refreshSession(updatesFail(db, error), id, "usr_alice", true, log);
+      const result = await refreshSession(
+        updatesFail(db, error),
+        id,
+        "usr_alice",
+        true,
+        log,
+        makeFakeKV(),
+      );
       expect(result.success).toBe(false);
       if (!result.success) expect(result.error.code).toBe("STORAGE_ERROR");
     },
   );
+});
+
+describe("break-glass sessions (SI-411)", () => {
+  it("creates a session with an explicit lifetime, whatever remember-me said", async () => {
+    const { db } = await seededD1();
+    const made = await createSession(db, "usr_alice", log, true, {}, 12 * 60 * 60 * 1000);
+    if (!made.success) throw new Error("create failed");
+    const left = Date.parse(made.data.expiresAt) - Date.now();
+    expect(left).toBeGreaterThan(12 * 60 * 60 * 1000 - 60_000);
+    expect(left).toBeLessThanOrEqual(12 * 60 * 60 * 1000);
+  });
+
+  it("refuses to extend a marked break-glass session, with or without remember-me", async () => {
+    const { db, raw } = await seededD1();
+    const made = await createSession(db, "usr_alice", log, true, {}, 12 * 60 * 60 * 1000);
+    if (!made.success) throw new Error("create failed");
+    const id = made.data.id;
+    const kv = makeFakeKV();
+    await kv.put(
+      breakGlassSessionKey(await hashToken(id)),
+      JSON.stringify({ orgId: "org_1", userId: "usr_alice" }),
+    );
+    for (const rememberMe of [true, false]) {
+      const result = await refreshSession(db, id, "usr_alice", rememberMe, log, kv);
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.code).toBe("SESSION_NOT_EXTENDABLE");
+    }
+    const stored = raw
+      .prepare("SELECT expires_at FROM sessions WHERE id = ?")
+      .get(await hashToken(id)) as { expires_at: string };
+    expect(stored.expires_at).toBe(made.data.expiresAt);
+  });
+
+  it("extends nothing when the marker can't be read", async () => {
+    const { db } = await seededD1();
+    const id = await mustCreate(db, "usr_alice");
+    const kv = makeFakeKV();
+    kv.get = (async () => {
+      throw new Error("KV down");
+    }) as unknown as KVNamespace["get"];
+    const result = await refreshSession(db, id, "usr_alice", true, log, kv);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.code).toBe("SESSION_CHECK_UNAVAILABLE");
+  });
+
+  it("extends an unmarked session as before", async () => {
+    const { db } = await seededD1();
+    const id = await mustCreate(db, "usr_alice", false);
+    const result = await refreshSession(db, id, "usr_alice", true, log, makeFakeKV());
+    expect(result.success).toBe(true);
+  });
 });
 
 describe("deleteAllUserSessions (SQLite)", () => {
