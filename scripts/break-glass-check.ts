@@ -446,7 +446,16 @@ function checkTeam(deps: BreakGlassDeps, target: Target, team: string | undefine
   }
   const id = field(reply.body, "id");
   const members = field(reply.body, "members_count");
-  if (typeof members === "number" && members !== 1) {
+  if (typeof members !== "number") {
+    // The team's bypass lets every member push, so a count we can't read is
+    // not a pass.
+    return {
+      status: "fail",
+      item,
+      detail: `${target.owner}/${team} (id ${String(id)}) exists, but GitHub did not say how many members it has: run this signed in to gh as an organization member who can see the team, and check it holds the maintainer only`,
+    };
+  }
+  if (members !== 1) {
     return {
       status: "fail",
       item,
@@ -456,7 +465,7 @@ function checkTeam(deps: BreakGlassDeps, target: Target, team: string | undefine
   return {
     status: "pass",
     item,
-    detail: `${target.owner}/${team} exists, id ${String(id)}${typeof members === "number" ? ", 1 member" : ""}: check that id against the runbook`,
+    detail: `${target.owner}/${team} exists, id ${String(id)}, 1 member: check that id against the runbook`,
   };
 }
 
@@ -491,16 +500,22 @@ export function githubRepoFromRemote(url: string): { repo?: string; credentials:
 
 interface LockEntry {
   version?: unknown;
+  resolved?: unknown;
+  integrity?: unknown;
   optional?: unknown;
 }
+
+/** The fields that say which artifact was installed: version, source, hash. */
+const LOCK_FIELDS = ["version", "resolved", "integrity"] as const;
 
 /**
  * Whether `node_modules` holds what package-lock.json says, read offline from
  * npm's hidden lockfile, `node_modules/.package-lock.json`, which `npm ci`
  * writes as it installs. The rule:
  *
- * - every package in the hidden lockfile is in package-lock.json at the same
- *   version (nothing extra or different was installed), and
+ * - every package in the hidden lockfile is in package-lock.json with the same
+ *   version, and the same `resolved` source and `integrity` hash wherever both
+ *   files record them (nothing extra or different was installed), and
  * - every package in package-lock.json is in the hidden lockfile, except
  *   optional ones, which npm skips on a platform they are not for (the other
  *   systems' builds of esbuild, workerd and Biome).
@@ -524,11 +539,20 @@ export function lockfileMismatches(lockText: string, hiddenText: string): string
   const problems: string[] = [];
   for (const [path, entry] of Object.entries(hidden)) {
     const wanted = lock[path];
-    if (wanted === undefined) problems.push(`${path} is installed but not in package-lock.json`);
-    else if (wanted.version !== entry.version) {
-      problems.push(
-        `${path} is ${String(entry.version)}, package-lock.json says ${String(wanted.version)}`,
-      );
+    if (wanted === undefined) {
+      problems.push(`${path} is installed but not in package-lock.json`);
+      continue;
+    }
+    for (const key of LOCK_FIELDS) {
+      // A field one file leaves out (a linked workspace package has no
+      // `resolved` hash, for example) is not compared; the version always is.
+      if (key !== "version" && (wanted[key] === undefined || entry[key] === undefined)) continue;
+      if (wanted[key] !== entry[key]) {
+        problems.push(
+          `${path} has ${key} ${String(entry[key])}, package-lock.json says ${String(wanted[key])}`,
+        );
+        break;
+      }
     }
   }
   for (const [path, entry] of Object.entries(lock)) {

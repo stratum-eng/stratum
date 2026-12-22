@@ -470,6 +470,14 @@ describe("break-glass:check, each item failing on its own", () => {
       /has 3 members: the break-glass team holds the maintainer only/,
     ],
     [
+      "team whose member count GitHub does not give",
+      "Maintainer team",
+      (w) => {
+        w.gh[`orgs/drill-owner/teams/${TEAM}`] = { status: 200, body: { id: 9001 } };
+      },
+      /exists, but GitHub did not say how many members it has/,
+    ],
+    [
       "not a clone",
       "Local clone",
       (w) => {
@@ -518,7 +526,7 @@ describe("break-glass:check, each item failing on its own", () => {
           packages: { "node_modules/yaml": { version: "2.7.0" } },
         });
       },
-      /node_modules does not match package-lock.json \(1: node_modules\/yaml is 2.7.0, package-lock.json says 2.8.0\): run npm ci/,
+      /node_modules does not match package-lock.json \(1: node_modules\/yaml has version 2.7.0, package-lock.json says 2.8.0\): run npm ci/,
     ],
     [
       "deploy token not active",
@@ -746,6 +754,41 @@ describe("lockfileMismatches", () => {
       "node_modules/left-pad is installed but not in package-lock.json",
       "node_modules/yaml is missing",
     ]);
+  });
+
+  it("names a package installed from another source or with another hash", () => {
+    const lock = JSON.stringify({
+      packages: {
+        "node_modules/yaml": {
+          version: "2.8.0",
+          resolved: "https://registry.npmjs.org/yaml/-/yaml-2.8.0.tgz",
+          integrity: "sha512-good",
+        },
+        "node_modules/ms": { version: "2.1.3", integrity: "sha512-ms" },
+      },
+    });
+    const hidden = JSON.stringify({
+      packages: {
+        "node_modules/yaml": {
+          version: "2.8.0",
+          resolved: "https://example.com/yaml-2.8.0.tgz",
+          integrity: "sha512-good",
+        },
+        "node_modules/ms": { version: "2.1.3", integrity: "sha512-other" },
+      },
+    });
+    expect(lockfileMismatches(lock, hidden)).toEqual([
+      "node_modules/yaml has resolved https://example.com/yaml-2.8.0.tgz, package-lock.json says https://registry.npmjs.org/yaml/-/yaml-2.8.0.tgz",
+      "node_modules/ms has integrity sha512-other, package-lock.json says sha512-ms",
+    ]);
+  });
+
+  it("compares only the fields both files record, beyond the version", () => {
+    const lock = JSON.stringify({
+      packages: { "node_modules/yaml": { version: "2.8.0", integrity: "sha512-good" } },
+    });
+    const hidden = JSON.stringify({ packages: { "node_modules/yaml": { version: "2.8.0" } } });
+    expect(lockfileMismatches(lock, hidden)).toEqual([]);
   });
 
   it("refuses a lockfile that is not JSON", () => {
