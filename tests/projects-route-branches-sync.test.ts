@@ -164,6 +164,16 @@ afterAll(() => {
   globalThis.fetch = originalFetch;
 });
 
+/** The sync claim D1 holds for a project path (SI-377), or null. */
+async function claimOn(entry: { namespace: string; slug: string }): Promise<string | null> {
+  const row = await env.DB.prepare(
+    "SELECT claimed_by FROM sync_claims WHERE namespace = ? AND slug = ?",
+  )
+    .bind(entry.namespace, entry.slug)
+    .first<{ claimed_by: string }>();
+  return row?.claimed_by ?? null;
+}
+
 beforeEach(async () => {
   // Back to each wrapper's real implementation (or none, for the stand-ins).
   vi.resetAllMocks();
@@ -172,6 +182,9 @@ beforeEach(async () => {
   vi.mocked(runDeletionJob).mockResolvedValue(ok(undefined) as never);
   background.reset();
   env.STATE.store.clear();
+  // Sync claims live in D1 (SI-377); a queued sync's stays, as its mocked job
+  // never runs, so each test starts with none.
+  await env.DB.prepare("DELETE FROM sync_claims").run();
   for (const entry of [PERSONAL, OTHER, PUBLIC, ORG_PROJECT]) {
     const saved = await realState.setProject(env.STATE, entry, logger);
     if (!saved.success) throw saved.error;
@@ -352,21 +365,20 @@ describe("POST .../sync", () => {
   });
 
   it("refuses a second sync while one is running", async () => {
-    await env.STATE.put(
-      `sync-status:${PERSONAL.namespace}:${PERSONAL.slug}`,
-      JSON.stringify({
-        namespace: PERSONAL.namespace,
-        slug: PERSONAL.slug,
-        lastCheckedAt: new Date().toISOString(),
-        lastSyncStatus: "in_progress",
-      }),
-    );
+    // Another job's live claim (SI-377: the claim lives in D1).
+    await env.DB.prepare(
+      "INSERT INTO sync_claims (namespace, slug, claimed_by, claimed_at_ms) VALUES (?, ?, 'other-job', ?)",
+    )
+      .bind(PERSONAL.namespace, PERSONAL.slug, Date.now())
+      .run();
     const json = await call("POST", pathFor("personal", "sync"), "owner", {});
     expect(json.status).toBe(400);
     expect(await errorOf(json)).toBe("A sync is already in progress for this project");
     const page = await call("POST", pathFor("personal", "sync"), "owner", undefined, form);
     expect(page.headers.get("Location")).toBe("/@owner/repo?sync=error&reason=sync-in-progress");
     expect(checkForSyncUpdates).not.toHaveBeenCalled();
+    // The other job's claim is left as it was.
+    expect(await claimOn(PERSONAL)).toBe("other-job");
   });
 
   it("records a failed update check on the project", async () => {
@@ -374,6 +386,8 @@ describe("POST .../sync", () => {
     await expectInternalError(await call("POST", pathFor("personal", "sync"), "owner", {}));
     const stored = await realState.getProjectByPath(env.STATE, "@owner", "repo", logger);
     expect(stored.success && stored.data.lastSyncError).toBe("GitHub said no");
+    // The claim taken for the sync is given back.
+    expect(await claimOn(PERSONAL)).toBeNull();
     const page = await call("POST", pathFor("personal", "sync"), "owner", undefined, form);
     expect(page.headers.get("Location")).toBe("/@owner/repo?sync=error&reason=check-failed");
   });
@@ -398,8 +412,9 @@ describe("POST .../sync", () => {
     const json = await call("POST", pathFor("personal", "sync"), "owner", {});
     expect(json.status).toBe(200);
     expect(await json.json()).toMatchObject({ hasUpdates: false, message: "No updates available" });
-    // The real check rewrites the sync status as it answers; the stand-in doesn't.
-    await env.STATE.delete(`sync-status:${PERSONAL.namespace}:${PERSONAL.slug}`);
+    // The claim is given back, so the page's sync right after is not refused,
+    // even though the stand-in check leaves the "syncing" status record.
+    expect(await claimOn(PERSONAL)).toBeNull();
     const page = await call("POST", pathFor("personal", "sync"), "owner", undefined, form);
     expect(page.headers.get("Location")).toBe("/@owner/repo");
     const jobs = await env.DB.prepare("SELECT COUNT(*) AS n FROM import_jobs").first<{
@@ -414,6 +429,7 @@ describe("POST .../sync", () => {
     await expectInternalError(await call("POST", pathFor("personal", "sync"), "owner", {}));
     const page = await call("POST", pathFor("personal", "sync"), "owner", undefined, form);
     expect(page.headers.get("Location")).toBe("/@owner/repo?sync=error&reason=job-create-failed");
+    expect(await claimOn(PERSONAL)).toBeNull();
   });
 
   it("queues the sync for an org writer, inheriting the import's depth", async () => {
@@ -436,6 +452,9 @@ describe("POST .../sync", () => {
     vi.mocked(checkForSyncUpdates).mockResolvedValue(ok(NEEDS_SYNC as never));
     const page = await call("POST", pathFor("personal", "sync"), "owner", undefined, form);
     expect(page.headers.get("Location")).toBe("/@owner/repo?sync=queued");
+    // A queued sync keeps its claim, named for its job, for the job to release.
+    const job = await env.DB.prepare("SELECT id FROM import_jobs LIMIT 1").first<{ id: string }>();
+    expect(await claimOn(PERSONAL)).toBe(job?.id);
   });
 
   it("marks the job failed and fails the request when the queue refuses the sync", async () => {
@@ -448,6 +467,7 @@ describe("POST .../sync", () => {
       status: string;
     }>();
     expect(job?.status).toBe("failed");
+    expect(await claimOn(PERSONAL)).toBeNull();
   });
 
   describe("without a queue, the sync runs in the request's background", () => {
@@ -462,6 +482,8 @@ describe("POST .../sync", () => {
       const job = await env.DB.prepare("SELECT status FROM import_jobs LIMIT 1").first<{
         status: string;
       }>();
+      // However the background sync ended, it gave its claim back.
+      expect(await claimOn(PERSONAL)).toBeNull();
       return job?.status;
     }
 

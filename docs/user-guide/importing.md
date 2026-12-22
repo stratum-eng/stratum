@@ -224,12 +224,16 @@ object while a sync is active), or follow it live over SSE with
 `GET …/sync/stream` — the sync-status object is emitted every 2 seconds until
 the sync succeeds or fails, and the stream self-closes after 5 minutes.
 
-One sync runs at a time per project. While `lastSyncStatus` is `in_progress`,
-a push to the source and `POST …/sync` both stand aside; the latter answers
-`400` with "A sync is already in progress for this project". The sync clears
-that state when it finishes, fails for the last time, or is cancelled. A sync
-that never reports back cannot hold a project forever: an `in_progress` state
-older than 30 minutes is ignored, and the next push or `POST …/sync` runs.
+One sync runs at a time per project. While a sync is running, a push to the
+source and `POST …/sync` both stand aside; the latter answers `400` with "A sync
+is already in progress for this project". `lastSyncStatus` reads `in_progress`
+while it runs. The sync frees the project when it finishes, fails for the last
+time, is cancelled, or is dropped because its import job was deleted, so the
+next push or `POST …/sync` runs straight away instead of waiting. A sync frees
+the project only for itself: if a newer sync has started meanwhile, that one
+keeps running and keeps the project. Two pushes that arrive together start one
+sync, not two. A sync that never reports back cannot hold a project forever:
+after 30 minutes the next push or `POST …/sync` runs.
 
 Enable automatic syncing with:
 

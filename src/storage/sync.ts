@@ -304,11 +304,17 @@ export async function updateProjectSyncError(
  * source until someone edited KV by hand. Longer than a queue consumer may run
  * (15 minutes), and the job claims again when it starts, so time spent waiting
  * in the queue does not count against a sync that is really running.
+ *
+ * The claim that decides is now the D1 row in src/storage/sync-claims.ts
+ * (SI-377), which lapses after this same time; the `in_progress` state here is
+ * what is shown to users.
  */
 export const SYNC_IN_PROGRESS_TTL_MS = 30 * 60 * 1000;
 
 /**
  * Is a sync of this project running now, as far as its status record can say?
+ * The record is for display; whether a new sync may start is decided by
+ * `claimSync` in src/storage/sync-claims.ts (SI-377).
  *
  * @param status - The project's sync status, if it has one
  * @param nowMs - The current time; a parameter so tests can move it
