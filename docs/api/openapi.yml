@@ -9353,6 +9353,10 @@ paths:
         URL and has no pre-shared credential. The registration confers nothing
         on its own: reaching a user's data still requires that user to complete
         the consent screen in their own browser.
+
+        At most 10 registrations an hour from one IP address; the 11th is
+        refused with `429`. A client that nobody has authorized is deleted
+        once it is 7 days old; a client that was ever authorized is kept.
       security: []
       requestBody:
         required: true
@@ -9362,7 +9366,14 @@ paths:
               type: object
               required: [redirect_uris]
               properties:
-                client_name: { type: string, maxLength: 120 }
+                client_name:
+                  type: string
+                  maxLength: 64
+                  description: |
+                    Shown on the consent screen and in the security email, as
+                    plain text. 1 to 64 characters after trimming; control
+                    characters and text-direction marks, embeddings, overrides
+                    and isolates are refused with `400 invalid_client_metadata`.
                 redirect_uris:
                   type: array
                   minItems: 1
@@ -9393,7 +9404,20 @@ paths:
                   client_id_issued_at: { type: integer }
                   client_secret_expires_at: { type: integer, enum: [0] }
         "400":
-          description: Invalid client metadata, redirect URI, or scope
+          description: |
+            Invalid client metadata (including a `client_name` that is too
+            long or holds control characters), redirect URI, or scope
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
+        "429":
+          description: |
+            Too many registrations from this IP address this hour
+            (`error: too_many_requests`). `Retry-After` gives the seconds until
+            the hour's window ends.
+          headers:
+            Retry-After:
+              schema: { type: integer }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }

@@ -10,6 +10,7 @@
  * would evaluate none of them.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { recordAudit } from "../src/storage/audit";
 import {
   ACCESS_TOKEN_TTL_MS,
   claimAuthorizationCode,
@@ -21,6 +22,7 @@ import {
   isValidCodeChallenge,
   LAST_USED_DEBOUNCE_MS,
   listGrantsForUser,
+  MAX_CLIENT_NAME_LENGTH,
   MAX_REDIRECT_URIS,
   narrowOAuthScope,
   parseScope,
@@ -34,6 +36,7 @@ import {
   revokeToken,
   rotateRefreshToken,
   sweepExpiredAuthorizationCodes,
+  sweepUnusedClients,
   touchOAuthTokenLastUsed,
   verifyClientSecret,
   verifyPkce,
@@ -223,6 +226,154 @@ describe("registerClient", () => {
       redirectUris: ["https://e.example/cb"],
     });
     expect(noName.success).toBe(false);
+  });
+
+  // SI-402: the name is shown on the consent screen and in the security email.
+  it("refuses a client name longer than 64 characters, and accepts one of exactly 64", async () => {
+    expect(MAX_CLIENT_NAME_LENGTH).toBe(64);
+    const long = await registerClient(db, logger, {
+      clientName: "a".repeat(65),
+      redirectUris: ["https://e.example/cb"],
+    });
+    expect(long.success).toBe(false);
+    if (long.success) return;
+    expect(long.error.code).toBe("INVALID_CLIENT_METADATA");
+
+    const exact = await registerClient(db, logger, {
+      clientName: "a".repeat(64),
+      redirectUris: ["https://e.example/cb"],
+    });
+    expect(exact.success).toBe(true);
+    // Counted in characters, not UTF-16 units: 64 emoji is still 64.
+    const emoji = await registerClient(db, logger, {
+      clientName: "\u{1F600}".repeat(64),
+      redirectUris: ["https://e.example/cb"],
+    });
+    expect(emoji.success).toBe(true);
+  });
+
+  it.each([
+    ["a newline", "Editor\nStratum Official"],
+    ["a leading newline that trimming would hide", "\nEditor"],
+    ["a NUL", "Edit\u0000or"],
+    ["DEL", "Edit\u007for"],
+    ["a C1 control", "Edit\u0085or"],
+    ["a right-to-left override", "Evil\u202Eroloc"],
+    ["a left-to-right embedding", "\u202AEditor"],
+    ["a first-strong isolate", "Edit\u2068or"],
+    ["a pop-directional isolate", "Edit\u2069or"],
+    ["a right-to-left mark", "Edit\u200For"],
+  ])("refuses a client name containing %s", async (_label, clientName) => {
+    const result = await registerClient(db, logger, {
+      clientName,
+      redirectUris: ["https://e.example/cb"],
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe("INVALID_CLIENT_METADATA");
+    expect(
+      Number((raw.prepare("SELECT COUNT(*) AS n FROM oauth_clients").get() as { n: number }).n),
+    ).toBe(0);
+  });
+});
+
+describe("unused client sweep (SI-402)", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const NOW = Date.parse("2026-12-22T06:00:00.000Z");
+
+  /** Registers a client and back-dates it to `ageDays` before NOW. */
+  async function clientAged(ageDays: number): Promise<string> {
+    const { client } = await seedClient();
+    raw
+      .prepare("UPDATE oauth_clients SET created_at = ? WHERE id = ?")
+      .run(new Date(NOW - ageDays * DAY_MS).toISOString(), client.id);
+    return client.id;
+  }
+
+  function clientIds(): string[] {
+    return (raw.prepare("SELECT id FROM oauth_clients ORDER BY id").all() as { id: string }[]).map(
+      (row) => row.id,
+    );
+  }
+
+  it("deletes an 8-day-old client that was never authorized, and keeps a 2-day-old one", async () => {
+    const old = await clientAged(8);
+    const young = await clientAged(2);
+
+    const result = await sweepUnusedClients(db, logger, NOW);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.deleted).toBe(1);
+    expect(clientIds()).toEqual([young]);
+    expect(clientIds()).not.toContain(old);
+  });
+
+  it("keeps an 8-day-old client that holds a grant, even a revoked one", async () => {
+    await seedUser();
+    const live = await clientAged(8);
+    const revoked = await clientAged(8);
+    await issueTokens(db, logger, { clientId: live, userId: "usr_1", scope: "mcp:read" });
+    await issueTokens(db, logger, { clientId: revoked, userId: "usr_1", scope: "mcp:read" });
+    raw
+      .prepare("UPDATE oauth_tokens SET revoked_at = ? WHERE client_id = ?")
+      .run(new Date(NOW).toISOString(), revoked);
+
+    const result = await sweepUnusedClients(db, logger, NOW);
+
+    expect(result.success && result.data.deleted).toBe(0);
+    expect(clientIds()).toEqual([live, revoked].sort());
+  });
+
+  it("keeps an 8-day-old client with a pending authorization code", async () => {
+    await seedUser();
+    const pending = await clientAged(8);
+    await issueAuthorizationCode(db, logger, {
+      clientId: pending,
+      userId: "usr_1",
+      redirectUri: "http://127.0.0.1:9000/callback",
+      scope: "mcp:read",
+      codeChallenge: CHALLENGE,
+      resource: null,
+    });
+
+    await sweepUnusedClients(db, logger, NOW);
+
+    expect(clientIds()).toEqual([pending]);
+  });
+
+  it("keeps an 8-day-old client that was authorized once, after its code and grant are gone", async () => {
+    // A consent whose code expired unredeemed, by an account since deleted:
+    // only the append-only audit trail remembers it.
+    const authorized = await clientAged(8);
+    await recordAudit(db, logger, {
+      action: "oauth.authorized",
+      actorType: "user",
+      actorId: "deleted-user",
+      detail: { clientId: authorized, scope: "mcp:read", actAs: "user" },
+    });
+
+    await sweepUnusedClients(db, logger, NOW);
+
+    expect(clientIds()).toEqual([authorized]);
+  });
+
+  it("examines at most 500 clients a run", async () => {
+    const insert = raw.prepare(
+      `INSERT INTO oauth_clients (id, client_secret_hash, client_name, redirect_uris, scope,
+         token_endpoint_auth_method, created_at)
+       VALUES (?, NULL, 'Spam', '["https://e.example/cb"]', 'mcp:read', 'none', ?)`,
+    );
+    const created = new Date(NOW - 30 * DAY_MS).toISOString();
+    for (let i = 0; i < 520; i++) insert.run(`mcpc_spam_${String(i).padStart(4, "0")}`, created);
+
+    const first = await sweepUnusedClients(db, logger, NOW);
+    expect(first.success && first.data.deleted).toBe(500);
+    expect(clientIds()).toHaveLength(20);
+
+    const second = await sweepUnusedClients(db, logger, NOW);
+    expect(second.success && second.data.deleted).toBe(20);
+    expect(clientIds()).toHaveLength(0);
   });
 });
 

@@ -86,7 +86,10 @@ export const REFRESH_GRANT_MAX_MS = 180 * 24 * 60 * 60 * 1000;
 /** Registration bounds. A self-registering client picks all of these, so each
  * one is a size an anonymous caller would otherwise choose for us. */
 export const MAX_REDIRECT_URIS = 10;
-export const MAX_CLIENT_NAME_LENGTH = 120;
+/** In characters (code points), after trimming. The name is shown on the
+ * consent screen and in the security email (SI-387), so a long one could push
+ * the real facts off the screen (SI-402). */
+export const MAX_CLIENT_NAME_LENGTH = 64;
 export const MAX_REDIRECT_URI_LENGTH = 2048;
 
 /** Debounce on `last_used_at`, matching `api_tokens`: without it every
@@ -311,6 +314,23 @@ export function redirectUriMatches(registered: readonly string[], presented: str
   });
 }
 
+/**
+ * Characters a client name may not hold (SI-402): C0 controls and DEL, C1
+ * controls, and the bidirectional marks, embeddings, overrides and isolates
+ * (U+061C, U+200E-U+200F, U+202A-U+202E, U+2066-U+2069). Every one of them
+ * changes how the name LOOKS without being visible itself — a newline splits a
+ * line in the email's text part, and a right-to-left override can make
+ * "Evil\u202Eroloc" read as a different word — and none belongs in an
+ * application's name.
+ */
+const HIDDEN_CHARACTERS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point.
+  /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+export function hasHiddenCharacters(value: string): boolean {
+  return HIDDEN_CHARACTERS.test(value);
+}
+
 export interface RegisteredClient {
   client: OAuthClient;
   /** Returned exactly once, and only for a confidential client. */
@@ -336,8 +356,19 @@ export async function registerClient(
     tokenEndpointAuthMethod?: string;
   },
 ): Promise<Result<RegisteredClient, AppError>> {
+  // Checked before trimming, so a newline at either end is refused rather than
+  // quietly removed: a name that carries one was not written for a person.
+  if (hasHiddenCharacters(opts.clientName)) {
+    return err(
+      new AppError(
+        "client_name must not contain control characters or text-direction overrides",
+        "INVALID_CLIENT_METADATA",
+        400,
+      ),
+    );
+  }
   const clientName = opts.clientName.trim();
-  if (clientName === "" || clientName.length > MAX_CLIENT_NAME_LENGTH) {
+  if (clientName === "" || [...clientName].length > MAX_CLIENT_NAME_LENGTH) {
     return err(
       new AppError(
         `client_name must be 1-${MAX_CLIENT_NAME_LENGTH} characters`,
@@ -1345,6 +1376,104 @@ export async function sweepExpiredAuthorizationCodes(
   } catch (error) {
     const appError = toAppError(error, "sweepExpiredAuthorizationCodes", {});
     logger.error("Failed to sweep expired authorization codes", appError, {});
+    return err(appError);
+  }
+}
+
+/** A registered client that nobody has authorized is removed once it is this
+ * old (SI-402). Long enough for a person to finish connecting an editor they
+ * set up and then left for a weekend. */
+export const UNUSED_CLIENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** How many clients one daily pass examines; the next day takes the rest. */
+const CLIENT_SWEEP_LIMIT = 500;
+
+/**
+ * The client has never been authorized by anyone. Shared by the candidate read
+ * and the DELETE itself, so the two can never disagree, and evaluated inside
+ * the DELETE so a consent that lands between the read and the delete keeps the
+ * client.
+ *
+ * "Ever authorized" is decided from three records, any one of which keeps it:
+ *
+ *  - a grant in `oauth_tokens`, revoked or not: revocation is a soft delete
+ *    there, so a grant row survives for as long as its account does;
+ *  - a row in `oauth_auth_codes`: a pending authorization, or a consent whose
+ *    code has not yet been swept;
+ *  - an `oauth.authorized` audit entry naming the client. Written at every
+ *    consent, append-only, and not touched by account erasure (which rewrites
+ *    the person, not the client id), so it still holds when the code expired
+ *    unredeemed and the grant row went with a deleted account.
+ */
+const NEVER_AUTHORIZED_SQL = `
+  NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id = oauth_clients.id)
+  AND NOT EXISTS (SELECT 1 FROM oauth_auth_codes a WHERE a.client_id = oauth_clients.id)
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_log l
+     WHERE l.action = 'oauth.authorized'
+       AND json_valid(l.detail)
+       AND json_extract(l.detail, '$.clientId') = oauth_clients.id
+  )`;
+
+export interface UnusedClientSweepResult {
+  deleted: number;
+}
+
+/**
+ * Delete registered clients that were never authorized and are older than
+ * {@link UNUSED_CLIENT_MAX_AGE_MS} (SI-402).
+ *
+ * Registration is open by design (RFC 7591), so without this a script could
+ * fill `oauth_clients` with names chosen to look like real tools. A client that
+ * was ever authorized is kept, whatever its age: deleting it would break an
+ * editor install that a person approved.
+ *
+ * Bounded: at most {@link CLIENT_SWEEP_LIMIT} candidates a run, oldest first.
+ * Age is compared in JavaScript, per this module's rule; every `created_at` in
+ * this table is ISO written by `registerClient`, so ordering by it in SQL is
+ * safe. The never-authorized condition is repeated in the DELETE, so a client
+ * someone authorizes between the read and the delete survives.
+ */
+export async function sweepUnusedClients(
+  db: D1Database,
+  logger: Logger,
+  now: number = Date.now(),
+): Promise<Result<UnusedClientSweepResult, AppError>> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT id, created_at FROM oauth_clients
+          WHERE ${NEVER_AUTHORIZED_SQL}
+          ORDER BY created_at ASC LIMIT ?`,
+      )
+      .bind(CLIENT_SWEEP_LIMIT)
+      .all<{ id: string; created_at: string }>();
+
+    const stale = results.filter((row) => {
+      const at = Date.parse(row.created_at);
+      // An unparseable creation time cannot be shown to be young, and the row
+      // was never authorized either way, so it goes.
+      return !Number.isFinite(at) || now - at > UNUSED_CLIENT_MAX_AGE_MS;
+    });
+
+    let deleted = 0;
+    for (let i = 0; i < stale.length; i += CODE_SWEEP_DELETE_CHUNK) {
+      const chunk = stale.slice(i, i + CODE_SWEEP_DELETE_CHUNK);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const result = await db
+        .prepare(
+          `DELETE FROM oauth_clients WHERE id IN (${placeholders}) AND ${NEVER_AUTHORIZED_SQL}`,
+        )
+        .bind(...chunk.map((row) => row.id))
+        .run();
+      deleted += result.meta.changes ?? 0;
+    }
+
+    if (deleted > 0) logger.info("Removed OAuth clients that were never authorized", { deleted });
+    return ok({ deleted });
+  } catch (error) {
+    const appError = toAppError(error, "sweepUnusedClients", {});
+    logger.error("Failed to remove unused OAuth clients", appError, {});
     return err(appError);
   }
 }
