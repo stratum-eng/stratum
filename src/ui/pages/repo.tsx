@@ -324,9 +324,10 @@ export const RepoPage: FC<RepoProps> = ({
 
       {treeTooLarge && (
         <div class="page-notice repo-too-large-notice" role="status">
-          This repository has more files than Stratum lists in the browser (over 200,000), so the
-          file list and README are not shown here. Changes, reviews and merges still work. To browse
-          it, clone it and open it locally.
+          This repository is too large for Stratum to list in the browser (over 200,000 files and
+          folders, or over 500 folders when it has to be read folder by folder), so the file list
+          and README are not shown here. Changes, reviews and merges still work. To browse it, clone
+          it and open it locally.
           {cloneUrl && (
             <p>
               <code class="file-path">git clone {cloneUrl}</code>

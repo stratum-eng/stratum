@@ -55,10 +55,12 @@ The check looks at the files at the branch tip only. A file over 32 MiB that
 appears only in older commits inside `depth` is not seen, and that import still
 fails when Artifacts refuses it.
 
-### Repositories with more than 200,000 files
+### Repositories too large to list
 
-Stratum lists a repository's files in the browser only up to **200,000** in one
-tree. Past that, the project page shows a notice and the `git clone` command in
+Stratum lists a repository's files in the browser only up to **200,000** files
+and folders in one tree. When it has to read the tree folder by folder (for
+example when the full listing is unavailable or too deep), the limit is
+**500** folders. Past either limit, the project page shows a notice and the `git clone` command in
 place of the file list, README and recent commits, and the files API answers
 `413` with `ARTIFACTS_TREE_TOO_LARGE`. Changes, reviews and merges do not
 depend on that listing; browse the files in a local clone. The import itself

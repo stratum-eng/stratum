@@ -248,7 +248,7 @@ async function checkAndHandleCancellation(
 
 /** Said on a completed import whose submodule scan could not run for size (SI-358). */
 const TREE_TOO_LARGE_SCAN_NOTE =
-  ". The submodule scan was skipped because the repository has more files than Stratum lists (over 200,000)";
+  ". The submodule scan was skipped because the repository is too large for Stratum to list (over 200,000 files and folders, or over 500 folders read one by one)";
 
 /**
  * Best-effort read of a just-imported repo's tree for submodule content

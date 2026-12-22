@@ -128,7 +128,7 @@ describe("Project page: repository too large to list (SI-358)", () => {
         cloneUrl="https://app.test/@ada/monorepo.git"
       />,
     );
-    expect(html).toContain("more files than Stratum lists in the browser (over 200,000)");
+    expect(html).toContain("too large for Stratum to list in the browser (over 200,000 files and");
     expect(html).toContain("Changes, reviews and merges still work");
     expect(html).toContain(CLONE);
     expect(html).not.toContain("No commits yet");
