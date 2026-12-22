@@ -825,7 +825,7 @@ describe("an invited team, from invite to a verdict on a GitHub pull request (SI
     expect(byType.get("llm")?.reason).toContain("Advisory");
     // The model was asked once, about this change's diff.
     expect(prompts).toHaveLength(1);
-    expect(models).toEqual(["openai/gpt-5.6-luna"]);
+    expect(models).toEqual(["openai/gpt-6-luna"]);
     expect(prompts[0]).toContain('name = "world"');
 
     // 6. Promote: a pull request on GitHub, with the verdict on it

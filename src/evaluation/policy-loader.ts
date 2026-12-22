@@ -1021,7 +1021,7 @@ export function sanitizeLlmConfig(
     config.model = model;
   }
 
-  // A BYOK entry must name its model. The default (`openai/gpt-5.6-luna`) is an
+  // A BYOK entry must name its model. The default (`openai/gpt-6-luna`) is an
   // id in the AI binding's catalog, and posting it to Anthropic or an OpenAI-compatible
   // endpoint fails every single call — a gate that never runs, discovered one
   // merge at a time. Requiring the field is clearer than inventing a default per
