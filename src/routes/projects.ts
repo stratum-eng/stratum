@@ -85,11 +85,11 @@ import {
   getProjectProvider,
   getProjectSourceUrl,
   getSyncStatus,
-  isSyncInProgress,
   setSyncInProgress,
   updateProjectAfterSync,
   updateProjectSyncError,
 } from "../storage/sync";
+import { claimSync, releaseSyncClaim } from "../storage/sync-claims";
 import { getUser } from "../storage/users";
 import type {
   ArtifactsCreateResult,
@@ -2841,18 +2841,25 @@ app.post("/:namespace/:slug/sync", async (c) => {
     );
   }
 
-  // Check if there's already a sync in progress
-  const syncStatusResult = await getSyncStatus(c.env.STATE, namespace, slug, logger);
-  if (syncStatusResult.success && isSyncInProgress(syncStatusResult.data)) {
+  // Take the project's sync claim for the job about to be made. One D1
+  // statement both checks that no other sync holds a live claim and takes it,
+  // so two requests can't both pass the check (SI-377). D1 that can't be asked
+  // lets the sync go ahead, as an unreadable status always did: a doubled sync
+  // is idempotent, a project that can't sync is not.
+  const importId = generateProjectId();
+  const claim = await claimSync(c.env.DB, namespace, slug, importId, logger);
+  if (claim === "held") {
     if (!isJson) {
       return c.redirect(`/${namespace}/${slug}?sync=error&reason=sync-in-progress`);
     }
     return badRequest("A sync is already in progress for this project");
   }
+  // Every return below that does not hand the job to the queue gives the claim
+  // back, or the project would wait for it to lapse.
+  const releaseClaim = () => releaseSyncClaim(c.env.DB, namespace, slug, importId, logger);
 
-  // Set sync in progress, named for the job about to be made, so the job can
-  // tell this claim from a newer sync's (SI-370).
-  const importId = generateProjectId();
+  // Shown as "syncing", named for the job so the job can tell this record from
+  // a newer sync's (SI-370).
   await setSyncInProgress(c.env.STATE, namespace, slug, logger, importId);
 
   // GitHub resolves per repo (App installation token, else GITHUB_TOKEN), so
@@ -2865,6 +2872,7 @@ app.post("/:namespace/:slug/sync", async (c) => {
   // Check for updates first
   const checkResult = await checkForSyncUpdates(c.env.STATE, project, auth, logger);
   if (!checkResult.success) {
+    await releaseClaim();
     await updateProjectSyncError(c.env.STATE, project, checkResult.error.message, logger);
     if (!isJson) {
       return c.redirect(`/${namespace}/${slug}?sync=error&reason=check-failed`);
@@ -2873,6 +2881,7 @@ app.post("/:namespace/:slug/sync", async (c) => {
   }
 
   if (!checkResult.data.hasUpdates) {
+    await releaseClaim();
     logger.info("No updates available for project", { namespace, slug });
     if (!isJson) {
       return c.redirect(`/${namespace}/${slug}`);
@@ -2913,6 +2922,7 @@ app.post("/:namespace/:slug/sync", async (c) => {
   );
 
   if (!createResult.success) {
+    await releaseClaim();
     await updateProjectSyncError(c.env.STATE, project, createResult.error.message, logger);
     logger.error("Failed to create sync job", createResult.error);
     if (!isJson) {
@@ -2947,6 +2957,7 @@ app.post("/:namespace/:slug/sync", async (c) => {
         },
       );
       // Clear sync in-progress state and mark import as failed before rethrowing
+      await releaseClaim();
       await updateProjectSyncError(
         c.env.STATE,
         project,
@@ -3267,6 +3278,9 @@ export async function processSyncJob(
       logger,
       `Sync failed: ${error instanceof Error ? error.message : String(error)}`,
     );
+  } finally {
+    // However the sync ended, give back the claim the route took for it.
+    await releaseSyncClaim(env.DB, namespace, slug, importId, logger);
   }
 }
 

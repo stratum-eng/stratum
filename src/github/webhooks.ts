@@ -23,7 +23,8 @@ import { createImportJob, getLatestImportDepth } from "../storage/imports";
 import { dismissPrReview, recordPrReview } from "../storage/pr-review-state";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
 import { getWorkspace } from "../storage/state";
-import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/sync";
+import { setSyncInProgress } from "../storage/sync";
+import { claimSync, releaseSyncClaim } from "../storage/sync-claims";
 import { type Env, projectDefaultBranch } from "../types";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger, type Logger } from "../utils/logger";
@@ -178,15 +179,6 @@ async function handlePush(
     return;
   }
 
-  // De-duplicate: skip if a sync is already running for this project.
-  const syncStatusResult = await getSyncStatus(env.STATE, project.namespace, project.slug, logger);
-  if (syncStatusResult.success && isSyncInProgress(syncStatusResult.data)) {
-    logger.info("Sync already in progress, skipping webhook-triggered sync", {
-      projectId: project.id,
-    });
-    return;
-  }
-
   if (!env.IMPORT_QUEUE) {
     logger.warn("IMPORT_QUEUE not configured — webhook sync trigger skipped", {
       projectId: project.id,
@@ -196,7 +188,18 @@ async function handlePush(
     return;
   }
 
+  // De-duplicate: take the project's sync claim for this sync's job, or skip
+  // if another sync holds a live one. One D1 statement checks and takes, so two
+  // pushes arriving together can't both queue a sync (SI-377). D1 that can't be
+  // asked lets the sync go ahead: a doubled sync is idempotent.
   const importId = crypto.randomUUID();
+  const claim = await claimSync(env.DB, project.namespace, project.slug, importId, logger);
+  if (claim === "held") {
+    logger.info("Sync already in progress, skipping webhook-triggered sync", {
+      projectId: project.id,
+    });
+    return;
+  }
   const sourceUrl = project.sourceUrl ?? project.remote;
   // The depth the project was actually imported at, replacing a hardcoded 10.
   // Read before the enqueue (and before the job below is created, which would
@@ -211,18 +214,24 @@ async function handlePush(
     (await getLatestImportDepth(env.DB, project.namespace, project.slug, logger)) ??
     DEFAULT_CLONE_DEPTH;
 
-  // Enqueue FIRST — only write state flags after a successful send().
+  // Enqueue FIRST — only write state flags after a successful send(). A send
+  // that fails gives the claim back, or the project would wait for it to lapse.
   const { queueSyncJob } = await import("../queue/import-queue");
-  await queueSyncJob(env.IMPORT_QUEUE, {
-    importId,
-    projectId: project.id,
-    namespace: project.namespace,
-    slug: project.slug,
-    githubUrl: sourceUrl,
-    branch: sourceBranch,
-    depth: syncDepth,
-    trigger: "webhook",
-  });
+  try {
+    await queueSyncJob(env.IMPORT_QUEUE, {
+      importId,
+      projectId: project.id,
+      namespace: project.namespace,
+      slug: project.slug,
+      githubUrl: sourceUrl,
+      branch: sourceBranch,
+      depth: syncDepth,
+      trigger: "webhook",
+    });
+  } catch (error) {
+    await releaseSyncClaim(env.DB, project.namespace, project.slug, importId, logger);
+    throw error;
+  }
 
   // State flags written only after successful enqueue.
   // Named for this sync's job, so the job can tell this claim from a newer one.

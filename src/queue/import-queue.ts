@@ -37,6 +37,7 @@ import { pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectByPath, setProject } from "../storage/state";
 import { recordSyncHistory, setSyncInProgress, settleSyncStatus } from "../storage/sync";
+import { claimSync, releaseSyncClaim } from "../storage/sync-claims";
 import type {
   EmailMessage,
   Env,
@@ -715,13 +716,27 @@ async function abandonSync(
   importId: string,
   check: Exclude<JobCheck, "run">,
 ): Promise<void> {
-  await settleSyncStatus(
-    env.STATE,
-    namespace,
-    slug,
-    { status: "abandoned", claimedBy: importId, releaseUnnamed: check === "cancelled" },
-    logger,
-  );
+  await endSync(env, namespace, slug, importId, {
+    status: "abandoned",
+    claimedBy: importId,
+    releaseUnnamed: check === "cancelled",
+  });
+}
+
+/**
+ * Record how a sync ended. The job's own D1 claim is released first, in one
+ * statement that leaves a newer sync's claim alone (SI-377); then the KV status
+ * record shown to users is written, as before.
+ */
+async function endSync(
+  env: Env,
+  namespace: string,
+  slug: string,
+  importId: string,
+  outcome: Parameters<typeof settleSyncStatus>[3],
+): Promise<void> {
+  await releaseSyncClaim(env.DB, namespace, slug, importId, logger);
+  await settleSyncStatus(env.STATE, namespace, slug, outcome, logger);
 }
 
 /**
@@ -756,7 +771,7 @@ async function processSyncJob(
       logger.error("Project ID mismatch", undefined, { expected: projectId, got: project.id });
       // The claim was made by path, so it now sits on whichever project is at
       // this path. Release it: that project did not ask for this sync.
-      await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
+      await endSync(env, namespace, slug, importId, { status: "abandoned" });
       msg.ack();
       return;
     }
@@ -764,7 +779,7 @@ async function processSyncJob(
     // No-op if the owner is being erased (see processImportJob for rationale).
     if (await isTargetDeleting(env, project, logger)) {
       logger.info("Skipping sync for deleting owner", { namespace, slug });
-      await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
+      await endSync(env, namespace, slug, importId, { status: "abandoned" });
       msg.ack();
       return;
     }
@@ -782,6 +797,19 @@ async function processSyncJob(
     // the queue for part of that: without this, a job that started late would
     // still be running when its claim lapsed, and the next push would start a
     // second sync beside it.
+    //
+    // The D1 claim decides (SI-377): it is refreshed when it is this job's, or
+    // taken when it is gone or dead. A live claim of another job is left alone
+    // and this job runs as it always did; it releases only its own claim when
+    // it ends, so the other sync's claim stays in place.
+    const claim = await claimSync(env.DB, namespace, slug, importId, logger);
+    if (claim === "held") {
+      logger.warn("Sync job started while another sync holds the claim", {
+        importId,
+        namespace,
+        slug,
+      });
+    }
     await setSyncInProgress(env.STATE, namespace, slug, logger, importId);
 
     // Forge mode (#417), checked again HERE and not only where the job was
@@ -792,13 +820,10 @@ async function processSyncJob(
     if (mirrorMode === "unknown") {
       logger.warn("Sync job: could not read the project's mirror state; retrying", { projectId });
       if (isLastDelivery(msg)) {
-        await settleSyncStatus(
-          env.STATE,
-          namespace,
-          slug,
-          { status: "failed", error: "Sync gave up: the project's mirror state could not be read" },
-          logger,
-        );
+        await endSync(env, namespace, slug, importId, {
+          status: "failed",
+          error: "Sync gave up: the project's mirror state could not be read",
+        });
       }
       msg.retry();
       return;
@@ -817,7 +842,7 @@ async function processSyncJob(
       // Release the claim too. Left in place it would outlive the mirror: were
       // the mirror disabled again, pushes and manual syncs would stand aside
       // for this job until the claim lapsed.
-      await settleSyncStatus(env.STATE, namespace, slug, { status: "abandoned" }, logger);
+      await endSync(env, namespace, slug, importId, { status: "abandoned" });
       msg.ack();
       return;
     }
@@ -909,13 +934,7 @@ async function processSyncJob(
         lastSyncError: syncError.message,
       };
       await setProject(env.STATE, updatedProject, logger);
-      await settleSyncStatus(
-        env.STATE,
-        namespace,
-        slug,
-        { status: "failed", error: syncError.message },
-        logger,
-      );
+      await endSync(env, namespace, slug, importId, { status: "failed", error: syncError.message });
 
       await updateImportStatus(
         env.DB,
@@ -969,13 +988,10 @@ async function processSyncJob(
     // The sync status is where "in progress" was written when this job was
     // queued. Left alone it would say so for good, and every later push and
     // manual sync would stand aside for a sync that finished long ago.
-    await settleSyncStatus(
-      env.STATE,
-      namespace,
-      slug,
-      { status: "success", ...(latestCommitSha !== undefined ? { commit: latestCommitSha } : {}) },
-      logger,
-    );
+    await endSync(env, namespace, slug, importId, {
+      status: "success",
+      ...(latestCommitSha !== undefined ? { commit: latestCommitSha } : {}),
+    });
 
     // Mark sync as complete
     await updateImportStatus(
@@ -1111,13 +1127,7 @@ async function processSyncJob(
       // second sync beside the retry. After the last one nobody is left to
       // clear it.
       if (isLastDelivery(msg)) {
-        await settleSyncStatus(
-          env.STATE,
-          namespace,
-          slug,
-          { status: "failed", error: err.message },
-          logger,
-        );
+        await endSync(env, namespace, slug, importId, { status: "failed", error: err.message });
       }
     }
 

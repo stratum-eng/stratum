@@ -119,7 +119,15 @@ const PROJECT_ID_ONLY_TABLES = [
 ] as const;
 
 /** Tables keyed by the globally-unique (namespace, slug) tuple. */
-const NS_SLUG_TABLES = ["sync_history", "import_jobs", "import_metrics", "failed_imports"] as const;
+const NS_SLUG_TABLES = [
+  "sync_history",
+  "import_jobs",
+  "import_metrics",
+  "failed_imports",
+  // A project's sync claim (migration 120, SI-377). Left behind, a project made
+  // later at the same path would wait for it to lapse before it could sync.
+  "sync_claims",
+] as const;
 
 /** D1 caps bound parameters per statement; 50 keeps IN-lists comfortably under it. */
 const IN_LIST_CHUNK_SIZE = 50;
