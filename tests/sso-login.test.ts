@@ -100,6 +100,8 @@ describe("OIDC SSO login", () => {
   let tokenResponse: () => Response;
   let tokenRequests: URLSearchParams[];
   let tokenRedirectModes: (string | undefined)[];
+  /** What the stubbed JWKS endpoint returns; serves the suite's key by default. */
+  let jwksResponse: () => Response;
 
   function setIdToken(idToken: string): void {
     tokenResponse = () =>
@@ -148,15 +150,15 @@ describe("OIDC SSO login", () => {
     tokenRequests = [];
     tokenRedirectModes = [];
     tokenResponse = () => new Response("not configured by test", { status: 500 });
+    jwksResponse = () =>
+      new Response(JSON.stringify({ keys: [publicJwk] }), {
+        headers: { "content-type": "application/json" },
+      });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input instanceof Request ? input.url : input);
-        if (url.startsWith(JWKS_URI)) {
-          return new Response(JSON.stringify({ keys: [publicJwk] }), {
-            headers: { "content-type": "application/json" },
-          });
-        }
+        if (url.startsWith(JWKS_URI)) return jwksResponse();
         if (url.startsWith(TOKEN_ENDPOINT)) {
           tokenRequests.push(new URLSearchParams(String(init?.body)));
           tokenRedirectModes.push(init?.redirect);
@@ -692,6 +694,60 @@ describe("OIDC SSO login", () => {
       );
       const res = await app.fetch(callbackRequest(state, cookie), env);
       expect(res.headers.get("Location")).toBe("/");
+    });
+
+    describe("JWKS fetch failures", () => {
+      async function expectRefused(): Promise<void> {
+        const { state, nonce, cookie } = await startLogin();
+        setIdToken(await signIdToken({ nonce, email: `jwks@${EMAIL_DOMAIN}` }));
+        const res = await app.fetch(callbackRequest(state, cookie), env);
+        expect(res.status).toBe(302);
+        expect(res.headers.get("Location")).toBe("/auth/sso?error=sso_failed");
+        expect(res.headers.get("Set-Cookie") ?? "").not.toContain("stratum_session=");
+        expect(userRow(`jwks@${EMAIL_DOMAIN}`)).toBeUndefined();
+        const sessions = raw.prepare("SELECT COUNT(*) AS n FROM sessions").get() as { n: number };
+        expect(sessions.n).toBe(0);
+        const failure = raw
+          .prepare("SELECT detail FROM audit_log WHERE action = 'auth.failed'")
+          .get() as { detail: string } | undefined;
+        expect(JSON.parse(failure?.detail ?? "{}")).toMatchObject({ reason: "id_token_invalid" });
+      }
+
+      it("refuses the login when the JWKS endpoint errors", async () => {
+        jwksResponse = () => new Response("unavailable", { status: 503 });
+        await expectRefused();
+      });
+
+      it("refuses the login when the JWKS request fails outright", async () => {
+        jwksResponse = () => {
+          throw new TypeError("network error");
+        };
+        await expectRefused();
+      });
+
+      it("refuses the login when the JWKS body is not a key set", async () => {
+        jwksResponse = () =>
+          new Response("<html>login</html>", { headers: { "content-type": "text/html" } });
+        await expectRefused();
+      });
+
+      it("refuses the login when the JWKS holds no key that signed the token", async () => {
+        const other = await generateKeyPair("ES256");
+        const otherJwk = { ...(await exportJWK(other.publicKey)), kid: "test-key", alg: "ES256" };
+        jwksResponse = () =>
+          new Response(JSON.stringify({ keys: [otherJwk] }), {
+            headers: { "content-type": "application/json" },
+          });
+        await expectRefused();
+      });
+
+      it("refuses the login when the JWKS is empty", async () => {
+        jwksResponse = () =>
+          new Response(JSON.stringify({ keys: [] }), {
+            headers: { "content-type": "application/json" },
+          });
+        await expectRefused();
+      });
     });
 
     it("rejects a token whose exchange fails", async () => {
