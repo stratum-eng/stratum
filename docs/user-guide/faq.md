@@ -98,9 +98,17 @@ external dependencies. GitHub OAuth (needed for GitHub sync) and Google OAuth
 are alternatives, and organizations can configure enterprise SSO (OIDC) for
 sign-in at `/auth/sso`; all resolve to the same email-based account. Magic link,
 GitHub, and Google ask you to choose your username when the account is first
-created; SSO derives one from your work email. Note that SSO does not yet lock
-out the other methods — magic-link sign-in still works for corporate emails
-until an enforcement toggle ships.
+created; SSO derives one from your work email. An organization admin can also
+**require** SSO for the organization's verified email domains (Organization
+settings → Require single sign-on). Then magic link, GitHub and Google sign-in
+are refused for those addresses, and their existing browser sessions end on
+next use; accounts on other domains, API tokens, agent tokens and connected apps
+are not affected, and tokens already issued are not revoked. The organization's
+owner can still sign in by magic link if the identity provider is down; each such
+sign-in is audited and emailed to the owner and the other admins, and lasts at
+most 12 hours. The owner should register a passkey, which break-glass then asks
+for.
+See [Organization single sign-on](../api/authentication.md#organization-single-sign-on).
 
 ## What happens when an evaluation fails?
 

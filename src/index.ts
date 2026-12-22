@@ -1,7 +1,6 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { contextStorage } from "hono/context-storage";
-import { setCookie } from "hono/cookie";
 import { routePath } from "hono/route";
 import { newAccountTelemetryOptOut } from "./analytics/consent";
 import { trackerForRequest } from "./analytics/tracker";
@@ -96,9 +95,9 @@ import { webhooksRouter } from "./routes/webhooks";
 import { workspaceCleanupSettingsRouter } from "./routes/workspace-cleanup-settings";
 import { workspacesRouter } from "./routes/workspaces";
 import { runScheduledJobs } from "./scheduled";
+import { mintBrowserSession } from "./services/second-factor";
 import { meteredEnv } from "./storage/artifacts-op-meter";
 import { setNativeReadSink } from "./storage/native-read-meter";
-import { createSession } from "./storage/sessions";
 import { createUser, getUserByEmail } from "./storage/users";
 import type {
   Env,
@@ -223,25 +222,21 @@ app.get("/dev-login", async (c) => {
       logger.info("Dev login: Using existing user", { userId });
     }
 
-    // Create session
-    const sessionResult = await createSession(c.env.DB, userId, logger);
-    if (!sessionResult.success) {
-      logger.error("Failed to create session", sessionResult.error, { userId });
+    // Minted like every other browser session, so an org's "Require SSO for
+    // verified domains" (SI-411) applies here too: a refused sign-in is sent
+    // to the org's SSO page and gets no cookie.
+    const redirectTo = c.req.query("redirect") || "/";
+    const minted = await mintBrowserSession(c, logger, {
+      userId,
+      method: "dev-login",
+      rememberMe: true,
+      redirectTo,
+    });
+    if (!minted.success) {
+      logger.error("Failed to create session", minted.error, { userId });
       return c.json({ error: "Failed to create session" }, 500);
     }
-
-    // Set cookie
-    setCookie(c, "stratum_session", sessionResult.data.id, {
-      httpOnly: true,
-      secure: true,
-      sameSite: "Lax",
-      maxAge: 2592000,
-      path: "/",
-    });
-
-    // Redirect to home or specified redirect URL
-    const redirectTo = c.req.query("redirect") || "/";
-    return c.redirect(redirectTo);
+    return c.redirect(minted.data);
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
     logger.error("Dev login error", error);

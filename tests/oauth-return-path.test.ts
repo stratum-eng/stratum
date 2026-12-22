@@ -5,6 +5,15 @@ import type { Env } from "../src/types";
 import { isSafeRedirectTarget } from "../src/utils/post-login-redirect";
 import { makeFakeKV } from "./helpers/fake-kv";
 
+// This suite runs the sign-in routes on a stub DB, which the "Require SSO for
+// verified domains" lookups (SI-411) cannot read; that rule is exercised end to
+// end, on a real database, in tests/org-sso-required.test.ts.
+vi.mock("../src/services/org-sso-required", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/services/org-sso-required")>()),
+  decideBrowserSignIn: vi.fn(async () => ({ outcome: "allow" })),
+  ssoRefusalForAssertedEmail: vi.fn(async () => undefined),
+}));
+
 vi.mock("../src/storage/users", () => ({
   getUser: vi.fn(),
   getUserByEmail: vi.fn(),

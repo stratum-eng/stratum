@@ -25,6 +25,10 @@ app.use("*", authMiddleware);
  * the cookie must belong to the authenticated caller; any other answers as a
  * missing session (SI-375).
  * Query param: rememberMe=true/false (default: true for 30 days)
+ *
+ * An org owner's break-glass session (SI-411) is never extended, with or
+ * without rememberMe: 403 `SESSION_NOT_EXTENDABLE`, and the session and its
+ * cookie are left as they are, to end at their 12-hour expiry.
  */
 app.post("/refresh", async (c) => {
   const userId = c.get("userId");
@@ -50,7 +54,7 @@ app.post("/refresh", async (c) => {
 
   logger.debug("Refreshing session", { rememberMe });
 
-  const result = await refreshSession(c.env.DB, sessionId, userId, rememberMe, logger);
+  const result = await refreshSession(c.env.DB, sessionId, userId, rememberMe, logger, c.env.STATE);
 
   if (!result.success) {
     if (result.error.name === "NotFoundError") {
@@ -63,6 +67,27 @@ app.post("/refresh", async (c) => {
       // Session expired - clear cookie
       deleteCookie(c, "stratum_session", { path: "/" });
       return c.json({ error: "Session expired" }, 401);
+    }
+
+    if (result.error.code === "SESSION_NOT_EXTENDABLE") {
+      // A break-glass session (SI-411): refused, and kept until it expires.
+      return c.json(
+        {
+          error: "This session can't be extended. Sign in again when it ends.",
+          code: "SESSION_NOT_EXTENDABLE",
+        },
+        403,
+      );
+    }
+
+    if (result.error.code === "SESSION_CHECK_UNAVAILABLE") {
+      return c.json(
+        {
+          error: "The session could not be checked. Try again.",
+          code: "SESSION_CHECK_UNAVAILABLE",
+        },
+        503,
+      );
     }
 
     return c.json({ error: "Failed to refresh session" }, 500);

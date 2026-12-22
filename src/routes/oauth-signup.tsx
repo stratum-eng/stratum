@@ -20,6 +20,7 @@ import {
   type SignupIdentity,
 } from "../beta/signup-access";
 import { enforceSameOrigin } from "../middleware/csrf";
+import { ssoRefusalForAssertedEmail } from "../services/org-sso-required";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import { getSession } from "../storage/sessions";
@@ -259,6 +260,7 @@ async function issueSessionAndRedirect(
     method: `${record.provider}-oauth`,
     rememberMe,
     redirectTo: record.next ?? remembered,
+    assertedEmail: record.email,
     analytics: { kind, provider: record.provider },
   });
   if (!signedIn.success) {
@@ -420,6 +422,19 @@ app.post("/", async (c) => {
     return formError(c, "invalid_username", username);
   }
 
+  // An org requiring SSO for the provider's address (SI-411): neither a new
+  // account nor a GitHub link onto an existing one, any way but SSO. The
+  // callback checked this before parking the sign-up; the org may have turned
+  // it on since.
+  const ssoRefusal = await ssoRefusalForAssertedEmail(c, logger, {
+    emails: [record.email],
+    method: `${record.provider}-oauth`,
+  });
+  if (ssoRefusal !== undefined) {
+    await clearPendingSignup(c, token);
+    return c.redirect(ssoRefusal);
+  }
+
   // The account may have come into being while the form was open — a magic
   // link finished in another tab, say. The identity is verified either way, so
   // this is a sign-in, not a second account; the parked record is spent.
@@ -481,6 +496,15 @@ app.post("/", async (c) => {
         provider: record.provider,
       });
       return formError(c, "email_exists", username);
+    }
+    // The invited address is the new account's own, so it is held to SI-411 too.
+    const invitedRefusal = await ssoRefusalForAssertedEmail(c, logger, {
+      emails: [email],
+      method: `${record.provider}-oauth`,
+    });
+    if (invitedRefusal !== undefined) {
+      await clearPendingSignup(c, token);
+      return c.redirect(invitedRefusal);
     }
   }
 

@@ -41,6 +41,12 @@ import {
   ORG_DEFAULT_POLICY_MAX_BYTES,
   writeOrgDefaultPolicy,
 } from "../services/org-default-policy";
+import {
+  noActiveConnectionMessage,
+  readOrgSsoRequiredInForce,
+  ssoConnectionState,
+  writeOrgSsoRequired,
+} from "../services/org-sso-required";
 import { tokenLifetimeImpactFor, writeOrgTokenLifetime } from "../services/org-token-lifetime";
 import { recordAudit } from "../storage/audit";
 import { getOrgDefaultPolicy } from "../storage/org-default-policy";
@@ -85,6 +91,7 @@ import {
   type OrgDefaultPolicyView,
   type OrgSettingsNotice,
   OrgSettingsPage,
+  type OrgSsoRequiredView,
   type OrgTokenLifetimeView,
 } from "../ui/pages/org-settings";
 import { OrgUsagePage } from "../ui/pages/org-usage";
@@ -661,13 +668,28 @@ async function tokenLifetimeView(
   return { maxDays: stored.data.maxDays, ...(impact !== undefined ? { impact } : {}) };
 }
 
+/** The org's "Require SSO for verified domains" (SI-411) as the settings page shows it. */
+async function ssoRequiredView(
+  c: AppContext,
+  org: { id: string },
+  logger: Logger,
+): Promise<OrgSsoRequiredView | "unavailable"> {
+  const [inForce, connection] = await Promise.all([
+    readOrgSsoRequiredInForce(c.env, logger, org.id),
+    ssoConnectionState(c.env, logger, org.id),
+  ]);
+  if (!inForce.success || connection === null) return "unavailable";
+  return { required: inForce.data, connection };
+}
+
 async function renderSettings(
   c: AppContext,
   access: NonNullable<Access>,
-  opts: { notice?: OrgSettingsNotice; draft?: string; status?: 200 | 400 | 500 } = {},
+  opts: { notice?: OrgSettingsNotice; draft?: string; status?: 200 | 400 | 409 | 500 } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
   const tokenLifetime = await tokenLifetimeView(c, org, logger);
+  const ssoRequired = await ssoRequiredView(c, org, logger);
   const stored = await getOrgDefaultPolicy(c.env.STATE, org.id, logger);
   let defaultPolicy: OrgDefaultPolicyView | null | "unavailable" = "unavailable";
   if (stored.success) {
@@ -687,6 +709,7 @@ async function renderSettings(
       org={{ slug: org.slug, name: org.name }}
       defaultPolicy={defaultPolicy}
       tokenLifetime={tokenLifetime}
+      ssoRequired={ssoRequired}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
       {...(opts.draft !== undefined ? { draft: opts.draft } : {})}
     />,
@@ -702,7 +725,48 @@ app.get("/:slug/settings", async (c) => {
   const lifetime = LIFETIME_SAVED.find((value) => value === c.req.query("tokenLifetime"));
   if (lifetime)
     return renderSettings(c, access, { notice: { kind: "lifetime", change: lifetime } });
+  const sso = SSO_SAVED.find((value) => value === c.req.query("sso"));
+  if (sso) return renderSettings(c, access, { notice: { kind: "sso", change: sso } });
   return renderSettings(c, access);
+});
+
+/** The closed vocabulary a require-SSO save redirects with (SI-411). */
+const SSO_SAVED = ["on", "off", "unchanged"] as const;
+
+// Require SSO for verified domains (SI-411): "on" or "off". Org admins only
+// (`orgAdminSession`); the CSRF middleware's same-origin check covers the form.
+app.post("/:slug/settings/sso-required", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const body = await c.req.parseBody();
+  const raw = typeof body.required === "string" ? body.required : "";
+  if (raw !== "on" && raw !== "off") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: "Choose whether single sign-on is required." },
+      status: 400,
+    });
+  }
+  const written = await writeOrgSsoRequired(c.env, logger, {
+    org,
+    actorId: user.id,
+    required: raw === "on",
+    via: "page",
+  });
+  if (written.outcome === "no_active_connection") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: noActiveConnectionMessage(written.state) },
+      status: 409,
+    });
+  }
+  if (written.outcome === "failed") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: `${written.message}. Try again in a moment.` },
+      status: 500,
+    });
+  }
+  const change = written.outcome === "unchanged" ? "unchanged" : raw;
+  return c.redirect(`/orgs/${org.slug}/settings?sso=${change}#sso-required`, 303);
 });
 
 // Org maximum API token lifetime (SI-403): "off", "30", "90" or "365".

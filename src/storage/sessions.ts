@@ -4,6 +4,12 @@ import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
 import { parseSecondFactor, parseUnmetOrgs, unmetPolicyOrgsSql } from "./credential-factors";
+import {
+  getBreakGlassSession,
+  parseSsoDomainConnection,
+  type SsoDomainConnection,
+  ssoDomainConnectionSql,
+} from "./org-sso-required";
 
 // Sessions are stored HASHED at rest: the `id` column holds hashToken(rawId), and
 // the raw id is only ever held by the client cookie. A read-only leak of the
@@ -35,6 +41,14 @@ export interface Session {
    * any user out of everything they own.
    */
   unmetSecondFactorOrgs?: UnmetSecondFactorOrg[];
+  /**
+   * The enabled, domain-verified SSO connection that covers the account's own
+   * email domain, if any, with its org and version — read by `getSession` in
+   * the same query, so the "Require SSO for verified domains" check (SI-411)
+   * costs nothing for an account no connection covers. Whether that org
+   * requires SSO is decided by the caller (`checkSessionSso`).
+   */
+  ssoDomainConnection?: SsoDomainConnection;
 }
 
 export interface UnmetSecondFactorOrg {
@@ -50,6 +64,7 @@ interface SessionRow {
   second_factor?: string | null;
   sso_org_id?: string | null;
   unmet_policy_orgs?: string | null;
+  sso_domain_connection?: string | null;
 }
 
 function rowToSession(row: SessionRow): Session {
@@ -64,7 +79,13 @@ function rowToSession(row: SessionRow): Session {
     ...(row.unmet_policy_orgs
       ? { unmetSecondFactorOrgs: parseUnmetOrgs(row.unmet_policy_orgs) }
       : {}),
+    ...ssoDomainConnectionOf(row),
   };
+}
+
+function ssoDomainConnectionOf(row: SessionRow): { ssoDomainConnection?: SsoDomainConnection } {
+  const connection = parseSsoDomainConnection(row.sso_domain_connection);
+  return connection !== undefined ? { ssoDomainConnection: connection } : {};
 }
 
 /** What a new session records about how it was authenticated (#256). */
@@ -86,7 +107,9 @@ export function sessionCreatedAtMs(createdAt: string | undefined): number | null
 
 /**
  * Start a session for a user, recording how they authenticated. Returns the
- * raw id for the cookie; only its hash is stored.
+ * raw id for the cookie; only its hash is stored. `lifetimeMs`, when given,
+ * replaces the "remember me" lifetime (an org owner's break-glass session,
+ * SI-411, lives 12 hours whatever was asked).
  */
 export async function createSession(
   db: D1Database,
@@ -94,13 +117,16 @@ export async function createSession(
   logger: Logger,
   rememberMe = true,
   factors: SessionFactors = {},
+  lifetimeMs?: number,
 ): Promise<Result<Session, AppError>> {
   logger.debug("Creating session", { userId, rememberMe });
   try {
     const id = newId("sess");
     // 30 days for remember me, 1 day otherwise
     const expirationDays = rememberMe ? 30 : 1;
-    const expiresAt = new Date(Date.now() + expirationDays * 24 * 60 * 60 * 1000).toISOString();
+    const expiresAt = new Date(
+      Date.now() + (lifetimeMs ?? expirationDays * 24 * 60 * 60 * 1000),
+    ).toISOString();
 
     await db
       .prepare(
@@ -160,7 +186,8 @@ export async function getSession(
                   userId: "s.user_id",
                   secondFactor: "s.second_factor",
                   ssoOrgId: "s.sso_org_id",
-                })} AS unmet_policy_orgs
+                })} AS unmet_policy_orgs,
+                ${ssoDomainConnectionSql("s.user_id")} AS sso_domain_connection
          FROM sessions s WHERE s.id = ?`,
       )
       .bind(await hashToken(id))
@@ -275,6 +302,12 @@ export async function deleteSessionByStoredId(
  * authenticated caller. A session of another user answers exactly as an unknown
  * one (NotFoundError), so the caller learns nothing about whether it exists or
  * has expired (SI-375).
+ *
+ * `kv` is the STATE namespace, and is required so that no caller can skip the
+ * break-glass check: an org owner's break-glass session (SI-411) is never
+ * extended, whatever `rememberMe` says: it keeps its 12-hour expiry
+ * and the refresh answers `SESSION_NOT_EXTENDABLE` (403). A marker that can't
+ * be read answers `SESSION_CHECK_UNAVAILABLE` (503) and extends nothing.
  */
 export async function refreshSession(
   db: D1Database,
@@ -282,6 +315,7 @@ export async function refreshSession(
   userId: string,
   rememberMe: boolean,
   logger: Logger,
+  kv: KVNamespace,
 ): Promise<Result<Session, AppError | NotFoundError>> {
   // Never log the raw id (the bearer cookie).
   logger.debug("Refreshing session", { rememberMe });
@@ -309,6 +343,23 @@ export async function refreshSession(
     logger.warn("Attempted to refresh expired session", { userId: session.userId });
     return err(
       new AppError("Session has expired", "SESSION_EXPIRED", 401, { userId: session.userId }),
+    );
+  }
+
+  const marker = await getBreakGlassSession(kv, await hashToken(id), logger);
+  if (marker.kind === "unreadable") {
+    return err(
+      new AppError("Session could not be checked", "SESSION_CHECK_UNAVAILABLE", 503, {
+        userId: session.userId,
+      }),
+    );
+  }
+  if (marker.kind === "marked") {
+    logger.warn("Refused to extend a break-glass session", { userId: session.userId });
+    return err(
+      new AppError("Session can't be extended", "SESSION_NOT_EXTENDABLE", 403, {
+        userId: session.userId,
+      }),
     );
   }
 

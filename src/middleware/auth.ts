@@ -1,9 +1,14 @@
 import type { MiddlewareHandler } from "hono";
-import { getCookie } from "hono/cookie";
+import { deleteCookie, getCookie } from "hono/cookie";
 import { warmEntitlements } from "../billing/entitlements";
 import { isGitHttpPath } from "../routes/git-http";
 import { isOAuthClientEndpoint } from "../routes/mcp-oauth";
 import { applyCredentialPolicy } from "../services/org-second-factor";
+import {
+  auditSsoRequiredRefusal,
+  checkSessionSso,
+  ssoRequiredResponse,
+} from "../services/org-sso-required";
 import { type ApiTokenLifetime, applyApiTokenLifetime } from "../services/org-token-lifetime";
 import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken, touchApiTokenLastUsed } from "../storage/api-tokens";
@@ -697,6 +702,57 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
         if (!userResult.success || userResult.data.deletingAt || userResult.data.disabledAt) {
           logger.warn("Auth rejected - session user missing, deleting, or disabled", { userId });
           return c.json({ error: "Unauthorized" }, 401);
+        }
+
+        // An org requiring SSO for the account's email domain (SI-411) ends a
+        // session that did not sign in through that org's IdP, on its next use
+        // — before any auth context is set. The sign-in pages themselves
+        // (`/auth/*`) carry on as signed out, so the person can sign in again
+        // there; everything else is answered with the org's SSO page.
+        const sso = await checkSessionSso(c.env, logger, {
+          rawId: sessionId,
+          userId,
+          accountEmail: userResult.data.email,
+          ...(sessionResult.data.ssoOrgId !== undefined
+            ? { ssoOrgId: sessionResult.data.ssoOrgId }
+            : {}),
+          ...(sessionResult.data.ssoDomainConnection !== undefined
+            ? { ssoDomainConnection: sessionResult.data.ssoDomainConnection }
+            : {}),
+        });
+        const onAuthPage = c.req.path.startsWith("/auth/");
+        if (sso.outcome === "unavailable") {
+          logger.warn("Session refused - the SSO requirement could not be checked", { userId });
+          if (onAuthPage) {
+            await next();
+            return;
+          }
+          return c.json(
+            {
+              error: "Your organization's single sign-on settings could not be checked. Try again.",
+              code: "SSO_CHECK_UNAVAILABLE",
+            },
+            503,
+          );
+        }
+        if (sso.outcome === "end") {
+          logger.warn("Session ended - the org requires SSO for this account", {
+            userId,
+            orgId: sso.org.id,
+          });
+          await deleteSession(c.env.DB, sessionId, userId, logger);
+          deleteCookie(c, "stratum_session", { path: "/" });
+          await auditSsoRequiredRefusal(c, logger, {
+            userId,
+            method: "session",
+            org: sso.org,
+            via: "session",
+          });
+          if (onAuthPage) {
+            await next();
+            return;
+          }
+          return ssoRequiredResponse(c, sso.org.slug);
         }
 
         // Org second-factor policy (#256): recorded, not enforced, here. An org

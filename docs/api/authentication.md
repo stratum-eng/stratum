@@ -284,6 +284,83 @@ or the refresh token ends the grant.
 The session must belong to the user the request is authenticated as. A cookie
 that names another user's session gets the same `401 {"error": "Session not
 found"}` as one that names no session, and that session is left unchanged.
+An organization owner's break-glass session (see below) is never extended:
+`403 SESSION_NOT_EXTENDABLE`, with the session and its cookie left to expire
+at their 12-hour limit; if that can't be checked just now, `503
+SESSION_CHECK_UNAVAILABLE` and nothing changes.
+
+## Organization single sign-on
+
+An organization with an OIDC connection signs its members in at `/auth/sso`.
+An org admin or the owner can also **require** it: set
+`requireSsoForVerifiedDomains` with `PUT /api/orgs/{slug}/security`, or use
+**Require single sign-on** on the organization's settings page. It can be
+turned on only while the connection is enabled and its email domains are
+verified; otherwise the answer is `409 SSO_CONNECTION_NOT_ACTIVE`. Each change
+is recorded in the org's audit log (`org.sso_required_changed`, with who, the
+old and the new value) and shown on the org's activity page.
+
+While it is on, for an account whose email address is on one of the
+organization's verified domains:
+
+- Signing in by magic link, GitHub or Google is refused, and the browser is
+  sent to `/auth/sso/{slug}/required`, which leads to the org's identity
+  provider. Signing up with such an address any way but SSO is refused before
+  the account is created, and no GitHub or Google identity is linked to it.
+- An existing browser session that did not sign in through the org's SSO ends
+  the next time it is used: a page load is sent to the same page, and an API
+  call riding the cookie gets `401 SSO_REQUIRED` naming it.
+- API tokens, agent tokens, MCP OAuth grants already given and git credentials
+  keep working. Turning the requirement on does **not** revoke any API token or
+  agent token a covered person already holds; to bound how long such tokens
+  live, set the org's maximum API token lifetime (`maxTokenLifetimeDays`,
+  SI-403). The org's other rules (second factor, IP allowlist, token lifetime)
+  still apply to them.
+
+Which addresses count: the account's own address, and the address GitHub,
+Google or the identity provider asserts for that sign-in. The domain is the
+part after the last `@`, with one trailing dot dropped and converted to its
+ASCII (punycode) form, so `dev@acme.com.` and the Unicode spelling of a
+verified punycode domain count too, at sign-in and for existing sessions
+alike; it is then compared exactly: a verified
+`acme.com` covers neither `evilacme.com` nor `sub.acme.com` (verify a subdomain
+as a domain of its own). Accounts whose own address is on another domain, such
+as contractors with a personal address, keep their usual sign-in.
+
+Refusing GitHub or Google by the address they assert is **not** a boundary for
+an account whose own address is on another domain: that account is not
+covered, and can still sign in with any provider (or magic link) whose address
+is not on a verified domain. Only accounts whose own address is covered are
+held to the org's identity provider.
+
+**Break-glass.** The organization's owner can still sign in by magic link if
+the identity provider is down. Each such sign-in writes an
+`org.sso_break_glass_sign_in` entry in the org's audit log and emails, every
+time, the owner and every other admin of the organization (naming the owner
+and the time, linking to the org's activity page). The break-glass session
+lasts at most 12 hours whatever "remember me" said, and
+`POST /auth/sessions/refresh` refuses to extend it (`403
+SESSION_NOT_EXTENDABLE`; the session itself is kept until it expires). If the
+owner has a passkey, break-glass asks for it like any other sign-in. An owner
+without one relies on their mailbox alone, so the owner of an organization that
+requires SSO should register a passkey. Admins have no break-glass, and the
+owner's other sessions end like anyone else's.
+
+**When the connection stops being active.** Enforcement needs an enabled
+connection with verified domains, so disabling or deleting the connection, or
+changing its domains (which clears their verification), stops it at once. The
+stored setting is also bound to the connection as it was when the setting was
+turned on, so any later change to the connection (disabling and enabling it
+again included) turns the requirement off, with an `org.sso_required_changed`
+audit entry naming the reason: enabling the connection again never brings it
+back by itself; an admin turns it on again. Rotating the SCIM token, or saving
+the connection with the same domains, keeps it on.
+
+If the setting or the connection can't be read, a sign-in it could apply to is
+refused with a "try again" message rather than let through, and a session
+request gets `503 SSO_CHECK_UNAVAILABLE` (the session is kept). Enforcement
+reads the setting through a 30-second edge cache, so turning it on or off can
+take up to about 30 seconds longer than other settings to apply everywhere.
 
 ## Second factor (passkeys)
 

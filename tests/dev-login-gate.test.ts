@@ -26,6 +26,14 @@ vi.mock("../src/storage/sessions", () => ({
   createSession: vi.fn(async () => ({ success: true, data: { id: "sess_dev" } })),
 }));
 
+// The session is minted by `mintBrowserSession`, which first asks whether an
+// org requires SSO for the account (SI-411, covered end to end in
+// org-sso-required.test.ts); this file has no database, so the answer is "no".
+vi.mock("../src/services/org-sso-required", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/services/org-sso-required")>()),
+  decideBrowserSignIn: vi.fn(async () => ({ outcome: "allow" })),
+}));
+
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
     ARTIFACTS: {} as Env["ARTIFACTS"],
@@ -53,6 +61,8 @@ describe("SEC-5: /dev-login gating", () => {
   it("mints a session (302 redirect) on localhost when explicitly enabled", async () => {
     const res = await app.fetch(devLoginRequest(), makeEnv({ DEV_LOGIN_ENABLED: "true" }));
     expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("/");
+    expect(res.headers.get("set-cookie") ?? "").toContain("stratum_session=sess_dev");
   });
 
   it("refuses a disabled account even when the gate is open", async () => {

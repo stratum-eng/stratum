@@ -969,7 +969,19 @@ export type SecurityNoticeEvent =
   | { kind: "passkey_added"; passkeyName: string }
   | { kind: "passkey_removed"; passkeyName?: string }
   | { kind: "two_factor_off"; passkeyName?: string }
-  | { kind: "recovery_codes" };
+  | { kind: "recovery_codes" }
+  /**
+   * The owner of an org that requires SSO signed in by magic link instead
+   * (SI-411 break-glass). Sent every time, outside the per-kind rate limit.
+   */
+  | { kind: "sso_break_glass"; orgSlug: string }
+  /**
+   * Sent to every OTHER admin of that org when its owner signs in by
+   * break-glass (SI-411), every time: the owner's mailbox alone should not be
+   * the only place a break-glass sign-in is seen. Its one link is the org's
+   * activity page.
+   */
+  | { kind: "sso_break_glass_admin"; orgSlug: string; ownerUsername: string };
 
 export type SecurityNoticeKind = SecurityNoticeEvent["kind"];
 
@@ -999,6 +1011,12 @@ interface SecurityNoticeCopy {
   facts: Array<[string, string]>;
   action: string;
   more: (count: number) => string;
+  /**
+   * Set for a notice about someone else's action, sent to an org admin: its
+   * closing lines replace the account-security ones, and it has no link to
+   * the recipient's own security page.
+   */
+  aboutOrg?: { ifUnexpected: string; why: string };
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -1097,6 +1115,30 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
             "times two-factor sign-in was turned off",
           ),
       };
+    case "sso_break_glass":
+      return {
+        subject: "Your Stratum account signed in without single sign-on",
+        lead: "Your Stratum account signed in with an email link, bypassing the single sign-on your organization requires. As the organization's owner you can do this when its identity provider is down; every such sign-in is recorded in the organization's audit log.",
+        facts: [["Organization", oneLine(event.orgSlug, 64)]],
+        action: "Review your sessions",
+        more: (n) => plural(n, "sign-in without single sign-on", "sign-ins without single sign-on"),
+      };
+    case "sso_break_glass_admin":
+      return {
+        subject: "Your organization's owner signed in without single sign-on",
+        lead: "The owner of an organization you administer on Stratum signed in with an email link, bypassing the single sign-on the organization requires. The owner can do this when the identity provider is down; every such sign-in is recorded in the organization's audit log.",
+        facts: [
+          ["Organization", oneLine(event.orgSlug, 64)],
+          ["Owner", oneLine(event.ownerUsername, 64)],
+        ],
+        action: "Review the organization's activity",
+        more: (n) => plural(n, "sign-in without single sign-on", "sign-ins without single sign-on"),
+        aboutOrg: {
+          ifUnexpected:
+            "If you did not expect this, ask the owner whether it was them, and check the organization's activity.",
+          why: "Stratum sends this email to every admin of an organization that requires single sign-on whenever its owner signs in without it. It cannot be turned off.",
+        },
+      };
     case "recovery_codes":
       return {
         subject: "New recovery codes were generated for your Stratum account",
@@ -1154,9 +1196,17 @@ export function getSecurityNoticeEmail(data: SecurityNoticeEmailData): {
     moreCount > 0 ? `Since the last email about this, ${copy.more(moreCount)} as well.` : "";
 
   const ifNotYou =
+    copy.aboutOrg?.ifUnexpected ??
     "If this was you, there is nothing to do. If it was not, revoke it now, then review your account's sessions, passkeys and tokens.";
   const why =
+    copy.aboutOrg?.why ??
     "Stratum sends this email for every account whenever a credential is added or a security setting is turned off. It cannot be turned off.";
+  // A notice about the org links only to the org's activity page.
+  const securityLine = copy.aboutOrg ? "" : `\nReview your account's security: ${securityUrl}`;
+  const securityLink = copy.aboutOrg
+    ? ""
+    : `
+      <a href="${escapeHtml(securityUrl)}" style="color: #a0a0a0;">Review your account's security</a>.`;
 
   const text = `${copy.lead}
 
@@ -1164,8 +1214,7 @@ ${facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
 ${more ? `\n${more}\n` : ""}
 ${copy.action}: ${reviewUrl}
 
-${ifNotYou}
-Review your account's security: ${securityUrl}
+${ifNotYou}${securityLine}
 
 ${why}
 
@@ -1197,8 +1246,7 @@ Your code management platform`;
       <a href="${escapeHtml(reviewUrl)}" style="${font} display: inline-block; background: #7ca9f7; color: #0a0a0a; font-size: 16px; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 6px;">${escapeHtml(copy.action)}</a>
     </div>
     <div class="text-secondary" style="${font} font-size: 14px; line-height: 1.6; color: #a0a0a0; padding-top: 24px;">
-      ${escapeHtml(ifNotYou)}
-      <a href="${escapeHtml(securityUrl)}" style="color: #a0a0a0;">Review your account's security</a>.
+      ${escapeHtml(ifNotYou)}${securityLink}
     </div>
     <div class="text-secondary" style="${font} font-size: 13px; line-height: 1.6; color: #888; padding-top: 16px;">
       ${escapeHtml(why)}

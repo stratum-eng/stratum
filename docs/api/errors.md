@@ -115,6 +115,22 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   its projects without an expiry within the limit, and with `503` (and
   `maxTokenLifetimeDays: null`) when the limit could not be read. See
   [Organization API token lifetime](../user-guide/org-token-lifetime.md)
+- `SSO_REQUIRED` — `401`; a browser session was ended because an organization
+  requires single sign-on for the account's email domain and the session did
+  not sign in through it. The body carries `org` and `signIn`, the page to sign
+  in again at (`/auth/sso/{slug}/required`); a page load is redirected there
+  instead. API tokens never see this. See
+  [Organization single sign-on](authentication.md#organization-single-sign-on)
+- `SSO_CHECK_UNAVAILABLE` — `503`; whether an organization requires single
+  sign-on for the session's account could not be checked just now (or, from
+  `POST /auth/sessions/refresh`, whether the session is a break-glass one). The
+  session is kept; try again
+- `SESSION_NOT_EXTENDABLE` — `403`; `POST /auth/sessions/refresh` was asked to
+  extend an organization owner's break-glass session, which lasts at most 12
+  hours. The session and its cookie are kept until they expire
+- `SSO_CONNECTION_NOT_ACTIVE` — `409`; `PUT /api/orgs/{slug}/security` asked to
+  require single sign-on while the org's connection is not enabled with
+  verified domains. `connection` says which: `none`, `unverified` or `disabled`
 - `IP_ALLOWLIST_SELF_LOCKOUT` — `409`; `PUT /api/orgs/{slug}/security` would save
   an IP allowlist that excludes the caller's own address. Resend with
   `"allowSelfLockout": true` to save it anyway

@@ -40,6 +40,13 @@ export type AuthFailureMethod =
   | "workspace_git_token"
   | "magic_link"
   | "sso"
+  // A GitHub or Google sign-in, or another browser sign-in, refused by a rule
+  // such as an org requiring SSO (SI-411).
+  | "github_oauth"
+  | "google_oauth"
+  | "browser_sign_in"
+  // An existing browser session ended by an org rule (SI-411).
+  | "session"
   // The second factor (#256): a wrong passkey or recovery code after the
   // primary sign-in succeeded. Always identifies a real account.
   | "passkey"

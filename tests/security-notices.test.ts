@@ -325,6 +325,24 @@ describe("the security notice template", () => {
     expect(email.text).toContain("recovery codes were deleted");
   });
 
+  it("tells an org admin of the owner's break-glass sign-in, linking only to the org's activity", () => {
+    const email = getSecurityNoticeEmail({
+      ...base,
+      reviewUrl: `${ORIGIN}/orgs/acme/activity`,
+      event: {
+        kind: "sso_break_glass_admin",
+        orgSlug: "acme",
+        ownerUsername: "olive\nBcc: x@example.com",
+      },
+    });
+    expect(email.subject).toBe("Your organization's owner signed in without single sign-on");
+    expect(email.text).toContain("Owner: olive Bcc: x@example.com");
+    expect(email.text).toContain("When: 2026-12-22 10:04 UTC");
+    expect(email.text.match(/https?:\/\/\S+/g)).toEqual([`${ORIGIN}/orgs/acme/activity`]);
+    expect(email.html).not.toContain("/settings/security");
+    expect(email.html).toContain(`${ORIGIN}/orgs/acme/activity`);
+  });
+
   it("names the token's binding and says when it never expires", () => {
     const email = getSecurityNoticeEmail({
       ...base,

@@ -13,7 +13,12 @@
  * - a passkey is added (`passkey_added`) or removed (`passkey_removed`);
  * - the last passkey is removed, which turns two-factor sign-in off
  *   (`two_factor_off`, sent instead of `passkey_removed`);
- * - recovery codes are regenerated (`recovery_codes`).
+ * - recovery codes are regenerated (`recovery_codes`);
+ * - an org owner signs in by magic link while their org requires SSO, the
+ *   break-glass sign-in (`sso_break_glass`, SI-411), and the same sign-in to
+ *   each other admin of that org (`sso_break_glass_admin`). These kinds are
+ *   sent every time, outside the rate limit below: each use of break-glass is
+ *   meant to be seen.
  *
  * Stratum has no way to change an account's sign-in address, so there is no
  * notice for that.
@@ -21,7 +26,8 @@
  * ## Who gets it
  *
  * Only the account the action happened on, at the address stored on it,
- * looked up here by account id. Nothing in the request can name a recipient.
+ * looked up here by account id; for `sso_break_glass_admin`, an admin of the
+ * org whose owner signed in, chosen by the caller from the org's members. Nothing in the request can name a recipient.
  * Agent credentials carry no account of their own (`agentOwnerId`, never
  * `userId`), and every action here needs a person's browser session or their
  * own key, so a notice always goes to a person. An account that is disabled,
@@ -161,7 +167,7 @@ export function securityNoticeRequest(
 }
 
 /** Where each kind is reviewed and revoked. Fixed paths, never input. */
-function reviewPath(kind: SecurityNoticeKind): string {
+function reviewPath(kind: Exclude<SecurityNoticeKind, "sso_break_glass_admin">): string {
   switch (kind) {
     case "api_token":
       return "/settings#tokens";
@@ -175,8 +181,24 @@ function reviewPath(kind: SecurityNoticeKind): string {
       return "/settings/security#passkeys";
     case "recovery_codes":
       return "/settings/security#recovery";
+    case "sso_break_glass":
+      return "/settings/security";
   }
 }
+
+/** Where a notice's one action leads: the org's activity page for an org notice. */
+function reviewPathFor(event: SecurityNoticeEvent): string {
+  if (event.kind === "sso_break_glass_admin") {
+    return `/orgs/${encodeURIComponent(event.orgSlug)}/activity`;
+  }
+  return reviewPath(event.kind);
+}
+
+/** Kinds sent every time, never held back by the window (SI-411 break-glass). */
+const UNLIMITED_KINDS: ReadonlySet<SecurityNoticeKind> = new Set([
+  "sso_break_glass",
+  "sso_break_glass_admin",
+]);
 
 function parseRecord(raw: string | null): LimitRecord | null {
   if (raw === null) return null;
@@ -232,30 +254,32 @@ export async function sendSecurityNotice(
 
     const key = securityNoticeLimitKey(kind, userId);
     let carried = 0;
-    let limiterUsable = true;
-    try {
-      const record = parseRecord(await env.STATE.get(key));
-      if (record !== null && record.windowEndsAt > now.getTime()) {
-        await writeRecord(env.STATE, key, { ...record, held: record.held + 1 });
-        logger.info("Security notice held back: one of this kind went out recently", {
+    let limiterUsable = !UNLIMITED_KINDS.has(kind);
+    if (limiterUsable) {
+      try {
+        const record = parseRecord(await env.STATE.get(key));
+        if (record !== null && record.windowEndsAt > now.getTime()) {
+          await writeRecord(env.STATE, key, { ...record, held: record.held + 1 });
+          logger.info("Security notice held back: one of this kind went out recently", {
+            userId,
+            kind,
+          });
+          return "held";
+        }
+        carried = record?.held ?? 0;
+        await writeRecord(env.STATE, key, {
+          windowEndsAt: now.getTime() + SECURITY_NOTICE_WINDOW_MS,
+          held: 0,
+        });
+      } catch (error) {
+        // A notice matters more than its rate limit: send it anyway.
+        limiterUsable = false;
+        logger.warn("Security notice limiter unavailable; sending without it", {
           userId,
           kind,
+          error: errorText(error),
         });
-        return "held";
       }
-      carried = record?.held ?? 0;
-      await writeRecord(env.STATE, key, {
-        windowEndsAt: now.getTime() + SECURITY_NOTICE_WINDOW_MS,
-        held: 0,
-      });
-    } catch (error) {
-      // A notice matters more than its rate limit: send it anyway.
-      limiterUsable = false;
-      logger.warn("Security notice limiter unavailable; sending without it", {
-        userId,
-        kind,
-        error: errorText(error),
-      });
     }
 
     const content = getSecurityNoticeEmail({
@@ -263,7 +287,7 @@ export async function sendSecurityNotice(
       occurredAt: now.toISOString(),
       ...(request.country !== undefined ? { country: request.country } : {}),
       ...(request.browser !== undefined ? { browser: request.browser } : {}),
-      reviewUrl: `${request.origin}${reviewPath(kind)}`,
+      reviewUrl: `${request.origin}${reviewPathFor(event)}`,
       securityUrl: `${request.origin}/settings/security`,
       moreCount: carried,
     });
