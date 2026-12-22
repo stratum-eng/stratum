@@ -93,6 +93,7 @@ import { webhooksRouter } from "./routes/webhooks";
 import { workspaceCleanupSettingsRouter } from "./routes/workspace-cleanup-settings";
 import { workspacesRouter } from "./routes/workspaces";
 import { runScheduledJobs } from "./scheduled";
+import { meteredEnv } from "./storage/artifacts-op-meter";
 import { setNativeReadSink } from "./storage/native-read-meter";
 import { createSession } from "./storage/sessions";
 import { createUser, getUserByEmail } from "./storage/users";
@@ -464,15 +465,19 @@ export default {
     // Native repository reads are counted on this deployment's own dataset (SI-257).
     const env = args[1] as Partial<Env> | undefined;
     setNativeReadSink(env?.ANALYTICS, env?.STRATUM_ENVIRONMENT);
-    return app.fetch(...args);
+    // And so are its Artifacts operations, by kind (SI-357).
+    const [request, , ctx] = args;
+    return app.fetch(request, meteredEnv(env) as Parameters<typeof app.fetch>[1], ctx);
   },
-  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
-    setNativeReadSink(env.ANALYTICS, env.STRATUM_ENVIRONMENT);
+  async scheduled(event: ScheduledEvent, rawEnv: Env, ctx: ExecutionContext) {
+    setNativeReadSink(rawEnv.ANALYTICS, rawEnv.STRATUM_ENVIRONMENT);
+    const env = meteredEnv(rawEnv);
     const logger = createLogger({ component: "scheduled" });
     runScheduledJobs(event.cron, env, logger, (promise) => ctx.waitUntil(promise));
   },
-  async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
-    setNativeReadSink(env.ANALYTICS, env.STRATUM_ENVIRONMENT);
+  async queue(batch: MessageBatch<unknown>, rawEnv: Env, ctx?: ExecutionContext): Promise<void> {
+    setNativeReadSink(rawEnv.ANALYTICS, rawEnv.STRATUM_ENVIRONMENT);
+    const env = meteredEnv(rawEnv);
     const logger = createLogger({ component: "queue" });
 
     // Route by queue-name prefix: Cloudflare queues are account-level, so each
