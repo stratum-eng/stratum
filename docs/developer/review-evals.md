@@ -23,10 +23,29 @@ npm run eval:review -- --judge location               # no judge model; see belo
 npm run eval:review -- --repeat 1                     # one round instead of three
 npm run eval:review -- --rescore results.json         # re-score a stored run, no model called
 npm run eval:review -- --estimate                     # what a run would cost, no model called
+npm run eval:review -- --check --model …              # token, Workers AI and gateway ready? no model called
 ```
 
 It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and
 one judge call per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
+
+**Check the credentials first (SI-378).** Before `--launch-bar --record`, run
+`npm run eval:review -- --check` with the run's `--model` and the same `CLOUDFLARE_ACCOUNT_ID`,
+`CLOUDFLARE_API_TOKEN` and `AI_GATEWAY_ID` the run will read. It calls no model and costs nothing:
+it asks only Cloudflare's free read endpoints, and prints one line per check, each `pass` or `FAIL`
+with what to fix:
+
+- **token:** the token is active (`/user/tokens/verify`, or the account's own path for a token the
+  account owns);
+- **workers ai:** the token can read Workers AI on the account (one page of the model list, no
+  inference);
+- **gateway:** the AI Gateway the run uses (`AI_GATEWAY_ID`, default `stratum-code-review`) exists
+  on the account, with its limit and log settings when Cloudflare returns them;
+- **price:** the model has a price, so the run's cost line will have a figure.
+
+It exits 1 when any check fails. The token is sent only to `https://api.cloudflare.com`, and no
+line it prints carries the token or any part of it. A run that would have failed at its first model
+call, after the run was asked for, fails here instead.
 
 **Estimate first (SI-319).** Add `--estimate` to a run's flags (less `--record`, which it refuses)
 and it prints what that run would cost, without calling a model or reading a credential. Run it first, and quote its low and high
