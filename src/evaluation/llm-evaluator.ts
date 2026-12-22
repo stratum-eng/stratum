@@ -152,11 +152,13 @@ async function withDeadline<T>(
 
 /**
  * A part's diff with its new-file line numbers, so a finding can cite the line
- * it read rather than one counted from the hunk header (SI-33). A part the
- * numbers would push past the window (a part of a large diff, planned to fill
- * it) is sent as it is: the window is a promise to the model's input budget
- * and to how a large diff is split (SI-34), and the numbers are a help. The
- * system prompt's rule reads either way.
+ * it read rather than one counted from the hunk header (SI-33). The planner
+ * packs parts by their numbered length, so every part fits numbered except a
+ * single piece of a file that cannot fit numbered on its own (a header that
+ * leaves no room for its lines), planned into a part by itself. That one is
+ * sent as it is: the window is a promise to the model's input budget and to
+ * how a large diff is split (SI-34), and the numbers are a help. The system
+ * prompt's rule reads either way.
  */
 function numberedPart(text: string, windowChars: number): string {
   const numbered = numberDiffLines(text);

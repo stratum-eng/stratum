@@ -77,15 +77,17 @@ function userMessages(provider: LlmProvider): string[] {
 }
 
 /**
- * The last new-side line of the replay file a part shows, read from its hunk
- * and continuation headers: a part filled to the window is sent without line
- * numbers, so they are counted as the model would count them.
+ * The last new-side line of the replay file a part shows. Parts are sent with
+ * line numbers (a number and a tab before each added or unchanged line, a tab
+ * before each removed one); without them, the line is read from the hunk and
+ * continuation headers. Either way it is the line the model would cite.
  */
 function lastReplayLine(diff: string): number | undefined {
   const at = diff.indexOf(`diff --git a/${REPLAY}`);
   if (at === -1) return undefined;
   const next = diff.indexOf("\ndiff --git ", at + 1);
-  return pieceNewLineRange(diff.slice(at, next === -1 ? undefined : next))?.last;
+  const file = diff.slice(at, next === -1 ? undefined : next).replace(/^\d*\t/gm, "");
+  return pieceNewLineRange(file)?.last;
 }
 
 /** Whether a part shows the replay file's closing bracket. */

@@ -1,6 +1,13 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { numberDiffLines } from "../src/evaluation/diff-lines";
+import { DEFAULT_LLM_DIFF_WINDOW_CHARS, MAX_LLM_REVIEW_PARTS } from "../src/evaluation/limits";
 import {
   compileGlob,
+  numberedLength,
+  pairDocsWithCode,
   planReview,
   relevanceTier,
   sectionPieces,
@@ -428,12 +435,14 @@ describe("planReview", () => {
 
   it("counts the newline joining two files in a part against the budget", () => {
     const files = [fileDiff("src/a.ts", 5), fileDiff("src/b.ts", 7), fileDiff("src/c.ts", 9)];
-    const [a, b, c] = splitDiffByFile(joinDiff(...files)).map((section) => section.chars) as [
-      number,
-      number,
-      number,
-    ];
-    const window = a + 1 + b;
+    const sections = splitDiffByFile(joinDiff(...files));
+    const [a, b, c] = sections.map((section) => section.chars) as [number, number, number];
+    // The window holds a and b once numbered, as parts are sent; the budget
+    // counts the diff's own characters.
+    const [na, nb] = sections.map((s) =>
+      numberedLength([...s.header, ...s.hunks.flat()].join("\n")),
+    ) as [number, number];
+    const window = na + 1 + nb;
     const exact = a + 1 + b + c;
     const short = planReview(joinDiff(...files), {
       windowChars: window,
@@ -467,5 +476,197 @@ describe("planReview", () => {
   it("lists text outside any file header under its own label", () => {
     const plan = planReview(`preamble\n${fileDiff("src/a.ts", 3)}\n`, opts);
     expect(plan.reviewed).toEqual([UNNAMED_SECTION_LABEL, "src/a.ts"]);
+  });
+});
+
+/** What the evaluator sends for a part: numbered when that fits the window. */
+const sentNumbered = (text: string, window: number) => numberDiffLines(text).length <= window;
+
+describe("planReview numbers every part (line numbers fit the window)", () => {
+  it("measures a piece as the evaluator sends it", () => {
+    const diff = fileDiff("src/a.ts", 12);
+    expect(numberedLength(diff)).toBe(numberDiffLines(diff).length);
+    expect(numberedLength(diff)).toBeGreaterThan(diff.length);
+  });
+
+  it("splits a diff that fits the window only without its numbers", () => {
+    const files = Array.from({ length: 12 }, (_, i) => fileDiff(`src/f${i}.ts`, 30));
+    const diff = joinDiff(...files);
+    const window = diff.length + 10;
+    // Before: one passthrough part, sent unnumbered because the numbers
+    // pushed it past the window.
+    expect(numberDiffLines(diff).length).toBeGreaterThan(window);
+    const plan = planReview(diff, { windowChars: window, budgetChars: 10 * window, maxParts: 12 });
+    expect(plan.passthrough).toBe(false);
+    expect(plan.parts.length).toBe(2);
+    for (const part of plan.parts) expect(sentNumbered(part.text, window)).toBe(true);
+    expect(plan.reviewed).toHaveLength(12);
+  });
+
+  it("packs parts that used to be filled past the window once numbered", () => {
+    // Forty files of mixed size: packed by raw length, most parts filled to
+    // within a few percent of the window and went out unnumbered.
+    const files = Array.from({ length: 40 }, (_, i) =>
+      fileDiff(`src/f${String(i).padStart(2, "0")}.ts`, 3 + ((i * 37) % 90)),
+    );
+    const plan = planReview(joinDiff(...files), {
+      windowChars: 10_000,
+      budgetChars: 1_000_000,
+      maxParts: 100,
+    });
+    expect(plan.parts.length).toBeGreaterThan(5);
+    for (const part of plan.parts) {
+      expect(numberDiffLines(part.text).length).toBeLessThanOrEqual(10_000);
+    }
+    expect(plan.reviewed).toHaveLength(40);
+  });
+
+  it("splits a large file into pieces that fit numbered, hunks and long lines alike", () => {
+    const lines = [
+      "diff --git a/src/m.ts b/src/m.ts",
+      "--- a/src/m.ts",
+      "+++ b/src/m.ts",
+      "@@ -9990,300 +9990,310 @@",
+    ];
+    for (let i = 0; i < 300; i++) {
+      const kind = i % 3 === 0 ? " " : i % 3 === 1 ? "-" : "+";
+      lines.push(`${kind}line ${i} ${"x".repeat(40)}`);
+    }
+    lines.push(`+${"y".repeat(2_500)}`);
+    const [section] = splitDiffByFile(lines.join("\n"));
+    if (!section) throw new Error("no section");
+    const pieces = sectionPieces(section, 1_000);
+    expect(pieces.length).toBeGreaterThan(10);
+    for (const piece of pieces) expect(numberedLength(piece)).toBeLessThanOrEqual(1_000);
+  });
+
+  it("numbers every part of every review-eval case at the default window", () => {
+    const dir = fileURLToPath(new URL("./review-eval/cases/", import.meta.url).href);
+    const names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+    expect(names.length).toBeGreaterThan(10);
+    let parts = 0;
+    for (const name of names) {
+      const { diff } = JSON.parse(readFileSync(join(dir, name), "utf8")) as { diff: string };
+      const window = DEFAULT_LLM_DIFF_WINDOW_CHARS;
+      const plan = planReview(diff, {
+        windowChars: window,
+        budgetChars: 8 * window,
+        maxParts: MAX_LLM_REVIEW_PARTS,
+      });
+      for (const part of plan.parts) {
+        parts++;
+        expect(sentNumbered(part.text, window), `${name}: ${part.files.join(", ")}`).toBe(true);
+      }
+    }
+    expect(parts).toBeGreaterThan(names.length);
+  });
+
+  it("sends a piece alone, unnumbered, only when it cannot fit numbered by itself", () => {
+    // A path so long its header leaves under 200 characters of room: the
+    // file is cut into plain slices, and the first, holding the hunk header
+    // and the start of its added lines, cannot fit once numbered.
+    const path = `src/${"deep/".repeat(62)}x.ts`;
+    const diff = joinDiff(fileDiff(path, 40), fileDiff("src/a.ts", 3));
+    const window = 1_500;
+    const plan = planReview(diff, { windowChars: window, budgetChars: 100_000, maxParts: 50 });
+    const unnumbered = plan.parts.filter((part) => !sentNumbered(part.text, window));
+    expect(unnumbered.length).toBeGreaterThan(0);
+    for (const part of plan.parts) expect(part.text.length).toBeLessThanOrEqual(window);
+    // Such a piece goes alone; nothing else is pulled into an unnumbered part.
+    for (const part of unnumbered) expect(part.files).toHaveLength(1);
+    expect(plan.reviewed).toContain("src/a.ts");
+    const small = plan.parts.find((part) => part.files.includes("src/a.ts"));
+    expect(sentNumbered(small?.text ?? "", window)).toBe(true);
+  });
+});
+
+/** A doc file whose added text is `prose`, padded to `lines` lines. */
+function docDiff(path: string, prose: string, lines = 10): string {
+  const body = [prose, ...Array.from({ length: lines - 1 }, (_, i) => `Line ${i} of the page.`)];
+  return [
+    `diff --git a/${path} b/${path}`,
+    "index 1111111..2222222 100644",
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    `@@ -1,0 +1,${body.length} @@`,
+    ...body.map((line) => `+${line}`),
+  ].join("\n");
+}
+
+describe("pairDocsWithCode", () => {
+  const sectionsOf = (...files: string[]) => splitDiffByFile(joinDiff(...files));
+
+  it("pairs a doc with the code whose path it names, then by stem, then by shared path words", () => {
+    const sections = sectionsOf(
+      fileDiff("src/routes/changes.ts", 3),
+      fileDiff("src/storage/eval-runs.ts", 3),
+      fileDiff("src/ui/format.ts", 3),
+      docDiff("changelog.d/si-9-fix.md", "Fixed a bug in src/ui/format.ts dates."),
+      docDiff("docs/user-guide/runs.md", "How eval-runs are kept."),
+      docDiff("docs/api/endpoints/changes.md", "The list endpoint."),
+      docDiff("docs/api/openapi.yml", "nothing that names code"),
+      fileDiff("tests/changes.test.ts", 3),
+    );
+    const pairs = pairDocsWithCode(sections);
+    const path = (i: number | undefined) => (i === undefined ? undefined : sections[i]?.path);
+    expect(path(pairs.get(3))).toBe("src/ui/format.ts");
+    expect(path(pairs.get(4))).toBe("src/storage/eval-runs.ts");
+    expect(path(pairs.get(5))).toBe("src/routes/changes.ts");
+    // Names no code and shares no path word with any: unpaired.
+    expect(pairs.has(6)).toBe(false);
+    // Tests are never what a doc is paired with, nor paired themselves.
+    expect(pairs.has(7)).toBe(false);
+  });
+
+  it("breaks a tie toward the earlier (more relevant) code", () => {
+    const sections = sectionsOf(
+      fileDiff("src/routes/changes.ts", 3),
+      fileDiff("src/storage/changes.ts", 3),
+      docDiff("docs/changes.md", "About changes."),
+    );
+    expect(pairDocsWithCode(sections).get(2)).toBe(0);
+  });
+});
+
+describe("planReview keeps docs in the part with their code", () => {
+  const opts = { windowChars: 10_000, budgetChars: 200_000, maxParts: 12 };
+  const partOf = (plan: ReturnType<typeof planReview>, label: string) =>
+    plan.parts.findIndex((part) => part.files.includes(label));
+
+  it("puts a changelog entry and an API doc beside the code they describe", () => {
+    const diff = joinDiff(
+      docDiff("changelog.d/si-9-billing.md", "Billing totals now round in src/services/totals.ts."),
+      docDiff("docs/api/endpoints/changes.md", "The changes endpoint lists changes."),
+      fileDiff("src/routes/changes.ts", 120),
+      fileDiff("src/services/billing-sync.ts", 120),
+      fileDiff("src/services/totals.ts", 120),
+      fileDiff("tests/totals.test.ts", 60),
+    );
+    const plan = planReview(diff, opts);
+    expect(plan.parts.length).toBeGreaterThan(1);
+    expect(partOf(plan, "changelog.d/si-9-billing.md")).toBe(
+      partOf(plan, "src/services/totals.ts"),
+    );
+    expect(partOf(plan, "docs/api/endpoints/changes.md")).toBe(
+      partOf(plan, "src/routes/changes.ts"),
+    );
+    expect(plan.unreviewed).toEqual([]);
+    // `reviewed` stays in relevance order: docs last.
+    expect(plan.reviewed.slice(-2)).toEqual([
+      "changelog.d/si-9-billing.md",
+      "docs/api/endpoints/changes.md",
+    ]);
+    for (const part of plan.parts) expect(sentNumbered(part.text, opts.windowChars)).toBe(true);
+  });
+
+  it("keeps docs last when the budget cannot read everything", () => {
+    const diff = joinDiff(
+      docDiff("docs/core.md", "How src/core.ts works.", 200),
+      fileDiff("src/core.ts", 200),
+      fileDiff("tests/core.test.ts", 200),
+    );
+    const plan = planReview(diff, { windowChars: 5_000, budgetChars: 20_000, maxParts: 12 });
+    expect(plan.reviewed).toEqual(["src/core.ts"]);
+    expect(plan.unreviewed).toEqual(["docs/core.md"]);
   });
 });
