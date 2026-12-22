@@ -663,6 +663,45 @@ describe("Queue Job Enqueuing", () => {
     );
   });
 
+  it("should queue a non-GitHub sync as git.sync with its source URL and provider", async () => {
+    const mockQueue = { send: vi.fn(), sendBatch: vi.fn() } as unknown as Queue<SyncJobMessage>;
+
+    await queueSyncJob(mockQueue, {
+      importId: "sync_2",
+      projectId: "proj_1",
+      namespace: "@test",
+      slug: "repo",
+      githubUrl: "https://gitlab.com/test/group/repo",
+      sourceUrl: "https://gitlab.com/test/group/repo",
+      provider: "gitlab",
+      branch: "main",
+      trigger: "webhook",
+    });
+
+    expect(mockQueue.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "git.sync",
+        sourceUrl: "https://gitlab.com/test/group/repo",
+        provider: "gitlab",
+        depth: 10,
+        trigger: "webhook",
+      }),
+    );
+  });
+
+  it("should throw if the queue is not configured for a sync", async () => {
+    await expect(
+      queueSyncJob(undefined, {
+        importId: "sync_1",
+        projectId: "proj_1",
+        namespace: "@test",
+        slug: "repo",
+        githubUrl: "https://github.com/test/repo",
+        branch: "main",
+      }),
+    ).rejects.toThrow("IMPORT_QUEUE not configured");
+  });
+
   it("should throw if queue is not configured", async () => {
     await expect(
       queueImportJob(undefined, {
