@@ -172,8 +172,8 @@ export function unfinishedReviewCause(reason: string): UnfinishedReviewCause {
 /**
  * The model the canary reviews with: Llama 4 Scout on the Workers AI binding,
  * named here rather than taken from the evaluator's default. The default moved
- * to GPT-5.6 Luna (SI-256), and a daily check of Luna is a new running cost
- * that waits on its own decision (SI-255).
+ * to GPT-5.6 Luna (SI-256) and then to GPT-6 Luna, and a daily check of Luna
+ * is a new running cost that waits on its own decision (SI-255).
  */
 export const CANARY_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 

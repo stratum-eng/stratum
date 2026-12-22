@@ -1,6 +1,6 @@
 /**
  * The `llm` evaluator's default model (SI-256): a policy that names no model
- * reviews with GPT-5.6 Luna through AI Gateway, a policy that names one keeps
+ * reviews with GPT-6 Luna through AI Gateway, a policy that names one keeps
  * it, and the default has a price so reviews on it are metered.
  */
 import { describe, expect, it, vi } from "vitest";
@@ -33,8 +33,8 @@ function answeringAi(): AiBinding {
 }
 
 describe("the llm evaluator's default model (SI-256)", () => {
-  it("is GPT-5.6 Luna", () => {
-    expect(LLMEvaluator.DEFAULT_MODEL).toBe("openai/gpt-5.6-luna");
+  it("is GPT-6 Luna", () => {
+    expect(LLMEvaluator.DEFAULT_MODEL).toBe("openai/gpt-6-luna");
   });
 
   it("reviews a policy that names no model with the default, through AI Gateway", async () => {
@@ -46,7 +46,7 @@ describe("the llm evaluator's default model (SI-256)", () => {
     );
     expect(result.success && result.data.passed).toBe(true);
     const [model, request, options] = vi.mocked(ai.run).mock.calls[0] ?? [];
-    expect(model).toBe("openai/gpt-5.6-luna");
+    expect(model).toBe("openai/gpt-6-luna");
     // OpenAI's Responses request, on a gateway (the account's default when the
     // operator names none).
     expect(request).toHaveProperty("input");
@@ -61,6 +61,16 @@ describe("the llm evaluator's default model (SI-256)", () => {
       logger,
     );
     expect(vi.mocked(ai.run).mock.calls[0]?.[0]).toBe(WORKERS_AI_TEST_MODEL);
+  });
+
+  it("keeps GPT-5.6 Luna for a policy that names it", async () => {
+    const ai = answeringAi();
+    await new LLMEvaluator(new WorkersAiProvider(ai)).evaluate(
+      "diff",
+      { evaluators: [{ type: "llm", model: "openai/gpt-5.6-luna" }] },
+      logger,
+    );
+    expect(vi.mocked(ai.run).mock.calls[0]?.[0]).toBe("openai/gpt-5.6-luna");
   });
 
   it("has a price, so reviews on it are metered", () => {

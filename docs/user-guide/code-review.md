@@ -576,7 +576,7 @@ review:
   verify: true
   # Optional, with verify. The model that second call uses. Defaults to the
   # review's own model.
-  verifyModel: openai/gpt-5.6-luna
+  verifyModel: openai/gpt-6-luna
 ```
 
 `inlineComments` is not guidance: the reviewer never sees it. It decides only

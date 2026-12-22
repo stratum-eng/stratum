@@ -348,7 +348,7 @@ export class WorkersAiProvider implements LlmProvider {
     options: RunOptions = {},
   ): Promise<Result<LlmResponse, AppError>> {
     // A model id in `{author}/{model}` form without Workers AI's `@cf/` or
-    // `@hf/` (`openai/gpt-5.6-luna`) is a third-party model
+    // `@hf/` (`openai/gpt-6-luna`) is a third-party model
     // the binding reaches through AI Gateway, billed to the account's credits
     // (Unified Billing, SI-33). It takes OpenAI's request: the cap is
     // `max_completion_tokens`, and Workers AI's `json_schema` shape is not

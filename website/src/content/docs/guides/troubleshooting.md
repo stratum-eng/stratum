@@ -545,7 +545,7 @@ service is configured:
 | Each project, per UTC day | $2 | `REVIEW_BUDGET_PROJECT_DAILY_USD` |
 
 Spend is priced at the list price of the model the policy names, a Workers AI
-model or a third-party model in the built-in table such as `openai/gpt-5.6-luna`
+model or a third-party model in the built-in table such as `openai/gpt-6-luna`
 (an unknown model is priced at the dearest known rate). When a review would carry
 either budget past its cap, the `llm` gate is not run and **fails** with this
 reason, so the change reads `needs changes` and a person has to review it. It
@@ -604,7 +604,7 @@ goes through it too, tagged `stratum_source: canary`. Every call also carries
 `stratum_env`, set from `STRATUM_ENVIRONMENT`, so deployments that share one
 gateway (production and staging, say) can be told apart. Set `AI_GATEWAY_ZDR`
 to `on` to have review calls to a third-party model (such as
-`openai/gpt-5.6-luna`) ask the gateway for Zero Data Retention
+`openai/gpt-6-luna`) ask the gateway for Zero Data Retention
 (`cf-aig-zdr: true`), so the model's provider keeps neither the request nor the
 response. It is off unless the value is exactly `on`, it is never sent for a
 Workers AI (`@cf/`, `@hf/`) model, and it applies only to models Cloudflare's

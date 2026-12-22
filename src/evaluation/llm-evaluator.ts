@@ -87,17 +87,20 @@ import type {
   LlmEvaluatorConfig,
 } from "./types";
 
-// The model a policy's `llm` entry gets when it names none (SI-256): GPT-5.6
-// Luna, which Workers AI serves through AI Gateway and bills to the account's
-// credits. On the review eval suite it placed about 15.7 of 65 expected
-// findings at about $0.011 a review; the previous default, Llama 4 Scout,
-// placed none (`docs/developer/review-evals.md`). A project that names a
-// `model` keeps it.
+// The model a policy's `llm` entry gets when it names none: GPT-6 Luna, the
+// newest Luna, which Workers AI serves through AI Gateway and bills to the
+// account's credits. It replaced GPT-5.6 Luna (SI-256) on Dec 22, 2026, after
+// Stratum's own gate moved to it: its list price is half of 5.6 Luna's input
+// rate and under half its output rate ($0.10 and $0.50 per million tokens).
+// GPT-5.6 Luna placed about 15.7 of 65 expected findings on the review eval
+// suite at about $0.011 a review; the default before it, Llama 4 Scout, placed
+// none (`docs/developer/review-evals.md`). A project that names a `model`
+// keeps it.
 //
 // It needs AI Gateway and credits on the account. An instance without them
 // can name a Workers AI model, such as `@cf/meta/llama-4-scout-17b-16e-instruct`,
 // in its policy.
-const DEFAULT_MODEL = "openai/gpt-5.6-luna";
+const DEFAULT_MODEL = "openai/gpt-6-luna";
 const DEFAULT_THRESHOLD = 0.7;
 
 /** The score an `llm` review must reach under `policy` to pass. */

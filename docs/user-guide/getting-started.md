@@ -221,7 +221,7 @@ evaluators:
 
   # AI review of the diff, scored 0.0-1.0. With no `provider` this runs on
   # the instance's Workers AI binding, and omitting `model` uses the default
-  # (openai/gpt-5.6-luna, through AI Gateway); a model id the binding doesn't serve makes
+  # (openai/gpt-6-luna, through AI Gateway); a model id the binding doesn't serve makes
   # this evaluator fail closed. Naming a `provider` runs the review on your own
   # key instead (see below) and then `model` is required.
   - type: llm
@@ -370,7 +370,7 @@ card in project settings, and the answer of the policy check API and
   when you need it is *not* a failing install, but a native module that
   installs unbuilt and then fails when the test command loads it.
 - **`llm`** — sends the diff to an LLM for review against your criteria.
-  `model` picks the reviewer (default: `openai/gpt-5.6-luna`. A Workers AI model, such as
+  `model` picks the reviewer (default: `openai/gpt-6-luna`. A Workers AI model, such as
   `@cf/meta/llama-4-scout-17b-16e-instruct`, runs on the **Workers AI binding** itself; a
   third-party model in the binding's catalog, such as the default, runs through AI Gateway and is billed to the account's
   Cloudflare credits, so the operator must have credits loaded. It uses the gateway named by the
