@@ -15,15 +15,7 @@
       "lines": [430, 445],
       "severity": "major",
       "category": "concurrency",
-      "summary": "A slower inline re-evaluation that started before a newer promotion can write afterwards, setting the change back to accepted and pinning evaluatedSha to the older revision while the PR shows the newer one.",
-      "foundBy": ["coderabbit"]
-    },
-    {
-      "file": "src/storage/changes.ts",
-      "lines": [430, 445],
-      "severity": "major",
-      "category": "concurrency",
-      "summary": "Re-promoting the same revision while a re-evaluation runs is not detected: the guard compares only the head SHA, so the stale verdict replaces the newer promotion of the same SHA.",
+      "summary": "A slower inline re-evaluation that started before a newer promotion can write afterwards, setting the change back to accepted and pinning evaluatedSha to the older revision while the PR shows the newer one. This includes a re-promotion of the same revision, which the head-SHA guard cannot tell apart.",
       "foundBy": ["coderabbit"]
     },
     {

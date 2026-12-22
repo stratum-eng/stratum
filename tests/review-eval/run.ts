@@ -171,6 +171,7 @@ import {
   reviewedCase,
   reviewerLabel,
   runSettings,
+  takesUnifiedEndpoint,
 } from "./settings";
 
 /**
@@ -322,7 +323,10 @@ function settingsFor(args: Args, model: string) {
 }
 
 function makeProvider(args: Args): { provider: LlmProvider; model: string } {
-  if (args.provider === "workers-ai" && args.model && !args.model.startsWith("@cf/")) {
+  // The default model is a third-party one too (`openai/gpt-5.6-luna`), so the
+  // route follows the model the run reviews with, not whether `--model` was
+  // given: an automatic run on a ready pull request names no model.
+  if (args.provider === "workers-ai" && takesUnifiedEndpoint(modelFor(args))) {
     // A third-party model (`openai/gpt-5.6-luna`) through Unified Billing.
     return {
       provider: new OpenAiCompatibleProvider(
@@ -330,7 +334,7 @@ function makeProvider(args: Args): { provider: LlmProvider; model: string } {
         need("CLOUDFLARE_API_TOKEN"),
         { timeoutMs: TIMEOUT_MS },
       ),
-      model: args.model,
+      model: modelFor(args),
     };
   }
   if (args.provider === "workers-ai") {

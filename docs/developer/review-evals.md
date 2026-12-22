@@ -379,6 +379,12 @@ hosted CI turned on for every project with no per-project limit). A person triag
 they are now expected, so both cases should fail. The bar set (#495 to #502) went from 22 expected
 findings to 25 and from three clean negatives to one; earlier bar scores are out of 22.
 
+On Dec 22 two bar findings were folded away, so the bar set has 23: in `pr-495-4a734ef`, the
+re-promotion of the same revision is now part of the stale-evaluation finding it duplicated (both
+pointed at the same lines and the judge pairs findings one to one, so one report could only ever
+match one of them), and in `pr-495-ce2f66c` the wording nit on the 409 text is gone. Scores before
+Dec 22 are out of 25.
+
 Each file records its source (`pr`, `sha`, `base`), so it can be rebuilt with
 `git diff <base> <sha>`.
 
