@@ -9,8 +9,10 @@ import { ADVISORY_WOULD_FAIL } from "../src/evaluation/advisory";
 import type { EvalPolicy, EvalResult, Evaluator } from "../src/evaluation/types";
 import {
   type BuiltEvaluator,
+  blockingGateOf,
   combineVerdict,
   type EvaluationRun,
+  evaluatedEventExtras,
   runEvaluation,
   runEvaluators,
 } from "../src/services/change-flow";
@@ -123,5 +125,49 @@ describe("combineVerdict", () => {
     );
     expect(evalResult).toMatchObject({ passed: false, score: 0.1 });
     expect(evalResult.reason).toContain("secret found");
+  });
+});
+
+describe("blockingGateOf: the gate a change.evaluated event names (SI-393)", () => {
+  const run = (evaluatorType: string, result: EvalResult): EvaluationRun => ({
+    evaluatorType,
+    result,
+  });
+
+  it("names no gate on a pass", () => {
+    expect(blockingGateOf([run("diff", fail("too big"))], { passed: true })).toBeUndefined();
+  });
+
+  it("names the first gate, in policy order, whose verdict failed", () => {
+    const runs = [run("diff", pass()), run("checks", fail("tests failed")), run("llm", fail("x"))];
+    expect(blockingGateOf(runs, { passed: false })).toBe("checks");
+  });
+
+  it("names a failed secret scan ahead of any other gate, as the verdict does", () => {
+    const runs = [run("llm", fail("x")), run("secret_scan", fail("secret found"))];
+    expect(blockingGateOf(runs, { passed: false })).toBe("secret_scan");
+  });
+
+  it("skips an advisory or still-running review, which never fails the change", () => {
+    const pending: EvalResult = { score: 0, passed: false, reason: "running", pending: true };
+    const runs = [run("llm", pending), run("diff", fail("too big"))];
+    expect(blockingGateOf(runs, { passed: false })).toBe("diff");
+  });
+
+  it("names no gate when none of them failed", () => {
+    expect(blockingGateOf([run("diff", pass())], { passed: false })).toBeUndefined();
+    expect(blockingGateOf([], { passed: false })).toBeUndefined();
+  });
+
+  it("adds the title and the gate to the event, and nothing else", () => {
+    const runs = [run("secret_scan", { ...fail("AWS key on line 4"), issues: ["AWS key"] })];
+    expect(evaluatedEventExtras({ title: "Fix login" }, runs, { passed: false })).toEqual({
+      title: "Fix login",
+      blockingGate: "secret_scan",
+    });
+    expect(evaluatedEventExtras({}, runs, { passed: true })).toEqual({});
+    expect(evaluatedEventExtras({ title: "" }, runs, { passed: false })).toEqual({
+      blockingGate: "secret_scan",
+    });
   });
 });

@@ -4,8 +4,29 @@ import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 
 export type StratumEvent =
-  | { type: "change.created"; project: string; changeId: string; workspace: string }
-  | { type: "change.evaluated"; project: string; changeId: string; score: number; passed: boolean }
+  | {
+      type: "change.created";
+      project: string;
+      changeId: string;
+      workspace: string;
+      /** The change's title as its author wrote it, when it has one (SI-393). */
+      title?: string;
+    }
+  | {
+      type: "change.evaluated";
+      project: string;
+      changeId: string;
+      score: number;
+      passed: boolean;
+      /** The change's title as its author wrote it, when it has one (SI-393). */
+      title?: string;
+      /**
+       * The evaluator type of the gate that blocked the change (`secret_scan`,
+       * `llm`, `checks` and so on), when it failed and one gate's verdict did
+       * it (SI-393). Absent on a pass and on a run that could not finish.
+       */
+      blockingGate?: string;
+    }
   | {
       type: "change.merged";
       project: string;
@@ -15,6 +36,36 @@ export type StratumEvent =
       via?: "github";
       /** The GitHub login that merged it, when `via` is `github`. */
       githubMergedBy?: string;
+      /** The change's title as its author wrote it, when it has one (SI-393). */
+      title?: string;
+    }
+  // A change was linked to a pull request on GitHub it had not been linked to
+  // before (SI-393): its first promotion, or a promotion after its earlier
+  // pull request was closed or moved. Pushing a new revision to the pull
+  // request the change already has does not emit it again.
+  | {
+      type: "change.promoted";
+      project: string;
+      changeId: string;
+      pullRequestNumber: number;
+      /** The pull request's `https://github.com/<owner>/<repo>/pull/<n>` page. */
+      pullRequestUrl: string;
+      /** The change's title as its author wrote it, when it has one. */
+      title?: string;
+    }
+  // A review's findings were posted to the change's pull request on GitHub
+  // (SI-393). The count only: never a finding's text, file or line.
+  | {
+      type: "review.findings_posted";
+      project: string;
+      changeId: string;
+      pullRequestNumber: number;
+      /** Findings in the review just posted: inline, in its body, or listed as minor. */
+      count: number;
+      /** Which reviewer posted them: Stratum Review (`llm`) or the agent reviewer. */
+      reviewer: "stratum_review" | "agent_review";
+      /** The change's title as its author wrote it, when it has one. */
+      title?: string;
     }
   | { type: "change.rejected"; project: string; changeId: string; via?: "github" }
   | { type: "change.reverted"; project: string; changeId: string; revertCommit: string }

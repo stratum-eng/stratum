@@ -828,6 +828,47 @@ describe("POST /api/projects/:name/changes", () => {
     expect(body.change.status).toBe("needs_changes");
     expect(body.eval.passed).toBe(false);
     expect(body.eval.reason).toContain("Secret detected");
+    // The gate that blocked it rides on the event, by its evaluator type
+    // (SI-393); the scanner's findings do not.
+    const evaluated = vi
+      .mocked(emitEvent)
+      .mock.calls.filter((call) => (call[2] as { type?: string })?.type === "change.evaluated");
+    expect(evaluated).toHaveLength(1);
+    expect(evaluated[0]?.[2]).toEqual({
+      type: "change.evaluated",
+      project: "my-project",
+      changeId: "chg_abc123",
+      score: 0,
+      passed: false,
+      blockingGate: "secret_scan",
+    });
+    expect(JSON.stringify(evaluated[0]?.[2])).not.toContain("AWS Access Key");
+  });
+
+  it("puts the change's title on change.created and change.evaluated (SI-393)", async () => {
+    vi.mocked(createChange).mockResolvedValue({
+      success: true,
+      data: { ...mockChange, title: "Fix the <!here> login" },
+    });
+
+    const res = await app.fetch(
+      request(
+        "POST",
+        "/api/projects/my-project/changes",
+        { workspace: "fix-bug", title: "Fix the <!here> login" },
+        USER_AUTH,
+      ),
+      env,
+    );
+    expect(res.status).toBe(201);
+    const emitted = vi.mocked(emitEvent).mock.calls.map((call) => call[2]);
+    expect(emitted).toContainEqual(
+      expect.objectContaining({ type: "change.created", title: "Fix the <!here> login" }),
+    );
+    const evaluated = emitted.find((event) => event.type === "change.evaluated");
+    expect(evaluated).toMatchObject({ title: "Fix the <!here> login", passed: true });
+    // A pass names no gate.
+    expect(evaluated).not.toHaveProperty("blockingGate");
   });
 
   it("records unavailable sandbox evaluator when SANDBOX binding is missing", async () => {
@@ -1308,6 +1349,32 @@ describe("POST /api/changes/:id/merge", () => {
       env.DB,
       env.EVENTS_QUEUE,
       expect.objectContaining({ type: "change.merged", changeId: "chg_abc123" }),
+      expect.any(Object),
+      expect.any(Object),
+      expect.anything(),
+    );
+  });
+
+  it("puts the change's title on change.merged (SI-393)", async () => {
+    vi.mocked(getChange).mockResolvedValue({
+      success: true,
+      data: { ...mockChange, status: "accepted", title: "Fix the login redirect" },
+    });
+    vi.mocked(markChangeMerged).mockResolvedValueOnce({
+      success: true,
+      data: { transitioned: true },
+    });
+
+    const res = await app.fetch(
+      request("POST", "/api/changes/chg_abc123/merge", undefined, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(emitEvent).toHaveBeenCalledWith(
+      env.DB,
+      env.EVENTS_QUEUE,
+      expect.objectContaining({ type: "change.merged", title: "Fix the login redirect" }),
       expect.any(Object),
       expect.any(Object),
       expect.anything(),
@@ -3483,6 +3550,12 @@ describe("POST /api/changes/:id/github-pr", () => {
       });
       answerGitHub(() => treeOnGitHub(null));
       expect((await promoteAsAgent()).status).toBe(200);
+      // The agent, not its owner, is the event's actor (SI-393).
+      const promoted = vi
+        .mocked(emitEvent)
+        .mock.calls.filter((call) => (call[2] as { type?: string })?.type === "change.promoted");
+      expect(promoted).toHaveLength(1);
+      expect(promoted[0]?.[3]).toEqual({ type: "agent", id: "agent_test" });
     });
 
     it("compares .github with native reads, without cloning, when they work", async () => {
@@ -5517,6 +5590,114 @@ describe("POST /api/changes/:id/github-pr", () => {
     const res = await promote();
     expect(res.status).toBe(502);
     expect(pushBranchToRemote).not.toHaveBeenCalled();
+  });
+
+  // SI-393: a webhook hears about a promotion once per pull request the change
+  // is newly linked to; a new revision pushed to its pull request is not news.
+  describe("the change.promoted event (SI-393)", () => {
+    const promotedEmits = () =>
+      vi
+        .mocked(emitEvent)
+        .mock.calls.filter((call) => (call[2] as { type?: string })?.type === "change.promoted");
+
+    it("is emitted once when the pull request is opened, with its number, link and title", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, title: "Fix the <!channel> login" },
+      });
+
+      expect((await promote()).status).toBe(200);
+
+      expect(promotedEmits()).toHaveLength(1);
+      expect(emitEvent).toHaveBeenCalledWith(
+        env.DB,
+        env.EVENTS_QUEUE,
+        {
+          type: "change.promoted",
+          project: "my-project",
+          changeId: "chg_abc123",
+          pullRequestNumber: 42,
+          pullRequestUrl: "https://github.com/acme/widgets/pull/42",
+          title: "Fix the <!channel> login",
+        },
+        { type: "user", id: "user_test" },
+        expect.anything(),
+        githubProject.id,
+      );
+    });
+
+    it("carries no title when the change has none, and nothing from the request body", async () => {
+      expect((await promote({ title: "PR title", body: "secret body text" })).status).toBe(200);
+      const [call] = promotedEmits();
+      expect(call?.[2]).toEqual({
+        type: "change.promoted",
+        project: "my-project",
+        changeId: "chg_abc123",
+        pullRequestNumber: 42,
+        pullRequestUrl: "https://github.com/acme/widgets/pull/42",
+      });
+      expect(JSON.stringify(call?.[2])).not.toContain("secret body text");
+      expect(JSON.stringify(call?.[2])).not.toContain("ghp_secret_token");
+    });
+
+    it("is not emitted when a new revision is pushed to the change's pull request", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, ...reusableStoredPr },
+      });
+      expect((await promote()).status).toBe(200);
+      expect(pushBranchToRemote).toHaveBeenCalledTimes(1);
+      expect(promotedEmits()).toHaveLength(0);
+    });
+
+    it("is emitted again for a new pull request after the earlier one closed", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, ...reusableStoredPr, githubPrState: "closed" },
+      });
+      expect((await promote()).status).toBe(200);
+      expect(promotedEmits()).toHaveLength(1);
+      expect(promotedEmits()[0]?.[2]).toMatchObject({ pullRequestNumber: 42 });
+    });
+
+    it("is not emitted when GitHub hands back the pull request the change already records", async () => {
+      // The record said closed, but GitHub has the same pull request open on
+      // the branch: the change was already linked to it.
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, ...reusableStoredPr, githubPrState: "closed" },
+      });
+      fetchMock.mockResolvedValueOnce(duplicateHead());
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify([stratumOpenedPr(7)]), { status: 200 }),
+      );
+      expect((await promote()).status).toBe(200);
+      expect(promotedEmits()).toHaveLength(0);
+    });
+
+    it("is emitted when a pending run holds the status back, since the pull request is open", async () => {
+      vi.mocked(updateChangeStatus).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("Evaluation is still pending", "EVALUATION_PENDING", 409),
+      });
+      expect((await promote()).status).toBe(409);
+      expect(promotedEmits()).toHaveLength(1);
+    });
+
+    it("is not emitted when the pull request could not be opened", async () => {
+      fetchMock.mockResolvedValue(new Response("{}", { status: 500 }));
+      expect((await promote()).status).toBe(502);
+      expect(promotedEmits()).toHaveLength(0);
+    });
+
+    it("is not emitted when recording the promotion fails", async () => {
+      vi.mocked(updateChangeStatus).mockResolvedValue({
+        success: false,
+        error: new AppError("write failed", "DATABASE_ERROR", 500),
+      });
+      expect((await promote()).status).toBe(400);
+      expect(promotedEmits()).toHaveLength(0);
+    });
   });
 });
 

@@ -35,6 +35,7 @@ import {
   type ReviewCheckResult,
 } from "../evaluation/review-checks";
 import type { EvalResult, InlineReviewSetting } from "../evaluation/types";
+import { emitEvent } from "../queue/events";
 import { requestAgentReview } from "../services/agent-review";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
@@ -45,7 +46,7 @@ import { evalReasonForViewer } from "../utils/reader-views";
 import { err, ok, type Result } from "../utils/result";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
 import { GitHubClient } from "./client";
-import { postInlineReview } from "./inline-review";
+import { findingsPosted, postInlineReview } from "./inline-review";
 
 /** The commit-status context Stratum reports evaluation verdicts under. */
 export const EVALUATION_STATUS_CONTEXT = "stratum/evaluation";
@@ -409,6 +410,44 @@ export async function syncChangeStatusToGitHub(
 }
 
 /**
+ * Emit `review.findings_posted` (SI-393) for a review just posted to a change's
+ * pull request, when it carried at least one finding. The count only: no
+ * finding's text, file or line goes in the event. Never throws, like
+ * `emitEvent` itself: a lost notification must not fail the report.
+ */
+export async function announceFindingsPosted(
+  env: Pick<Env, "DB"> & Partial<Pick<Env, "EVENTS_QUEUE">>,
+  logger: Logger,
+  args: {
+    change: Pick<Change, "id" | "project" | "projectId" | "title">;
+    project: Pick<ProjectEntry, "id">;
+    pullRequestNumber: number;
+    count: number;
+    reviewer: "stratum_review" | "agent_review";
+  },
+): Promise<void> {
+  const { change, project, pullRequestNumber, count, reviewer } = args;
+  // Nothing posted, or a count that is not a whole number: nothing to announce.
+  if (!Number.isSafeInteger(count) || count <= 0) return;
+  await emitEvent(
+    env.DB,
+    env.EVENTS_QUEUE,
+    {
+      type: "review.findings_posted",
+      project: change.project,
+      changeId: change.id,
+      pullRequestNumber,
+      count,
+      reviewer,
+      ...(change.title ? { title: change.title } : {}),
+    },
+    { type: "system" },
+    logger,
+    change.projectId ?? project.id,
+  );
+}
+
+/**
  * Report an evaluation verdict to the change's linked GitHub PR: comment
  * (upserted) + commit status. No-op unless the project has a GitHub source AND
  * the change has a linked PR — pure-Stratum projects are untouched.
@@ -419,7 +458,7 @@ export async function syncChangeStatusToGitHub(
 export async function reportEvaluationToGitHub(
   env: Pick<Env, "DB"> &
     GitHubAuthEnv &
-    Partial<Pick<Env, "EVALUATION_QUEUE" | "AGENT_REVIEW_PROJECTS">>,
+    Partial<Pick<Env, "EVALUATION_QUEUE" | "AGENT_REVIEW_PROJECTS" | "EVENTS_QUEUE">>,
   change: Change,
   project: ProjectEntry,
   evaluation: EvaluationReport,
@@ -468,7 +507,7 @@ export async function reportEvaluationToGitHub(
     // not have would land on the wrong code.
     const commitSha = change.githubHeadSha ?? change.evaluatedSha;
     if (commentResult.success && commitSha && !evaluatedRevisionUnpublished(change)) {
-      await postInlineReview(
+      const outcome = await postInlineReview(
         {
           client: new GitHubClient(githubToken, logger),
           owner,
@@ -480,6 +519,13 @@ export async function reportEvaluationToGitHub(
         },
         logger,
       );
+      await announceFindingsPosted(env, logger, {
+        change,
+        project,
+        pullRequestNumber: change.githubPrNumber,
+        count: findingsPosted(outcome),
+        reviewer: "stratum_review",
+      });
     }
 
     const statusResult = await syncChangeStatusToGitHub(

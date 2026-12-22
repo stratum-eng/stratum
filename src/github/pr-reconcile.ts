@@ -90,7 +90,7 @@ export interface PullRequestClosed {
 export async function applyPullRequestClosed(
   db: D1Database,
   logger: Logger,
-  change: Pick<Change, "id" | "project" | "projectId">,
+  change: Pick<Change, "id" | "project" | "projectId" | "title">,
   closed: PullRequestClosed,
   events: Queue | null = null,
 ): Promise<"merged" | "rejected" | null> {
@@ -103,6 +103,7 @@ export async function applyPullRequestClosed(
           commit: closed.mergeCommit ?? "",
           via: "github",
           ...(closed.mergedBy !== undefined ? { githubMergedBy: closed.mergedBy } : {}),
+          ...(change.title ? { title: change.title } : {}),
         },
       }
     : {

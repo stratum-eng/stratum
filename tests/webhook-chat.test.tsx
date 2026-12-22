@@ -176,7 +176,13 @@ describe("chatBody: the listed events", () => {
   });
 
   it("covers exactly the listed event types", () => {
-    expect(CHAT_EVENT_TYPES).toEqual(["change.created", "change.evaluated", "change.merged"]);
+    expect(CHAT_EVENT_TYPES).toEqual([
+      "change.created",
+      "change.evaluated",
+      "change.promoted",
+      "review.findings_posted",
+      "change.merged",
+    ]);
   });
 
   it("leaves out the workspace when the event has none", () => {
@@ -221,6 +227,198 @@ describe("chatBody: the listed events", () => {
   ])("renders nothing for %s", (_name, event) => {
     expect(chatBody("slack", event, ORIGIN)).toBeNull();
     expect(chatBody("discord", event, ORIGIN)).toBeNull();
+  });
+});
+
+describe("chatBody: promotions, posted findings, titles and gates (SI-393)", () => {
+  const cases: Array<{
+    name: string;
+    event: EventRecord;
+    slack: string;
+    discord: string;
+  }> = [
+    {
+      name: "a promotion",
+      event: makeEvent({
+        type: "change.promoted",
+        payload: {
+          changeId: "chg_1",
+          pullRequestNumber: 12,
+          pullRequestUrl: "https://github.com/acme/web/pull/12",
+          title: "Fix the login redirect",
+        },
+      }),
+      slack: `Change \u201cFix the login redirect\u201d in @${ZWSP}acme/web promoted to GitHub as pull request #12: <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Change \u201cFix the login redirect\u201d in @${ZWSP}acme/web promoted to GitHub as pull request #12: <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "a promotion with no title or usable number",
+      event: makeEvent({
+        type: "change.promoted",
+        payload: { changeId: "chg_1", pullRequestNumber: "12" },
+      }),
+      slack: `Change in @${ZWSP}acme/web promoted to GitHub: <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Change in @${ZWSP}acme/web promoted to GitHub: <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "findings posted by Stratum Review",
+      event: makeEvent({
+        type: "review.findings_posted",
+        payload: {
+          changeId: "chg_1",
+          pullRequestNumber: 12,
+          count: 3,
+          reviewer: "stratum_review",
+          title: "Fix login",
+        },
+      }),
+      slack: `Stratum Review posted 3 findings on pull request #12 for change \u201cFix login\u201d in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Stratum Review posted 3 findings on pull request #12 for change \u201cFix login\u201d in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "one finding posted by the agent reviewer, no title",
+      event: makeEvent({
+        type: "review.findings_posted",
+        payload: { changeId: "chg_1", pullRequestNumber: 7, count: 1, reviewer: "agent_review" },
+      }),
+      slack: `Agent review posted 1 finding on pull request #7 for a change in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Agent review posted 1 finding on pull request #7 for a change in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "a block naming its gate",
+      event: makeEvent({
+        type: "change.evaluated",
+        payload: {
+          changeId: "chg_1",
+          score: 0,
+          passed: false,
+          blockingGate: "secret_scan",
+          title: "Add the_config",
+        },
+      }),
+      slack: `Change \u201cAdd the_config\u201d in @${ZWSP}acme/web was blocked by evaluation (Secret scan): <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Change \u201cAdd the\\_config\u201d in @${ZWSP}acme/web was blocked by evaluation (Secret scan): <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "a block by a gate this instance has no label for",
+      event: makeEvent({
+        type: "change.evaluated",
+        payload: { changeId: "chg_1", passed: false, blockingGate: "license_check" },
+      }),
+      slack: `Change in @${ZWSP}acme/web was blocked by evaluation (License check): <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Change in @${ZWSP}acme/web was blocked by evaluation (License check): <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "an opened change with a title",
+      event: makeEvent({
+        type: "change.created",
+        payload: { changeId: "chg_1", workspace: "fix-login", title: "Fix login" },
+      }),
+      slack: `Change \u201cFix login\u201d opened in @${ZWSP}acme/web from workspace fix-login: <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Change \u201cFix login\u201d opened in @${ZWSP}acme/web from workspace fix-login: <${ORIGIN}/changes/chg_1>`,
+    },
+    {
+      name: "a merged change with a title",
+      event: makeEvent({
+        type: "change.merged",
+        payload: { changeId: "chg_1", commit: "abc", title: "Fix login" },
+      }),
+      slack: `Change \u201cFix login\u201d merged in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1|View change>`,
+      discord: `Change \u201cFix login\u201d merged in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1>`,
+    },
+  ];
+
+  it.each(cases)("renders $name for Slack and Discord", ({ event, slack, discord }) => {
+    expect(parse(chatBody("slack", event, ORIGIN))).toEqual({ text: slack });
+    expect(parse(chatBody("discord", event, ORIGIN))).toEqual({
+      content: discord,
+      allowed_mentions: { parse: [] },
+    });
+  });
+
+  it("names no gate on a pass, even if one rides along", () => {
+    const event = makeEvent({
+      type: "change.evaluated",
+      payload: { changeId: "chg_1", passed: true, blockingGate: "llm" },
+    });
+    expect(parse(chatBody("slack", event, ORIGIN)).text).toBe(
+      `Change in @${ZWSP}acme/web passed evaluation: <${ORIGIN}/changes/chg_1|View change>`,
+    );
+  });
+
+  it("links the change in Stratum, never the pull request's address", () => {
+    const event = makeEvent({
+      type: "change.promoted",
+      payload: {
+        changeId: "chg_1",
+        pullRequestNumber: 12,
+        pullRequestUrl: "https://github.com/acme/web/pull/12",
+      },
+    });
+    for (const format of ["slack", "discord"] as const) {
+      expect(chatBody(format, event, ORIGIN)).not.toContain("github.com");
+    }
+  });
+
+  it.each([
+    ["no count", { changeId: "chg_1", pullRequestNumber: 1 }],
+    ["a count that is not a number", { changeId: "chg_1", pullRequestNumber: 1, count: "3" }],
+    ["a negative count", { changeId: "chg_1", pullRequestNumber: 1, count: -1 }],
+    ["a fractional count", { changeId: "chg_1", pullRequestNumber: 1, count: 1.5 }],
+  ])("renders nothing for posted findings with %s", (_name, payload) => {
+    const event = makeEvent({ type: "review.findings_posted", payload });
+    expect(chatBody("slack", event, ORIGIN)).toBeNull();
+    expect(chatBody("discord", event, ORIGIN)).toBeNull();
+  });
+
+  it.each(["slack", "discord"] as const)(
+    "a hostile title or gate name can't ping or break the link in %s",
+    (format) => {
+      const hostile =
+        "<!channel> @everyone <@123> [x](https://evil.test) `y` <https://evil.test|z>";
+      for (const event of [
+        makeEvent({ type: "change.created", payload: { changeId: "chg_1", title: hostile } }),
+        makeEvent({
+          type: "change.evaluated",
+          payload: { changeId: "chg_1", passed: false, title: hostile, blockingGate: hostile },
+        }),
+        makeEvent({
+          type: "change.promoted",
+          payload: { changeId: "chg_1", pullRequestNumber: 1, title: hostile },
+        }),
+        makeEvent({
+          type: "review.findings_posted",
+          payload: { changeId: "chg_1", pullRequestNumber: 1, count: 1, title: hostile },
+        }),
+        makeEvent({
+          type: "change.merged",
+          payload: { changeId: "chg_1", commit: "abc", title: hostile },
+        }),
+      ]) {
+        const body = parse(chatBody(format, event, ORIGIN));
+        const line = (format === "slack" ? body.text : body.content) as string;
+        expect(line).not.toMatch(/@(everyone|here|channel)/);
+        expect(line).not.toMatch(/<[@#!]/);
+        // The only link left is the change's own, at the end.
+        expect(line.match(/<https?:/g)).toHaveLength(1);
+        expect(line).toMatch(/<https:\/\/stratum\.example\.com\/changes\/chg_1[|>]/);
+        if (format === "slack") expect(line).toContain("&lt;!channel&gt;");
+        else {
+          expect(line).toContain("\\[x\\]\\(https://evil.test\\)");
+          expect(body.allowed_mentions).toEqual({ parse: [] });
+        }
+      }
+    },
+  );
+
+  it("keeps a long title to one short piece", () => {
+    const event = makeEvent({
+      type: "change.created",
+      payload: { changeId: "chg_1", title: `${"t".repeat(300)}\nsecond line` },
+    });
+    const text = parse(chatBody("slack", event, ORIGIN)).text as string;
+    expect(text).toContain(`\u201c${"t".repeat(99)}\u2026\u201d`);
+    expect(text).not.toContain("second line");
   });
 });
 
@@ -293,7 +491,7 @@ describe("chatBody: nothing pings and nothing leaks", () => {
     const events = [
       makeEvent({
         type: "change.created",
-        payload: { changeId: "chg_1", workspace: "ws", diff: secretish, title: secretish },
+        payload: { changeId: "chg_1", workspace: "ws", diff: secretish, description: secretish },
       }),
       makeEvent({
         type: "change.evaluated",
@@ -308,6 +506,26 @@ describe("chatBody: nothing pings and nothing leaks", () => {
       makeEvent({
         type: "change.merged",
         payload: { changeId: "chg_1", commit: "deadbeefcafe", patch: secretish },
+      }),
+      makeEvent({
+        type: "change.promoted",
+        payload: {
+          changeId: "chg_1",
+          pullRequestNumber: 12,
+          pullRequestUrl: `https://github.com/acme/web/pull/12?${secretish}`,
+          body: secretish,
+        },
+      }),
+      makeEvent({
+        type: "review.findings_posted",
+        payload: {
+          changeId: "chg_1",
+          pullRequestNumber: 12,
+          count: 2,
+          reviewer: "stratum_review",
+          findings: [secretish],
+          finding: secretish,
+        },
       }),
     ];
     for (const event of events) {
@@ -467,6 +685,103 @@ describe("delivering to chat webhooks", () => {
       "X-Stratum-Delivery-Attempt": "1",
       "X-Stratum-Signature": await signPayload(webhook.secret, init.body as string),
     });
+  });
+
+  it("delivers change.promoted and review.findings_posted as JSON in the documented shape (SI-393)", async () => {
+    const { env, webhook } = await setup("https://example.com/hook");
+    fetchMock.mockResolvedValue(new Response("ok", { status: 200 }));
+
+    await deliverEventToWebhooks(
+      env,
+      makeEvent({
+        type: "change.promoted",
+        payload: {
+          changeId: "chg_1",
+          pullRequestNumber: 12,
+          pullRequestUrl: "https://github.com/acme/web/pull/12",
+          title: "Fix login",
+        },
+      }),
+      mockLogger,
+    );
+    await deliverEventToWebhooks(
+      env,
+      makeEvent({
+        id: "evt_2",
+        type: "review.findings_posted",
+        actorType: "system",
+        actorId: undefined,
+        payload: { changeId: "chg_1", pullRequestNumber: 12, count: 3, reviewer: "stratum_review" },
+      }),
+      mockLogger,
+    );
+
+    const [promoted, findings] = fetchMock.mock.calls.map(
+      (call) => (call as [string, RequestInit])[1],
+    );
+    if (promoted === undefined || findings === undefined) throw new Error("not delivered");
+    expect(JSON.parse(promoted.body as string)).toEqual({
+      id: "evt_1",
+      type: "change.promoted",
+      project: "@acme/web",
+      actorType: "user",
+      actorId: "user_1",
+      payload: {
+        changeId: "chg_1",
+        pullRequestNumber: 12,
+        pullRequestUrl: "https://github.com/acme/web/pull/12",
+        title: "Fix login",
+      },
+      createdAt: "2026-12-22T00:00:00.000Z",
+    });
+    expect((promoted.headers as Record<string, string>)["X-Stratum-Event"]).toBe("change.promoted");
+    expect(JSON.parse(findings.body as string)).toEqual({
+      id: "evt_2",
+      type: "review.findings_posted",
+      project: "@acme/web",
+      actorType: "system",
+      payload: { changeId: "chg_1", pullRequestNumber: 12, count: 3, reviewer: "stratum_review" },
+      createdAt: "2026-12-22T00:00:00.000Z",
+    });
+    expect((findings.headers as Record<string, string>)["X-Stratum-Signature"]).toBe(
+      await signPayload(webhook.secret, findings.body as string),
+    );
+  });
+
+  it("posts a promotion and posted findings to a chat webhook subscribed to them", async () => {
+    const { env } = await setup(SLACK_URL, {
+      appUrl: ORIGIN,
+      events: "change.promoted,review.findings_posted",
+    });
+    fetchMock.mockResolvedValue(new Response("ok", { status: 200 }));
+
+    await deliverEventToWebhooks(
+      env,
+      makeEvent({
+        type: "change.promoted",
+        payload: { changeId: "chg_1", pullRequestNumber: 12, title: "<!channel> fix" },
+      }),
+      mockLogger,
+    );
+    await deliverEventToWebhooks(
+      env,
+      makeEvent({
+        type: "review.findings_posted",
+        payload: { changeId: "chg_1", pullRequestNumber: 12, count: 1, reviewer: "stratum_review" },
+      }),
+      mockLogger,
+    );
+    // Not subscribed: nothing goes out for it.
+    await deliverEventToWebhooks(env, makeEvent(), mockLogger);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const lines = fetchMock.mock.calls.map(
+      (call) => JSON.parse((call as [string, RequestInit])[1].body as string).text,
+    );
+    expect(lines).toEqual([
+      `Change \u201c&lt;!channel&gt; fix\u201d in @${ZWSP}acme/web promoted to GitHub as pull request #12: <${ORIGIN}/changes/chg_1|View change>`,
+      `Stratum Review posted 1 finding on pull request #12 for a change in @${ZWSP}acme/web: <${ORIGIN}/changes/chg_1|View change>`,
+    ]);
   });
 });
 

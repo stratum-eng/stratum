@@ -419,6 +419,15 @@ export interface InlineReviewOutcome {
   skipped?: string;
 }
 
+/**
+ * How many findings the review just posted carried: inline, in its body, or
+ * listed there as minor. Zero when no review was posted (all duplicates,
+ * skipped, or refused); resolving a fixed thread posts no finding.
+ */
+export function findingsPosted(outcome: InlineReviewOutcome): number {
+  return outcome.posted + (outcome.unplaced ?? 0) + (outcome.listed ?? 0);
+}
+
 /** Post the `llm` gate's findings as an inline review. See the module comment. */
 export async function postInlineReview(
   opts: PostInlineReviewOpts,

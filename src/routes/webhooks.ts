@@ -50,6 +50,8 @@ const app = new Hono<{ Bindings: Env }>();
 const SUBSCRIBABLE_EVENT_TYPES: Record<StratumEvent["type"], true> = {
   "change.created": true,
   "change.evaluated": true,
+  "change.promoted": true,
+  "review.findings_posted": true,
   "change.merged": true,
   "change.rejected": true,
   "change.reverted": true,

@@ -129,6 +129,8 @@ export function domainEventName(type: string): string {
 const DOMAIN_EVENTS = {
   "stratum.change.created": true,
   "stratum.change.evaluated": true,
+  "stratum.change.promoted": true,
+  "stratum.review.findings_posted": true,
   "stratum.change.merged": true,
   "stratum.change.rejected": true,
   "stratum.change.reverted": true,

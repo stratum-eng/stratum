@@ -629,6 +629,39 @@ export function combineVerdict(
   return { evalRuns, evalResult };
 }
 
+/**
+ * The gate that held a failing verdict back, as its evaluator type, for the
+ * `change.evaluated` event (SI-393). A failed secret scan wins, as it does in
+ * {@link combineVerdict}; otherwise the first gate, in policy order, whose own
+ * verdict failed. Undefined when the verdict passed, or when no gate's
+ * verdict failed (the verdict then failed for another reason).
+ */
+export function blockingGateOf(
+  evalRuns: readonly EvaluationRun[],
+  evalResult: Pick<EvalResult, "passed">,
+): string | undefined {
+  if (evalResult.passed) return undefined;
+  const failed = evalRuns.filter(({ result }) => !result.passed && result.pending !== true);
+  const secretScan = failed.find(({ evaluatorType }) => evaluatorType === "secret_scan");
+  return (secretScan ?? failed[0])?.evaluatorType;
+}
+
+/**
+ * What a `change.evaluated` event carries beyond the verdict (SI-393): the
+ * change's title, when it has one, and the gate that blocked it.
+ */
+export function evaluatedEventExtras(
+  change: Pick<Change, "title">,
+  evalRuns: readonly EvaluationRun[],
+  evalResult: Pick<EvalResult, "passed">,
+): { title?: string; blockingGate?: string } {
+  const blockingGate = blockingGateOf(evalRuns, evalResult);
+  return {
+    ...(change.title ? { title: change.title } : {}),
+    ...(blockingGate !== undefined ? { blockingGate } : {}),
+  };
+}
+
 /** Everything one evaluation pass of a workspace produced. */
 export interface WorkspaceEvaluation {
   diff: string;
@@ -1142,6 +1175,7 @@ export async function createChangeWithEvaluation(
       project: projectName,
       changeId: change.id,
       workspace: workspaceName,
+      ...(change.title ? { title: change.title } : {}),
     },
     actorEvent,
     logger,
@@ -1289,6 +1323,7 @@ export async function createChangeWithEvaluation(
       changeId: change.id,
       score: evalResult.score,
       passed: evalResult.passed,
+      ...evaluatedEventExtras(change, evalRuns, evalResult),
     },
     { type: "system" },
     logger,

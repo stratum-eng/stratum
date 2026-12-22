@@ -1380,6 +1380,7 @@ app.post("/changes/:id/merge", async (c) => {
         project: change.project,
         changeId: id,
         commit: result.commit ?? "",
+        ...(change.title ? { title: change.title } : {}),
       },
       { type: "user", id: userId },
       logger,
@@ -1627,7 +1628,13 @@ app.post("/changes/:id/merge", async (c) => {
   await emitEvent(
     c.env.DB,
     c.env.EVENTS_QUEUE,
-    { type: "change.merged", project: change.project, changeId: id, commit },
+    {
+      type: "change.merged",
+      project: change.project,
+      changeId: id,
+      commit,
+      ...(change.title ? { title: change.title } : {}),
+    },
     { type: "user", id: userId },
     logger,
     change.projectId ?? project.id,
@@ -4127,6 +4134,33 @@ async function promoteToGitHub(
           githubPrOpenedAsAppBecause:
             author.kind === "app" && author.reason !== "not_configured" ? author.reason : null,
         };
+  // `change.promoted` (SI-393), once per pull request the change is newly
+  // linked to: its first promotion, or one after its earlier pull request
+  // closed or moved repository. A pull request GitHub handed back that the
+  // change already records as its own is not news, and the re-push path above
+  // (a new revision on the change's existing pull request) never gets here.
+  // Announced once the link is written, on either way it is written below.
+  const newlyLinked = !(storedPrMatchesTarget && change.githubPrNumber === pr.number);
+  const announcePromotion = async (): Promise<void> => {
+    if (!newlyLinked) return;
+    await emitEvent(
+      c.env.DB,
+      c.env.EVENTS_QUEUE,
+      {
+        type: "change.promoted",
+        project: change.project,
+        changeId: id,
+        pullRequestNumber: pr.number,
+        pullRequestUrl: pr.html_url,
+        ...(change.title ? { title: change.title } : {}),
+      },
+      agentId !== undefined
+        ? { type: "agent", id: agentId }
+        : { type: "user", ...(userId !== undefined ? { id: userId } : {}) },
+      logger,
+      change.projectId ?? project.id,
+    );
+  };
   const updateResult = await updateChangeStatus(c.env.DB, logger, id, "promoted", {
     ...(change.evalScore !== undefined ? { evalScore: change.evalScore } : {}),
     ...(change.evalPassed !== undefined ? { evalPassed: change.evalPassed } : {}),
@@ -4140,7 +4174,7 @@ async function promoteToGitHub(
   });
   if (!updateResult.success) {
     if (updateResult.error.code === "EVALUATION_PENDING") {
-      return promotionHeldByEvaluation(c, logger, id, {
+      const held = await promotionHeldByEvaluation(c, logger, id, {
         owner: repo.owner,
         repo: repo.repo,
         branch,
@@ -4148,10 +4182,15 @@ async function promoteToGitHub(
         prUrl: pr.html_url,
         link: { ...prLink, ...opener },
       });
+      // The pull request is open and linked all the same, and the next
+      // promotion re-pushes to it, which announces nothing.
+      await announcePromotion();
+      return held;
     }
     logger.error("Failed to update change status to promoted", updateResult.error);
     return badRequest(updateResult.error.message);
   }
+  await announcePromotion();
 
   await reportVerdictOnPromotion(c, logger, { ...change, ...prLink }, project);
 

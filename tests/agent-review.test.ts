@@ -989,6 +989,20 @@ describe("the executor's report", () => {
     expect(post.evaluation.results[0].issues[0]).toContain(
       "[major] src/a.ts:1 Subtracts instead of adding.",
     );
+
+    // One review.findings_posted for it, in the agent's name, with the count
+    // and none of the finding's words (SI-393).
+    const events = await db
+      .prepare("SELECT payload FROM events WHERE type = 'review.findings_posted'")
+      .all<{ payload: string }>();
+    expect(events.results).toHaveLength(1);
+    expect(JSON.parse(events.results[0]?.payload ?? "{}")).toMatchObject({
+      changeId: CHANGE.id,
+      pullRequestNumber: 700,
+      count: 1,
+      reviewer: "agent_review",
+    });
+    expect(events.results[0]?.payload).not.toContain("Subtracts");
   });
 
   it("is applied once: a replay changes nothing and spends nothing", async () => {
@@ -1023,6 +1037,10 @@ describe("the executor's report", () => {
     );
     expect(outcome).toMatchObject({ kind: "ok", status: "failed", posted: 0 });
     expect(mocks.postInlineReview).not.toHaveBeenCalled();
+    const events = await db
+      .prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'review.findings_posted'")
+      .first<{ n: number }>();
+    expect(events?.n).toBe(0);
     expect((await getAgentReview(db, id))?.summary).toContain("so it was stopped");
   });
 

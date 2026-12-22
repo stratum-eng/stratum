@@ -1879,13 +1879,15 @@ paths:
                   type: string
                   description: |
                     "*" (default) or a comma-separated subset of:
-                    change.created, change.evaluated, change.merged,
-                    change.rejected, change.reverted, change.commented,
-                    change.reviewed, project.created, project.imported,
-                    workspace.created, sync.completed, issue.opened,
-                    issue.commented, issue.closed, deployment.requested,
-                    deployment.succeeded, deployment.failed, mirror.diverged,
-                    mirror.failed, branch.resynced
+                    change.created, change.evaluated, change.promoted,
+                    review.findings_posted, change.merged, change.rejected,
+                    change.reverted, change.commented, change.reviewed,
+                    project.created, project.imported, workspace.created,
+                    sync.completed, issue.opened, issue.commented,
+                    issue.closed, deployment.requested, deployment.succeeded,
+                    deployment.failed, mirror.diverged, mirror.failed,
+                    branch.resynced. Each delivery's body is a
+                    `WebhookEventBody` (see the `projectEvent` webhook).
       responses:
         "201":
           description: Webhook created (includes the secret, shown once)
@@ -9473,6 +9475,47 @@ paths:
         "200":
           description: Acknowledged
 
+webhooks:
+  projectEvent:
+    post:
+      tags: [webhooks]
+      summary: An event delivered to a project webhook
+      description: |
+        What Stratum POSTs to a project webhook's URL for each event it
+        subscribes to. Signed with `X-Stratum-Signature` (`sha256=` and the
+        HMAC-SHA256 of the body, keyed with the webhook's secret). A webhook
+        whose URL is a Slack or Discord incoming webhook gets a one-line chat
+        message instead, unsigned, and only for change.created,
+        change.evaluated, change.promoted, review.findings_posted and
+        change.merged.
+      parameters:
+        - name: X-Stratum-Event
+          in: header
+          required: true
+          schema: { type: string }
+          description: The event type, such as `change.promoted`
+        - name: X-Stratum-Delivery-Event
+          in: header
+          required: true
+          schema: { type: string }
+          description: The event's id, the same on every attempt
+        - name: X-Stratum-Delivery-Attempt
+          in: header
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 5 }
+        - name: X-Stratum-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookEventBody" }
+      responses:
+        "2XX":
+          description: Delivered. Any other answer is recorded as a failed attempt.
+
 components:
   securitySchemes:
     bearerAuth:
@@ -10898,6 +10941,111 @@ components:
             in a row failed to reach it. Absent on one turned off by hand.
         createdBy: { type: string }
         createdAt: { type: string, format: date-time }
+
+    WebhookEventBody:
+      type: object
+      description: >
+        The JSON body of a project webhook delivery. `payload` holds the
+        event's own fields; the shapes of the change events are given below.
+        A change's `title` is its author's text, left out when it has none.
+      required: [id, type, project, actorType, payload, createdAt]
+      properties:
+        id:
+          type: string
+          description: The event's id, the same on every attempt
+        type:
+          type: string
+          description: The event type, such as `change.promoted`
+        project: { type: string }
+        actorType:
+          type: string
+          enum: [user, agent, system]
+        actorId: { type: string }
+        payload:
+          anyOf:
+            - $ref: "#/components/schemas/ChangeCreatedPayload"
+            - $ref: "#/components/schemas/ChangeEvaluatedPayload"
+            - $ref: "#/components/schemas/ChangePromotedPayload"
+            - $ref: "#/components/schemas/ReviewFindingsPostedPayload"
+            - $ref: "#/components/schemas/ChangeMergedPayload"
+            - type: object
+              description: Any other event type's fields
+              additionalProperties: true
+        createdAt: { type: string, format: date-time }
+
+    ChangeCreatedPayload:
+      type: object
+      description: "`change.created`: a change was opened."
+      required: [changeId, workspace]
+      properties:
+        changeId: { type: string }
+        workspace: { type: string }
+        title: { type: string }
+
+    ChangeEvaluatedPayload:
+      type: object
+      description: "`change.evaluated`: the change's gates gave a verdict."
+      required: [changeId, score, passed]
+      properties:
+        changeId: { type: string }
+        score: { type: number }
+        passed: { type: boolean }
+        title: { type: string }
+        blockingGate:
+          type: string
+          description: >
+            On a failure, the evaluator type of the gate that blocked the
+            change (`secret_scan`, `diff`, `sandbox`, `llm`, `webhook`,
+            `checks`, `github_checks`). A failed secret scan is named ahead of
+            any other gate; otherwise the first failing gate in policy order.
+            Absent on a pass, and when the run could not finish.
+
+    ChangePromotedPayload:
+      type: object
+      description: >
+        `change.promoted`: the change was linked to a pull request on GitHub it
+        had not been linked to before (its first promotion, or one after its
+        earlier pull request closed). Pushing a new revision to the pull
+        request the change already has does not emit it.
+      required: [changeId, pullRequestNumber, pullRequestUrl]
+      properties:
+        changeId: { type: string }
+        pullRequestNumber: { type: integer, minimum: 1 }
+        pullRequestUrl:
+          type: string
+          format: uri
+          description: "`https://github.com/<owner>/<repo>/pull/<number>`"
+        title: { type: string }
+
+    ReviewFindingsPostedPayload:
+      type: object
+      description: >
+        `review.findings_posted`: a review carrying findings was posted to the
+        change's pull request. The count only: never a finding's text, file
+        or line. Findings already on the pull request are neither posted nor
+        counted again.
+      required: [changeId, pullRequestNumber, count, reviewer]
+      properties:
+        changeId: { type: string }
+        pullRequestNumber: { type: integer, minimum: 1 }
+        count: { type: integer, minimum: 1 }
+        reviewer:
+          type: string
+          enum: [stratum_review, agent_review]
+        title: { type: string }
+
+    ChangeMergedPayload:
+      type: object
+      description: "`change.merged`: the change merged, in Stratum or on GitHub."
+      required: [changeId, commit]
+      properties:
+        changeId: { type: string }
+        commit: { type: string }
+        via:
+          type: string
+          enum: [github]
+        githubMergedBy: { type: string }
+        title: { type: string }
 
     ProjectSecret:
       type: object
