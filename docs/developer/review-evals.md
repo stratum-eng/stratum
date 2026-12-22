@@ -372,19 +372,19 @@ Useful marks alone), then move it.
 
 | Case | Change | Expected | Found by |
 |---|---|---|---|
-| `pr-495-4a734ef` | Re-evaluate and re-promote a promoted change, first evaluated revision | 5 | CodeRabbit, PR-Agent |
+| `pr-495-4a734ef` | Re-evaluate and re-promote a promoted change, first evaluated revision | 4 | CodeRabbit, PR-Agent |
 | `pr-495-ca3d78a` | same PR, a later revision | 1 | CodeRabbit |
-| `pr-495-d3d04f7` | same PR | 2 | CodeRabbit |
-| `pr-495-ce2f66c` | same PR | 4 | CodeRabbit |
-| `pr-495-8945435` | same PR | 4 | CodeRabbit, Stratum Review |
+| `pr-495-d3d04f7` | same PR | 3 | CodeRabbit, GPT-6 Luna eval (1) |
+| `pr-495-ce2f66c` | same PR | 6 | CodeRabbit, GPT-6 Luna eval (3) |
+| `pr-495-8945435` | same PR | 5 | CodeRabbit, Stratum Review, GPT-6 Luna eval (1) |
 | `pr-496-4692e9f` | `/api/projects/{namespace}/{slug}/changes` | 4 | CodeRabbit |
 | `pr-497-286cba5` | LLM gate stops judging credential leaks | 1 | PR-Agent |
-| `pr-500-b3773f1` | Workflow that deploys the CI executor | 1 | PR-Agent |
+| `pr-500-b3773f1` | Workflow that deploys the CI executor | 2 | PR-Agent, GPT-6 Luna eval (1) |
 | `pr-498-adddc36` | Diff header parsing (clean negative) | 0 | |
-| `pr-499-55d342d` | Production deploy ordering (a clean negative until Dec 11) | 2 | Codex, triaged by hand (SI-105) |
+| `pr-499-55d342d` | Production deploy ordering (a clean negative until Dec 11) | 3 | Codex, triaged by hand (SI-105); GPT-6 Luna eval (1) |
 | `pr-502-0b7ea0f` | Wire Stratum to its CI executor (a clean negative until Dec 11) | 1 | Codex, triaged by hand (SI-105) |
-| `pr-328-c4b6a3b` | PR-Agent workflow, Aug 29 bake-off (fix commit 5be9781) | 5 | PR-Agent (GLM-5.3, flash), CodeRabbit |
-| `pr-328-3a1afe0` | same PR, later revision (fix commit 62b45c7) | 2 | PR-Agent |
+| `pr-328-c4b6a3b` | PR-Agent workflow, Aug 29 bake-off (fix commit 5be9781) | 6 | PR-Agent (GLM-5.3, flash), CodeRabbit, GPT-6 Luna eval (1) |
+| `pr-328-3a1afe0` | same PR, later revision (fix commit 62b45c7) | 3 | PR-Agent, GPT-6 Luna eval (1) |
 | `pr-554-1427607` | Email the person a change waits on to promote it, first revision | 10 | CodeRabbit (9), the stratum-review[bot] app (1) |
 | `pr-554-24e4c0b` | same PR, after the first fixes | 1 | CodeRabbit |
 | `pr-563-6fb2683` | Review every push: re-review only the new commits | 8 | CodeRabbit |
@@ -409,6 +409,16 @@ re-promotion of the same revision is now part of the stale-evaluation finding it
 pointed at the same lines and the judge pairs findings one to one, so one report could only ever
 match one of them), and in `pr-495-ce2f66c` the wording nit on the 409 text is gone. Scores before
 Dec 22 are out of 25.
+
+Later on Dec 22 the unlisted findings of a three-round GPT-6 Luna run (production policy) were
+triaged by hand against each case's diff and the code at its commit. Nine were real and are now
+expected, with `foundBy` `gpt-6-luna-eval`: seven on the bar set (three in `pr-495-ce2f66c`, one each
+in `pr-495-d3d04f7`, `pr-495-8945435`, `pr-499-55d342d` and `pr-500-b3773f1`) and two on #328. One of
+them is `major` on a case that passed: in `pr-495-d3d04f7` a slower inline run can overwrite a newer
+verdict (the flaw CodeRabbit raised one revision later, on `pr-495-ce2f66c`), so that case should now
+fail. Six were wrong and are now `falseAlarms`, each with why. The rest (asks for user docs the docs
+check already makes, and true but trivial or unreachable points) were left out, and two that could
+not be checked stay unlisted. The bar set now has 30 expected findings; earlier scores are out of 23.
 
 Each file records its source (`pr`, `sha`, `base`), so it can be rebuilt with
 `git diff <base> <sha>`.
