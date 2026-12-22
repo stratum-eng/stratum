@@ -450,7 +450,16 @@ describe("writeOrgDefaultPolicy", () => {
     });
     const entries = await audit();
     expect(entries).toHaveLength(3);
-    expect(entries[0]?.detail).toEqual({ change: "removed", slug: "acme", via: "api" });
+    // A removal describes what was removed, like a set, and never holds its text.
+    expect(entries[0]?.detail).toEqual({
+      change: "removed",
+      slug: "acme",
+      via: "api",
+      sha256: afterChange[0]?.detail.sha256,
+      bytes: new TextEncoder().encode(REPO_YAML).byteLength,
+      evaluators: ["diff"],
+    });
+    expect(JSON.stringify(entries[0]?.detail)).not.toContain(REPO_YAML.trim().slice(0, 20));
 
     const again = await writeOrgDefaultPolicy(env, logger, {
       org,

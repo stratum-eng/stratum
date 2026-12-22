@@ -296,7 +296,9 @@ Set it in one of three places:
 - Over the API, `PUT /api/orgs/{slug}/default-policy` with
   `{"content": "..."}`, and `DELETE` to remove it
   ([Organizations API](/reference/endpoints/#default-policy-org-adminsowner)).
-- From an agent connected as you, the MCP tool `stratum_set_org_default_policy`.
+- Over MCP, the tool `stratum_set_org_default_policy`, from a connection
+  signed in as you that isn't bound to an agent: an agent credential is
+  refused, since a person sets the default.
 
 Only org admins can set it, and only as themselves: an agent token, or a
 connection bound to an agent, is refused. The YAML is checked with the same

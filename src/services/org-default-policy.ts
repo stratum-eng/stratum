@@ -145,6 +145,12 @@ async function describe(content: string, evaluators: string[]) {
   };
 }
 
+/** The removed text's description; its evaluators only when it still validates. */
+async function describeRemoved(content: string, env: Pick<Env, "LLM_PROVIDERS">, logger: Logger) {
+  const checked = validateOrgDefaultPolicy(content, env, logger);
+  return describe(content, checked.valid ? checked.evaluators : []);
+}
+
 /**
  * Set (`content` a string) or remove (`content` null) an org's default policy,
  * and write one audit entry for a set, a change or a removal. Saving the same
@@ -193,7 +199,13 @@ export async function writeOrgDefaultPolicy(
       actorId,
       subject: org.id,
       orgId: org.id,
-      detail: { change: "removed", slug: org.slug, via },
+      detail: {
+        change: "removed",
+        slug: org.slug,
+        via,
+        // What was removed, described as a set is, never its text.
+        ...(previous !== null ? await describeRemoved(previous.content, env, logger) : {}),
+      },
     });
     return { outcome: "removed" };
   }

@@ -246,6 +246,14 @@ describe("the policy check", () => {
     }
   });
 
+  it("names no source when the policy that would apply can't be used", async () => {
+    vi.mocked(loadMergePolicyCached).mockResolvedValueOnce({
+      ...policy("evaluators:\n  - type: diff\n", "org_default"),
+      configError: "The organization's default policy could not be read",
+    });
+    expect(await check()).toEqual({ valid: true, errors: [], evaluators: ["diff"] });
+  });
+
   it("still answers the check when the project's policy can't be read", async () => {
     vi.mocked(loadMergePolicyCached).mockRejectedValueOnce(new Error("no token"));
     expect(await check()).toEqual({ valid: true, errors: [], evaluators: ["diff"] });

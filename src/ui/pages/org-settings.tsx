@@ -76,9 +76,10 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
       <div class="card" id="default-policy">
         <h2>Default policy</h2>
         <p class="settings-help">
-          Every project of {org.name} whose repository has no <code>.stratum/policy.yaml</code> of
-          its own runs this policy. A repository's own policy file always wins entirely: the two are
-          never merged. It is checked with the same rules as a repository's policy file before it is
+          Every project of {org.name} whose repository has neither a{" "}
+          <code>.stratum/policy.yaml</code> nor a <code>stratum.config.json</code> of its own runs
+          this policy. A repository's own policy file always wins entirely: the two are never
+          merged. It is checked with the same rules as a repository's policy file before it is
           saved.{" "}
           <a href={POLICY_DOCS_URL} target="_blank" rel="noopener noreferrer">
             How policies work

@@ -99,7 +99,10 @@ async function policySourceNow(
   logger: Logger,
 ): Promise<PolicySource | undefined> {
   try {
-    return policySourceOf(await loadMergePolicyCached(env, project, logger));
+    const policy = await loadMergePolicyCached(env, project, logger);
+    // A policy that couldn't be read or parsed is no source to report.
+    if (policy.configError !== undefined) return undefined;
+    return policySourceOf(policy);
   } catch (error) {
     logger.warn("Policy source unavailable for the policy check", {
       error: error instanceof Error ? error.message : String(error),
