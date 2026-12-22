@@ -31,8 +31,18 @@ import type { Logger } from "../utils/logger";
 import { fromPromise, type Result } from "../utils/result";
 import { type SnapshotResult, snapshotRepo } from "./repo-snapshot";
 
-/** Whether an Artifacts `get` failure says the repo doesn't exist (as `artifactsRepoExists` reads it). */
-function isMissingRepoError(error: unknown): boolean {
+/**
+ * Whether an Artifacts `get` failure says the repo doesn't exist. The binding
+ * throws an `ArtifactsError` whose `code` is `NOT_FOUND` for that, so an error
+ * that carries a code is judged by the code alone: a permission, upstream or
+ * internal error never counts, whatever its message says. Only an error with
+ * no code at all falls back to the message (as `artifactsRepoExists` reads it).
+ */
+export function isMissingRepoError(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const { code } = error as { code: unknown };
+    if (typeof code === "string") return code === "NOT_FOUND";
+  }
   const message = error instanceof Error ? error.message : String(error);
   return /not[ _-]?found|404|does not exist|no such/i.test(message);
 }

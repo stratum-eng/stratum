@@ -21,6 +21,7 @@ import {
   type FixtureBackup,
   type FixturePreparation,
   fixtureRefDifferences,
+  isMissingRepoError,
   RESTORE_DRILL_FIXTURE_ID,
   RESTORE_DRILL_FIXTURE_REPO,
 } from "../src/backup/drill-fixture";
@@ -1315,5 +1316,29 @@ describe("preparing the fixture when Artifacts can't be read (SI-383)", () => {
   it("goes on to create the fixture when the answer says it doesn't exist", async () => {
     const { create } = await prepare(new Error("Repository not found"));
     expect(create).toHaveBeenCalled();
+  });
+
+  function artifactsError(code: string, message: string): Error {
+    return Object.assign(new Error(message), { name: "ArtifactsError", code, numericCode: 0 });
+  }
+
+  it("creates the fixture on the binding's NOT_FOUND code", async () => {
+    const { create } = await prepare(artifactsError("NOT_FOUND", "repo is missing"));
+    expect(create).toHaveBeenCalled();
+  });
+
+  it("judges a coded error by its code, not its message", async () => {
+    const { result, create } = await prepare(
+      artifactsError("INTERNAL_ERROR", "upstream returned 404 not found"),
+    );
+    expect(result).toEqual({ ok: false, reason: "The fixture repo could not be read" });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("isMissingRepoError reads the code first and the message only without one", () => {
+    expect(isMissingRepoError(artifactsError("NOT_FOUND", "x"))).toBe(true);
+    expect(isMissingRepoError(artifactsError("REMOTE_AUTH_REQUIRED", "404"))).toBe(false);
+    expect(isMissingRepoError(new Error("does not exist"))).toBe(true);
+    expect(isMissingRepoError(new Error("timeout"))).toBe(false);
   });
 });
