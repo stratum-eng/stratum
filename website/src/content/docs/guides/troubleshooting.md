@@ -537,7 +537,8 @@ monthly budget raises an operational alert in `OPS_ALERT_PROJECT` and mails
 
 Prices come from a built-in table of list prices for Workers AI models and the
 third-party models listed there (GPT-5.6 Luna at $0.20 input and $1.20 output
-per million tokens).
+per million tokens; GPT-6 Luna at $0.10 input, $0.01 cached input and $0.50
+output).
 `REVIEW_MODEL_PRICES` replaces it model by model, as JSON in dollars per
 million tokens, with `*` for any model not listed:
 

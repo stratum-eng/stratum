@@ -477,6 +477,7 @@ describe("review eval estimate (SI-319)", () => {
     expect(modelPrice("__proto__")).toBeUndefined();
     expect(modelPrice(undefined)).toBeUndefined();
     expect(modelPrice("openai/gpt-5.6-sol")).toEqual({ input: 5, output: 30 });
+    expect(modelPrice("openai/gpt-6-luna")).toEqual({ input: 0.1, output: 0.5 });
     const run: EstimateInput = {
       ...RUN,
       price: modelPrice("constructor"),
