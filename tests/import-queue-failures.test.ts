@@ -1549,6 +1549,27 @@ describe("the D1 sync claim (SI-377)", () => {
     expect(claimRow()).toBeUndefined();
   });
 
+  it("writes how the sync ended while it still holds the claim, then releases it", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    failSync();
+    // When the terminal status is written, no newer sync can have taken the
+    // project yet, so its "in progress" can't be written over.
+    const claimWhenSettled: Array<string | undefined> = [];
+    const put = env.STATE.put.bind(env.STATE);
+    vi.spyOn(env.STATE, "put").mockImplementation(async (key, value, options) => {
+      if (key.startsWith("sync-status:") && String(value).includes('"failed"')) {
+        claimWhenSettled.push(claimRow()?.claimed_by);
+      }
+      return put(key, value, options);
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect(claimWhenSettled).toEqual(["imp_1"]);
+    expect(claimRow()).toBeUndefined();
+  });
+
   it("leaves another job's live claim alone when it starts, and when it ends", async () => {
     await seedProject();
     await seedJob("imp_1");

@@ -724,9 +724,12 @@ async function abandonSync(
 }
 
 /**
- * Record how a sync ended. The job's own D1 claim is released first, in one
- * statement that leaves a newer sync's claim alone (SI-377); then the KV status
- * record shown to users is written, as before.
+ * Record how a sync ended: the KV status record shown to users is written
+ * first, as before, and then the job's own D1 claim is released, in one
+ * statement that leaves a newer sync's claim alone (SI-377). In that order no
+ * newer sync can take the project, and write its own "in progress", before
+ * this sync's last word, which would otherwise be written over it.
+ * `settleSyncStatus` logs its own failures, so the release always runs.
  */
 async function endSync(
   env: Env,
@@ -735,8 +738,8 @@ async function endSync(
   importId: string,
   outcome: Parameters<typeof settleSyncStatus>[3],
 ): Promise<void> {
-  await releaseSyncClaim(env.DB, namespace, slug, importId, logger);
   await settleSyncStatus(env.STATE, namespace, slug, outcome, logger);
+  await releaseSyncClaim(env.DB, namespace, slug, importId, logger);
 }
 
 /**
