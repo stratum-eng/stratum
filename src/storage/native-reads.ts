@@ -406,7 +406,7 @@ export const TREE_TOO_LARGE = "ARTIFACTS_TREE_TOO_LARGE";
 /** The error a reader answers for a tree too large to read; nothing clones it instead. */
 export function treeTooLargeError(): AppError {
   return new AppError(
-    `This repository has more files and folders than Stratum reads at once (over ${MAX_TREE_ENTRIES.toLocaleString("en-US")}).`,
+    `This repository is too large for Stratum to read at once: over ${MAX_TREE_ENTRIES.toLocaleString("en-US")} files and folders, or over ${MAX_WALK_TREES} folders where it has to be read folder by folder.`,
     TREE_TOO_LARGE,
     413,
   );
