@@ -278,6 +278,9 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   closing its pull request). `rejectedChangeId` names that change. A `git push`
   to it is refused in-protocol with the same words. Reads still work for its
   writers; start a new workspace to continue the work.
+- `ARTIFACTS_ERROR` — `502` from creating a workspace, or from a commit, when
+  the workspace's repository could not be created, cloned or pushed to. The
+  request was well formed; send it again.
 - `WORKSPACE_HAS_OPEN_CHANGE` — `409` from a workspace delete while a change
   from the workspace is not merged, rejected or reverted. `changeId` names it.
   Nothing was deleted.

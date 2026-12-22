@@ -524,6 +524,17 @@ on a public project the list (and each workspace's git remote) is for the
 people who can write to it; anyone else gets `404`, as for a project they
 cannot see.
 
+### Request IDs
+
+Every answer from these endpoints carries an `X-Request-Id` header, and an
+answer with a `5xx` status also carries it as `requestId` in its JSON body:
+
+```json
+{ "error": "Internal error", "requestId": "3f0c9b1e-…" }
+```
+
+The id is logged with the failure on the server. Quote it when you report one.
+
 ### Locked Workspaces
 
 A workspace whose work was turned down is locked: once it has no open change
@@ -545,6 +556,9 @@ timestamp). Answers `201` with the workspace's name and git remote.
   or leave it out. The answer does not say where the name is used.
 - **Storage failure:** `502 ARTIFACTS_ERROR` when the workspace's repository
   could not be created for another reason. Nothing is recorded; try again.
+- **Record failure:** `500` when the repository was created but the workspace
+  could not be recorded. The new repository is deleted again, so nothing is
+  left behind; try again.
 
 ### Commit Changes
 `POST /api/workspaces/{name}/commit`
@@ -635,6 +649,10 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
   in all; 10 MiB per file or patch, and per patched result.
 - **Who may commit:** project write access and workspace write access (its
   creator or a project admin). Every other refusal is a `404`.
+- **Storage failure:** `502 ARTIFACTS_ERROR` when the workspace's repository
+  failed the clone or the push, for example `Git error: Failed to push to
+  remote`. The request was fine: send it again as it was. An `upload` is kept
+  until a commit with it lands, so the retry can use the same one.
 
 ### Send a Commit Part
 `POST /api/workspaces/{name}/commit-parts`

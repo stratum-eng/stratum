@@ -105,7 +105,67 @@ import {
 import { err, fromPromise } from "../utils/result";
 import { isStringRecord, isValidSlug, isValidUuid } from "../utils/validation";
 
+declare module "hono" {
+  interface ContextVariableMap {
+    /**
+     * This request's id on the workspace routes (SI-372): on every log line,
+     * in the `X-Request-Id` header of every answer, and in the body of a 5xx,
+     * so a caller can quote it and an operator can find the failure's log.
+     */
+    requestId?: string;
+  }
+}
+
 const app = new Hono<{ Bindings: Env }>();
+
+/** The request's id, minted by the middleware below (or here, if it has not run). */
+function requestIdOf(c: Context<{ Bindings: Env }>): string {
+  const existing = c.get("requestId");
+  if (existing) return existing;
+  const minted = crypto.randomUUID();
+  c.set("requestId", minted);
+  return minted;
+}
+
+/**
+ * The body of a 5xx answer with the request id added, or null to leave it as
+ * it is: only a JSON object is changed, and one that already names an id keeps
+ * its own. The message itself is never touched.
+ */
+async function bodyWithRequestId(res: Response, requestId: string): Promise<string | null> {
+  if (res.status < 500 || res.body === null) return null;
+  if (!(res.headers.get("Content-Type") ?? "").includes("application/json")) return null;
+  const text = await res.clone().text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if ("requestId" in parsed) return null;
+  return JSON.stringify({ ...parsed, requestId });
+}
+
+// Every answer from these routes carries the request id the route logged
+// with, and a 5xx carries it in its body too (SI-372). A 500's message stays
+// the fixed "Internal error"; the id is the only thing a caller can give an
+// operator to find what went wrong, and it says nothing about the failure.
+app.use("*", async (c, next) => {
+  const requestId = requestIdOf(c);
+  await next();
+  const res = c.res;
+  const body = await bodyWithRequestId(res, requestId);
+  if (body !== null) {
+    const headers = new Headers(res.headers);
+    headers.delete("Content-Length");
+    // Cleared first so Hono does not copy the old answer's headers back over
+    // the new one's.
+    c.res = undefined;
+    c.res = new Response(body, { status: res.status, statusText: res.statusText, headers });
+  }
+  c.header("X-Request-Id", requestId);
+});
 
 // Commit payload bounds — the commit clones into an in-isolate MemoryFS.
 const MAX_COMMIT_FILES = 2000;
@@ -121,7 +181,7 @@ const MAX_CREATE_WORKSPACE_BODY_BYTES = 1024 * 1024;
 // POST /projects/:namespace/:slug/workspaces - Create a workspace
 app.post("/:namespace/:slug/workspaces", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -228,6 +288,13 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
 
   if (!setResult.success) {
     logger.error("Failed to set workspace", setResult.error);
+    // No record means nothing would ever find or delete the fork just made, so
+    // it goes now (SI-372). Best effort: the 500 stands either way.
+    await deleteOrphanedFork(c, logger, {
+      projectId: project.id,
+      workspaceName,
+      remote: forked.remote,
+    });
     return internalError("Internal error");
   }
 
@@ -256,10 +323,45 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
   });
 });
 
+/**
+ * Delete the Artifacts fork a create made when its workspace record could not
+ * be written (SI-372). The repo is named from the fork's remote, as the
+ * workspace delete names it, or else by the name it was just forked as. A
+ * record that landed after all (a write that failed after it went through)
+ * keeps its fork. A failure is logged, never thrown: the caller's 500 is
+ * already the answer.
+ */
+async function deleteOrphanedFork(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  args: { projectId: string; workspaceName: string; remote: string },
+): Promise<void> {
+  const { projectId, workspaceName, remote } = args;
+  const recorded = await getWorkspace(c.env.STATE, projectId, workspaceName, logger);
+  if (recorded.success && recorded.data.remote === remote) {
+    logger.warn("The workspace record landed despite the failed write; its fork stays", {
+      workspaceName,
+    });
+    return;
+  }
+  const repoName = artifactsRepoNameFromRemote(remote) ?? workspaceName;
+  try {
+    await c.env.ARTIFACTS.delete(repoName);
+    logger.info("Deleted the fork of a workspace that could not be recorded", { workspaceName });
+  } catch (error) {
+    if (repositoryAlreadyGone(error)) return;
+    logger.error(
+      "Failed to delete the fork of a workspace that could not be recorded",
+      error instanceof Error ? error : undefined,
+      { workspaceName, repoName },
+    );
+  }
+}
+
 // GET /projects/:namespace/:slug/workspaces - List workspaces
 app.get("/:namespace/:slug/workspaces", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -347,7 +449,7 @@ const MAX_REMOTE_CREDENTIAL_BODY_BYTES = 1024;
 // appears; it is never logged, and the audit row records only its id.
 app.post("/:namespace/:slug/workspaces/:name/remote-credential", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -630,7 +732,7 @@ async function reevaluateOpenChanges(
 // caller to supply.
 app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -985,6 +1087,37 @@ async function readDiffText(
 }
 
 /**
+ * The words `cloneRepo`, `commitAndPush` and `pushWorkspaceBranch` give when
+ * the workspace's remote failed the clone or the push (storage/git-ops.ts): an
+ * Artifacts outage or a timeout, never the request.
+ */
+const REMOTE_GIT_FAILURES = new Set([
+  "Git error: Failed to clone repository",
+  "Git error: Failed to push to remote",
+]);
+
+/**
+ * A commit's clone or push that the workspace's repository failed, answered as
+ * a 502 with the same plain message (SI-372). A 400 told an agent its request
+ * was wrong, so it never retried an outage; this one it can retry as it is.
+ */
+function remoteGitFailure(c: Context<{ Bindings: Env }>, error: AppError): Response {
+  return c.json({ error: error.message, code: "ARTIFACTS_ERROR" }, 502);
+}
+
+/**
+ * The answer to a failed commit-and-push: a 502 when the remote failed the
+ * push (SI-372), and the 400 it always was for the rest, which come from what
+ * was sent (a path that could not be written or staged, a file over the limit).
+ */
+function commitPushFailure(c: Context<{ Bindings: Env }>, error: AppError): Response {
+  if (error.code === "EXTERNAL_SERVICE_ERROR" && REMOTE_GIT_FAILURES.has(error.message)) {
+    return remoteGitFailure(c, error);
+  }
+  return badRequest(error.message);
+}
+
+/**
  * The rest of a commit that sent a git bundle (SI-138 part 2), once the clone
  * is in hand: land it fast-forward only, push, and answer with what landed.
  */
@@ -1034,7 +1167,7 @@ async function commitBundle(
   );
   if (!pushed.success) {
     logger.error("Failed to push a bundle", pushed.error);
-    return badRequest(pushed.error.message);
+    return commitPushFailure(c, pushed.error);
   }
   await stageCommittedTree(c, logger, input.project, input.workspace, fs, dir, tip);
   const landed = await commitLanded(fs, dir, tip, logger, changed, head);
@@ -1059,7 +1192,7 @@ const MAX_PART_BODY_BYTES = MAX_UPLOAD_PART_BYTES * 6 + 64 * 1024;
 // or a git bundle (SI-138 part 2). Finish with POST /:name/commit and `upload`.
 app.post("/:name/commit-parts", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -1169,7 +1302,7 @@ async function commitDiff(
   );
   if (!commitResult.success) {
     logger.error("Failed to commit and push a diff", commitResult.error);
-    return badRequest(commitResult.error.message);
+    return commitPushFailure(c, commitResult.error);
   }
   await stageCommittedTree(c, logger, input.project, input.workspace, fs, dir, commitResult.data);
   const summary = staged.data;
@@ -1288,7 +1421,7 @@ async function authorizeCommit(
 // Note: Workspaces are still identified by name since they're scoped by project
 app.post("/:name/commit", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -1610,7 +1743,7 @@ app.post("/:name/commit", async (c) => {
   });
   if (!cloneResult.success) {
     logger.error("Failed to clone repo", cloneResult.error);
-    return badRequest(cloneResult.error.message);
+    return remoteGitFailure(c, cloneResult.error);
   }
 
   const { fs, dir } = cloneResult.data;
@@ -1697,7 +1830,7 @@ app.post("/:name/commit", async (c) => {
   );
   if (!commitResult.success) {
     logger.error("Failed to commit and push", commitResult.error);
-    return badRequest(commitResult.error.message);
+    return commitPushFailure(c, commitResult.error);
   }
 
   await stageCommittedTree(c, logger, project, workspace, fs, dir, commitResult.data);
@@ -1978,7 +2111,7 @@ async function removeWorkspace(
 // for a missing workspace as for one they may not touch.
 app.delete("/:namespace/:slug/workspaces/:name", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,
@@ -2049,7 +2182,7 @@ app.delete("/:namespace/:slug/workspaces/:name", async (c) => {
 // DELETE /workspaces/:name - Delete a workspace
 app.delete("/:name", async (c) => {
   const logger = createLogger({
-    requestId: crypto.randomUUID(),
+    requestId: requestIdOf(c),
     userId: c.get("userId"),
     path: c.req.path,
     method: c.req.method,

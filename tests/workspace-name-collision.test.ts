@@ -170,6 +170,8 @@ describe("creating a named workspace whose name is in use (SI-312)", () => {
     expect(JSON.parse(text)).toEqual({
       error: "Could not create the workspace's repository. Try again.",
       code: "ARTIFACTS_ERROR",
+      // A 5xx carries the request id it was logged under (SI-372).
+      requestId: res.headers.get("X-Request-Id"),
     });
     expect(text).not.toContain("internal detail");
     const record = await getWorkspace(env.STATE, ALPHA.id, "fresh-name", logger);
