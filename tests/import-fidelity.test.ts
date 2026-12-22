@@ -1758,7 +1758,10 @@ describe("bulk import repo processing", () => {
     );
 
     expect(result.success).toBe(true);
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The provider is still asked, for whether the repository is private
+    // (SI-379), but its default branch does not replace the requested one.
+    expect(fetchMock).toHaveBeenCalled();
+    expect(mockImportJobs.get("@usera:repo")?.branch).toBe("release-2");
     const send = vi.mocked(env.IMPORT_QUEUE?.send as unknown as ReturnType<typeof vi.fn>);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ branch: "release-2", depth: 0 }));
   });

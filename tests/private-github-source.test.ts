@@ -72,6 +72,7 @@ import {
   PRIVATE_SOURCE_MESSAGE,
   PRIVATE_SOURCE_REFUSED,
   privateSourceAuth,
+  resolveImportSourceAccess,
 } from "../src/github/private-source";
 import { fetchGitHubBranch } from "../src/github/remote";
 import { importProjectSource, syncOrImportProject } from "../src/services/project-sync";
@@ -151,6 +152,59 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   expectNoTokenLogged();
+});
+
+describe("resolveImportSourceAccess (SI-379)", () => {
+  const owner = { type: "user" as const, id: "usr_ada" };
+
+  it.each([
+    ["a public GitHub repository", "https://github.com/acme/widgets", "public"],
+    [
+      "a repository whose visibility could not be read",
+      "https://github.com/acme/widgets",
+      undefined,
+    ],
+    ["a private repository on another provider", "https://gitlab.com/acme/widgets", "private"],
+    ["a URL that is not a string", 42, "private"],
+  ] as const)("treats %s as a public source, asking the App nothing", async (_label, url, seen) => {
+    const access = await resolveImportSourceAccess(env, url, seen, owner, logger);
+    expect(access).toEqual({ success: true, data: { sourcePrivate: false } });
+    expect(resolveGitHubToken).not.toHaveBeenCalled();
+  });
+
+  it.each(["private", "not_found"] as const)(
+    "checks a GitHub repository the provider called %s, and marks it private when covered",
+    async (seen) => {
+      appGrants();
+      const access = await resolveImportSourceAccess(
+        env,
+        "https://github.com/acme/widgets",
+        seen,
+        owner,
+        logger,
+      );
+      expect(access).toEqual({ success: true, data: { sourcePrivate: true } });
+      expect(resolveGitHubToken).toHaveBeenCalledWith(
+        env,
+        expect.objectContaining({ owner: "acme", repo: "widgets", principal: owner }),
+        logger,
+      );
+    },
+  );
+
+  it("refuses with the install-and-link fix when no linked installation covers it", async () => {
+    appRefuses("GITHUB_APP_NOT_AUTHORIZED");
+    const access = await resolveImportSourceAccess(
+      env,
+      "https://github.com/acme/widgets",
+      "private",
+      owner,
+      logger,
+    );
+    expect(access.success).toBe(false);
+    if (access.success) return;
+    expect(access.error.code).toBe(PRIVATE_SOURCE_REFUSED);
+  });
 });
 
 describe("checkPrivateSourceAccess (SI-226)", () => {

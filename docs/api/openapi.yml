@@ -7471,7 +7471,10 @@ paths:
         an organization's namespace where the caller has write access (the
         same rule as a single import). An entry for any other namespace fails
         on its own with a message naming that rule; the rest of the batch goes
-        ahead.
+        ahead. A private GitHub repository is imported through the Stratum
+        GitHub App, as a single import is: one that no installation linked to
+        the project's owner covers fails on its own with the same message as
+        a single import (`/github/app/setup`), as does one asked to be public.
       requestBody:
         required: true
         content:

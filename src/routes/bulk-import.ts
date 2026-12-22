@@ -10,8 +10,14 @@ import {
   type GaugeRelease,
   gaugePath,
 } from "../billing/private-project-gauge";
+import {
+  PRIVATE_SOURCE_MESSAGE,
+  PRIVATE_SOURCE_REFUSED,
+  resolveImportSourceAccess,
+} from "../github/private-source";
+import { inspectImportSource } from "../services/import-size-check";
 import { recordGaugeCharge } from "../storage/gauge-index";
-import { detectProvider, parseRepoUrl, resolveDefaultBranch } from "../storage/git-providers";
+import { detectProvider, parseRepoUrl } from "../storage/git-providers";
 import { createImportJob, updateImportStatus } from "../storage/imports";
 import {
   claimNamespace,
@@ -318,12 +324,47 @@ export async function processRepoImport(
       return { success: true, repo: url };
     }
 
-    // Resolve the branch to import: an explicitly requested branch wins;
-    // otherwise ask the provider for the repository's real default branch
-    // (fail-open to "main" — see resolveDefaultBranch).
-    const branch =
-      request.branch ||
-      (await resolveDefaultBranch(url, env, logger, { type: "user", id: ownerId }));
+    // Resolve the branch to import (an explicitly requested branch wins, else
+    // the provider's default, fail-open to "main") and learn whether the
+    // repository is private, asking as the project's owner, as single import
+    // does. The size verdict is not acted on here: bulk import never refused
+    // on size, and that is a separate decision.
+    const { branch, sourceVisibility } = await inspectImportSource(
+      url,
+      request.branch || undefined,
+      depth,
+      env,
+      logger,
+      owner,
+    );
+
+    // A private GitHub repository is read only through the Stratum GitHub App,
+    // with an installation linked to this project's owner that covers it
+    // (SI-226, SI-379). Decided by the same check single import uses, before
+    // anything is created, so a refusal leaves nothing behind and the rest of
+    // the batch goes on.
+    const access = await resolveImportSourceAccess(env, url, sourceVisibility, owner, logger);
+    if (!access.success) {
+      job && job.failedRepos++;
+      return {
+        success: false,
+        error:
+          access.error.code === PRIVATE_SOURCE_REFUSED
+            ? PRIVATE_SOURCE_MESSAGE
+            : "Couldn't check access to this GitHub repository. Try again shortly.",
+        repo: url,
+      };
+    }
+    const sourcePrivate = access.data.sourcePrivate;
+    // A private repository makes a private project, whatever was asked.
+    if (sourcePrivate && visibility === "public") {
+      job && job.failedRepos++;
+      return {
+        success: false,
+        error: "This GitHub repository is private, so its project has to be private too.",
+        repo: url,
+      };
+    }
 
     // Generate IDs
     const projectId = generateProjectId();
@@ -385,6 +426,7 @@ export async function processRepoImport(
       sourceRepo: parsed?.info.repo,
       sourceDefaultBranch: branch,
       visibility,
+      ...(sourcePrivate ? { sourcePrivate: true } : {}),
       ...(visibility === "private" && gaugeSubjectId !== undefined ? { gaugeSubjectId } : {}),
     };
 

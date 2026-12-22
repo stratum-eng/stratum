@@ -129,6 +129,12 @@ repository's `github.com` address. The token is never stored, logged or put in
 a URL. If the installation is removed or unlinked, the next sync fails with the
 same message until it is linked again.
 
+Bulk import (`POST /api/bulk-import`) takes private GitHub repositories the same
+way, checking each repository in the batch against its own project's owner
+before anything is created for it. A repository that no linked installation
+covers, or one asked to be public, fails on its own with the message a single
+import gives, and the rest of the batch goes ahead.
+
 ### Options
 
 | Field        | Default                   | Description |
@@ -275,11 +281,11 @@ neither an initiator address nor an operator address can be resolved.
 
 What import does **not** do yet:
 
-- **Private repositories on GitHub only, one at a time.** A private GitHub
-  repository imports through the Stratum GitHub App (see
+- **Private repositories on GitHub only.** A private GitHub repository imports
+  through the Stratum GitHub App, singly or in a bulk import (see
   [Private GitHub repositories](#private-github-repositories)). A private
-  repository on another provider is not supported, and bulk import takes public
-  repositories only. Public repositories are cloned anonymously.
+  repository on another provider is not supported. Public repositories are
+  cloned anonymously.
 - **Git data only.** Pull requests, releases, and tags are not imported — only
   the selected branch's commit history and files. Issues come across in a
   separate step once the import completes: see

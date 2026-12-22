@@ -102,6 +102,39 @@ export async function checkPrivateSourceAccess(
 }
 
 /**
+ * Decides, before an import creates anything, whether its source is a private
+ * GitHub repository that `principal` may read through the App. Single import
+ * and bulk import both ask here (SI-379), so they take the same repositories.
+ *
+ * `sourceVisibility` is what the provider said about the repository. A 404 is
+ * checked like a private repository: a private repository looks missing to a
+ * credential that can't see it. Anything that isn't a github.com repository, or
+ * that the provider called public, is a public source and is cloned anonymously
+ * as before.
+ *
+ * @returns `{ sourcePrivate: true }` for a private repository an installation
+ *   linked to `principal` covers; `{ sourcePrivate: false }` for a public
+ *   source; an error with code {@link PRIVATE_SOURCE_REFUSED} (403) when no
+ *   linked installation covers it, or another error when the check could not
+ *   be made
+ */
+export async function resolveImportSourceAccess(
+  env: GitHubAuthEnv,
+  url: unknown,
+  sourceVisibility: "private" | "public" | "not_found" | undefined,
+  principal: GitHubPrincipal,
+  logger: Logger,
+): Promise<Result<{ sourcePrivate: boolean }, AppError>> {
+  const githubSource = typeof url === "string" ? parseGitHubRepo(url) : null;
+  if (!githubSource || (sourceVisibility !== "private" && sourceVisibility !== "not_found")) {
+    return ok({ sourcePrivate: false });
+  }
+  const access = await checkPrivateSourceAccess(env, githubSource, principal, logger);
+  if (!access.success) return err(access.error);
+  return ok({ sourcePrivate: true });
+}
+
+/**
  * The read-only remote for a project's private source: its GitHub URL and a
  * token for that repository alone. Never log or store the token.
  */
