@@ -88,8 +88,9 @@ bucket_name = "stratum-backups-staging"
 ```
 
 Staging inherits the top-level crons, so it backs up daily at 04:00 UTC like
-production, and on Mondays it drills the restore of its pinned repos (including
-the Artifacts push, which CI cannot cover); see the restore drill in
+production, and on Mondays it drills the restore of its own fixture repo and any
+pinned repos (including the Artifacts push, which CI cannot cover); see the
+restore drill in
 [`docs/runbooks/backup-restore.md`](../runbooks/backup-restore.md#restore-drill).
 `POST /api/admin/backup` triggers a run by hand.
 

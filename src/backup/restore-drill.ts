@@ -15,10 +15,17 @@
  * just finished. The backup's manifest is written before the drill starts, so
  * the drill can only take time after the backup, never from it.
  *
+ * It also drills a repo of its own (SI-383), so it proves a restore with no
+ * project pinned and nobody signed in to staging: a small fixture repository
+ * with a fixed history (`drill-fixture.ts`). Each pass makes sure the fixture
+ * exists and holds that history (creating it the first time, recreating it if
+ * its refs moved), backs it up into the run, and drills it with the pinned
+ * repos. The fixture is not a project and nothing in the app lists it.
+ *
  * Staging only. Anywhere `STRATUM_ENVIRONMENT` is not "staging" it returns
- * without reading or writing anything, production included. It drills the
- * pinned repos only, once a week, so it adds Artifacts and R2 calls but no
- * monthly cost.
+ * without reading or writing anything, production included: it creates no
+ * fixture there and drills nothing. It drills the pinned repos and the fixture,
+ * once a week, so it adds Artifacts and R2 calls but no monthly cost.
  */
 import { type OpsAlertOutcome, raiseOpsAlert, resolveOpsAlert } from "../services/ops-alerts";
 import type { Env } from "../types";
@@ -26,6 +33,14 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { applyRepoRestore, type RepoRestoreResult } from "./apply-repo-restore";
+import {
+  backupDrillFixture,
+  type FixtureBackup,
+  type FixturePreparation,
+  prepareDrillFixture,
+  RESTORE_DRILL_FIXTURE_ID,
+  RESTORE_DRILL_FIXTURE_REPO,
+} from "./drill-fixture";
 import { planRestore, type RestorePlan } from "./plan-restore";
 import { type BackupRunSummary, runBackup } from "./run-backup";
 
@@ -42,9 +57,12 @@ export const RESTORE_DRILL_ALERT_TITLE = "The weekly restore drill on staging fa
 const MAX_ERROR_CHARS = 200;
 
 export interface RestoreDrillRepoResult {
+  /** The project's id; for the drill's fixture, `restore-drill-fixture`. */
   projectId: string;
-  /** `@namespace/slug`. */
+  /** `@namespace/slug`; for the drill's fixture, its Artifacts repo name. */
   path: string;
+  /** Set on the drill's own fixture repo, which is not a project (SI-383). */
+  fixture?: true;
   /**
    * `verified`: the refs matched and the scratch repo is gone. `skipped`: the
    * backup skipped the repo (empty, or over `MAX_BACKUP_BYTES`), so there was
@@ -70,9 +88,10 @@ export interface RestoreDrillPass {
   /** The backup run drilled; null when there was none. */
   runTs: string | null;
   /**
-   * `passed`: every pinned repo the run holds was verified. `failed`: at least
-   * one was not, or a scratch repo was left behind. `nothing-to-drill`: no
-   * pinned repo to restore. `no-backup`: the day's backup did not run.
+   * `passed`: every repo drilled (the fixture and each pinned repo the run
+   * holds) was verified. `failed`: at least one was not, or a scratch repo was
+   * left behind. `nothing-to-drill`: the backup skipped every repo there was to
+   * drill. `no-backup`: the day's backup did not run.
    */
   status: "passed" | "failed" | "nothing-to-drill" | "no-backup";
   reason?: string;
@@ -81,6 +100,18 @@ export interface RestoreDrillPass {
   repos: RestoreDrillRepoResult[];
   /** Pinned entries that matched no project. */
   pinnedMissing: string[];
+  /**
+   * The drill's own fixture repo (SI-383): `created` the first time,
+   * `reused` while it holds its known history, `recreated` when its refs had
+   * moved (with the `reason`), `failed` when it could not be made ready.
+   * Whether it was then backed up and verified shows on its entry in `repos`.
+   * Absent on passes from before SI-383 and when no backup ran.
+   */
+  fixture?: {
+    repo: string;
+    action: "created" | "reused" | "recreated" | "failed";
+    reason?: string;
+  };
   /** What happened to the ops alert; absent when it was not touched. */
   alert?: OpsAlertOutcome["status"];
 }
@@ -100,9 +131,23 @@ export interface RestoreDrillDeps {
     opts: { drill: true },
     logger: Logger,
   ) => Promise<Result<RepoRestoreResult, AppError>>;
+  /** Create, check or recreate the fixture repo (SI-383). */
+  prepareFixture: (env: Env, logger: Logger) => Promise<FixturePreparation>;
+  /** Back the fixture up into the run, as the backup does a project. */
+  backupFixture: (
+    env: Env,
+    runTs: string,
+    remote: string,
+    logger: Logger,
+  ) => Promise<FixtureBackup>;
 }
 
-const defaultDeps: RestoreDrillDeps = { planRestore, applyRepoRestore };
+const defaultDeps: RestoreDrillDeps = {
+  planRestore,
+  applyRepoRestore,
+  prepareFixture: prepareDrillFixture,
+  backupFixture: (env, runTs, remote, logger) => backupDrillFixture(env, runTs, remote, logger),
+};
 
 /**
  * The `backup` cron job: the day's backup, then, on staging on Mondays, the
@@ -175,9 +220,82 @@ export async function runWeeklyRestoreDrill(
     runTs: pass.runTs,
     repos: pass.repos.length,
     failed: pass.repos.filter((r) => r.outcome === "failed").length,
+    ...(pass.fixture !== undefined ? { fixture: pass.fixture.action } : {}),
     ...(pass.reason !== undefined ? { reason: pass.reason } : {}),
   });
   return { status: "ran", pass, stored };
+}
+
+/** The fixture, made ready and backed up into the run: the stored summary, and its leg when it can't be drilled. */
+interface FixtureStep {
+  summary: NonNullable<RestoreDrillPass["fixture"]>;
+  /** Set when there is nothing of the fixture to restore: the leg as it stands. */
+  leg?: RestoreDrillRepoResult;
+}
+
+const FIXTURE_LEG = {
+  projectId: RESTORE_DRILL_FIXTURE_ID,
+  path: RESTORE_DRILL_FIXTURE_REPO,
+  fixture: true as const,
+  verificationOk: false,
+  refsChecked: 0,
+  mismatches: 0,
+};
+
+/**
+ * Make the fixture ready and back it up into the run, before the plan reads
+ * the run. Never throws: a fixture that can't be made ready fails its own leg,
+ * not the pinned repos'.
+ */
+async function prepareFixtureStep(
+  env: Env,
+  logger: Logger,
+  runTs: string,
+  deps: RestoreDrillDeps,
+): Promise<FixtureStep> {
+  const failed = (reason: string): FixtureStep => {
+    const safe = safeReason(reason);
+    return {
+      summary: { repo: RESTORE_DRILL_FIXTURE_REPO, action: "failed", reason: safe },
+      leg: { ...FIXTURE_LEG, outcome: "failed", reason: safe },
+    };
+  };
+  let prepared: FixturePreparation;
+  try {
+    prepared = await deps.prepareFixture(env, logger);
+  } catch (error) {
+    logger.error(
+      "Restore drill: preparing the fixture threw",
+      error instanceof Error ? error : undefined,
+    );
+    return failed("Preparing the fixture repo stopped with an unexpected error");
+  }
+  if (!prepared.ok) return failed(`The fixture repo could not be made ready: ${prepared.reason}`);
+  const summary: FixtureStep["summary"] = {
+    repo: RESTORE_DRILL_FIXTURE_REPO,
+    action: prepared.action,
+    ...(prepared.action === "recreated" ? { reason: safeReason(prepared.reason) } : {}),
+  };
+
+  let backedUp: FixtureBackup;
+  try {
+    backedUp = await deps.backupFixture(env, runTs, prepared.remote, logger);
+  } catch (error) {
+    logger.error(
+      "Restore drill: backing up the fixture threw",
+      error instanceof Error ? error : undefined,
+    );
+    backedUp = { ok: false, reason: "Backing it up stopped with an unexpected error" };
+  }
+  if (backedUp.ok) return { summary };
+  // The fixture is the drill's own evidence, so a backup that skipped it fails
+  // the drill like any other failure to back it up.
+  const reason = safeReason(
+    backedUp.skipped
+      ? `The backup skipped the fixture repo: ${backedUp.reason}`
+      : `The fixture repo could not be backed up: ${backedUp.reason}`,
+  );
+  return { summary, leg: { ...FIXTURE_LEG, outcome: "failed", reason } };
 }
 
 async function drill(
@@ -201,30 +319,73 @@ async function drill(
 
   const runTs = backup.runTs;
   const pinned = backup.repos.pinned ?? [];
+
+  // Pins set but none resolved: the entries name no project here, or the
+  // backup could not list projects. Either way nothing the operator asked to
+  // drill was drilled, so the pass fails and alerts, though the fixture is
+  // still drilled below.
+  let pinsReason: string | undefined;
   if (pinned.length === 0) {
-    if (!env.BACKUP_PINNED_PROJECTS?.trim()) {
-      // A choice the operator has not made yet, not a failure: logged, no alert.
-      const reason = "BACKUP_PINNED_PROJECTS is not set, so there is no repo to drill";
-      logger.warn("Restore drill has nothing to drill", { reason, pinnedMissing });
-      return { ...base, runTs, status: "nothing-to-drill", reason, repos: [] };
+    if (env.BACKUP_PINNED_PROJECTS?.trim()) {
+      pinsReason =
+        pinnedMissing.length > 0
+          ? `No BACKUP_PINNED_PROJECTS entry names a project on this instance: ${pinnedMissing.join(", ")}`
+          : "BACKUP_PINNED_PROJECTS is set, but the backup resolved none of its entries to a project";
+      logger.warn("Restore drill found none of its pinned projects", {
+        reason: pinsReason,
+        pinnedMissing,
+      });
+    } else {
+      // A choice the operator has not made yet, not a failure: the fixture
+      // alone is drilled.
+      logger.info("Restore drill has no pinned project; drilling its fixture repo only");
     }
-    // Pins are set but none resolved: the entries name no project here, or the
-    // backup could not list projects. Either way nothing the operator asked to
-    // drill was drilled, so it fails and alerts rather than reading as empty.
-    const reason =
-      pinnedMissing.length > 0
-        ? `No BACKUP_PINNED_PROJECTS entry names a project on this instance: ${pinnedMissing.join(", ")}`
-        : "BACKUP_PINNED_PROJECTS is set, but the backup resolved none of its entries to a project";
-    logger.warn("Restore drill found none of its pinned projects", { reason, pinnedMissing });
-    const pass: RestoreDrillPass = { ...base, runTs, status: "failed", reason, repos: [] };
-    pass.alert = await raiseDrillAlert(env, logger, pass);
-    return pass;
   }
+
+  // The fixture goes into the run before the plan reads it, so the plan
+  // checks its pack like any other.
+  const fixture = await prepareFixtureStep(env, logger, runTs, deps);
 
   const plan = await deps.planRestore(env, runTs, logger);
   const legs = new Map(plan.success ? plan.data.repos.map((leg) => [leg.projectId, leg]) : []);
   const failedIds = new Set(backup.repos.failed.map((f) => f.projectId));
   const skippedReasons = new Map(backup.repos.skipped.map((s) => [s.projectId, s.reason]));
+
+  /** Restore one repo the run holds, once the plan says it can be. */
+  const drillLeg = async (
+    projectId: string,
+    path: string,
+    extra: { fixture?: true },
+  ): Promise<RestoreDrillRepoResult> => {
+    const result = {
+      projectId,
+      path,
+      ...extra,
+      verificationOk: false,
+      refsChecked: 0,
+      mismatches: 0,
+    };
+    if (!plan.success) {
+      return {
+        ...result,
+        outcome: "failed",
+        reason: safeReason(`The restore plan could not be read: ${plan.error.message}`),
+      };
+    }
+    const leg = legs.get(projectId);
+    if (!leg?.ok) {
+      return {
+        ...result,
+        outcome: "failed",
+        reason: safeReason(
+          leg?.error
+            ? `The restore plan rejected it: ${leg.error}`
+            : "The run holds no pack for it",
+        ),
+      };
+    }
+    return { ...(await drillRepo(env, logger, runTs, projectId, path, deps)), ...extra };
+  };
 
   const repos: RestoreDrillRepoResult[] = [];
   for (const { projectId, path } of pinned) {
@@ -238,40 +399,25 @@ async function drill(
       repos.push({ ...result, outcome: "failed", reason: "The backup could not snapshot it" });
       continue;
     }
-    if (!plan.success) {
-      repos.push({
-        ...result,
-        outcome: "failed",
-        reason: safeReason(`The restore plan could not be read: ${plan.error.message}`),
-      });
-      continue;
-    }
-    const leg = legs.get(projectId);
-    if (!leg?.ok) {
-      repos.push({
-        ...result,
-        outcome: "failed",
-        reason: safeReason(
-          leg?.error
-            ? `The restore plan rejected it: ${leg.error}`
-            : "The run holds no pack for it",
-        ),
-      });
-      continue;
-    }
-    repos.push(await drillRepo(env, logger, runTs, projectId, path, deps));
+    repos.push(await drillLeg(projectId, path, {}));
   }
+  repos.push(
+    fixture.leg ??
+      (await drillLeg(RESTORE_DRILL_FIXTURE_ID, RESTORE_DRILL_FIXTURE_REPO, { fixture: true })),
+  );
 
   // A pinned entry that names no project was not drilled, so a pass that
   // verified the others still fails: the pins on file are not what was proved.
   const missingReason =
-    pinnedMissing.length > 0
+    pinsReason ??
+    (pinnedMissing.length > 0
       ? `Pinned entries that name no project, so were not drilled: ${pinnedMissing.join(", ")}`
-      : undefined;
+      : undefined);
   const failed = repos.some((r) => r.outcome === "failed") || missingReason !== undefined;
   const verified = repos.some((r) => r.outcome === "verified");
   const reason =
-    missingReason ?? (failed || verified ? undefined : "The backup skipped every pinned repo");
+    missingReason ??
+    (failed || verified ? undefined : "The backup skipped every repo there was to drill");
   const pass: RestoreDrillPass = {
     ...base,
     runTs,
@@ -279,6 +425,7 @@ async function drill(
     ...(reason !== undefined ? { reason } : {}),
     ...(plan.success ? { planRestorable: plan.data.restorable } : {}),
     repos,
+    fixture: fixture.summary,
   };
 
   if (pass.status === "failed") {
@@ -346,7 +493,8 @@ function alertBody(pass: RestoreDrillPass): string {
   ];
   if (pass.reason) lines.push(pass.reason, "");
   for (const repo of pass.repos.filter((r) => r.outcome === "failed")) {
-    lines.push(`- **${repo.path}** (\`${repo.projectId}\`): ${repo.reason ?? "failed"}`);
+    const what = repo.fixture ? "the drill's own fixture repo" : `\`${repo.projectId}\``;
+    lines.push(`- **${repo.path}** (${what}): ${repo.reason ?? "failed"}`);
     if (repo.scratchRepo) {
       lines.push(`  Delete the scratch repo \`${repo.scratchRepo}\` from Artifacts by hand.`);
     }

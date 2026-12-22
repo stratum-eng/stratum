@@ -299,7 +299,9 @@ Artifacts client, and before relying on backups in production.
 A backup is only proven by restoring it. Drills run against **staging only**.
 Never restore into production to test a backup.
 
-**Before you start:** pin the drill repo on staging (`BACKUP_PINNED_PROJECTS` in
+**Before you start:** the weekly drill needs nothing pinned: it drills a
+fixture repo of its own (below). For a manual drill, or to drill a real project
+every week as well, pin it on staging (`BACKUP_PINNED_PROJECTS` in
 `[env.staging.vars]`) so every run has a pack to restore. Pick a repo with real
 history: several commits, at least one branch besides the default, and at
 least one tag.
@@ -312,17 +314,48 @@ so it uses the run that backup has just written:
 
 1. It skips the drill if the day's backup did not run (another run held the
    lock), and records why.
-2. It reads that run's restore plan (the same check as
+2. It makes sure its fixture repo is ready and backs it up into that run (see
+   [The drill's fixture repo](#the-drills-fixture-repo)).
+3. It reads that run's restore plan (the same check as
    `GET /api/admin/restore/<runTs>/plan`).
-3. For each pinned repo it runs the drill (the same as `{ "drill": true }`
-   below): restore to a scratch repo, compare its refs with the manifest, delete
-   the scratch repo.
-4. It stores the result in KV and, when a repo fails, raises an ops alert.
+4. For each pinned repo, then the fixture, it runs the drill (the same as
+   `{ "drill": true }` below): restore to a scratch repo, compare its refs with
+   the manifest, delete the scratch repo.
+5. It stores the result in KV and, when a repo fails, raises an ops alert.
 
 It never runs anywhere `STRATUM_ENVIRONMENT` is not `staging`, production
-included, and it drills only the pinned repos, once a week, so it adds no
-monthly cost. With no `BACKUP_PINNED_PROJECTS` on staging it records that it
-had nothing to drill, logs the reason, and alerts no one.
+included: there it makes no fixture and drills nothing. It drills the pinned
+repos and the fixture once a week, so it adds no monthly cost. With no
+`BACKUP_PINNED_PROJECTS` on staging it drills the fixture alone.
+
+#### The drill's fixture repo
+
+So the drill proves a restore without anyone signing in to staging to pick a
+project, it keeps a small repo of its own in staging's Artifacts, named
+`stratum.restore-drill-fixture` (the dot keeps any workspace from taking the
+name). Its history is fixed (fixed authors, committers and
+timestamps, so the same shas every time): three commits on `main`, a second
+branch `drill-side` at the second commit, a lightweight tag `drill-light` on the
+first commit and an annotated tag `drill-annotated` on the tip.
+
+- **The first drill creates it.** Later drills reuse it.
+- **If its refs no longer match that history** (a branch or tag moved, went
+  missing or was added), the drill deletes it, creates it again and says so in
+  the pass: `fixture.action` is `recreated`, with the refs that differed in
+  `fixture.reason`. A recreate is not a failure.
+- **If it can't be read or backed up, the drill fails** and opens the alert:
+  an Artifacts outage never leads to creating or deleting it, and a backup that
+  skipped it fails the pass like any other failure to back it up.
+- **It is not a project.** It has no registry entry, no database row and no
+  route, so nothing in the app lists it. Its backup sits in the day's run as
+  `repos/restore-drill-fixture.pack` and `.manifest.json`, so it shows in that
+  run's restore plan, but it does not change the run's `summary` or its health,
+  and it goes when retention prunes the run.
+- **Leave it alone.** If you delete it by hand, the next drill creates it again.
+  Never restore it over a project.
+
+The name is a constant in `src/backup/drill-fixture.ts`; the drill creates or
+deletes no other repo except its own scratch repos (`restore-drill-<uuid>`).
 
 **Reading the result.** As an admin:
 
@@ -332,14 +365,25 @@ curl "$STAGING/api/admin/restore/drill" -H "X-Admin-API-Key: $ADMIN_KEY"
 
 `drill.passes` holds the last 12 drills, newest first. Each has the `date`, the
 `runTs` it drilled, a `status` (`passed`, `failed`, `nothing-to-drill` or
-`no-backup`), the plan's `planRestorable`, and one entry per pinned repo with
+`no-backup`), the plan's `planRestorable`, the `fixture` (its `repo`, what the
+drill did with it in `action`: `created`, `reused`, `recreated` or `failed`, and
+a `reason` when it was recreated or failed), and one entry per repo drilled with
 its `outcome` (`verified`, `failed` or `skipped`), `verificationOk`,
-`refsChecked`, `mismatches`, `scratchDeleted` and, on a failure, a `reason`. A
-`passed` drill is the evidence the cutover's backup box asks for.
+`refsChecked`, `mismatches`, `scratchDeleted` and, on a failure, a `reason`. The
+fixture's entry has `"fixture": true`, its `path` is
+`stratum.restore-drill-fixture` and its `projectId` is `restore-drill-fixture`.
+A `passed` drill is the evidence the cutover's backup
+box asks for.
+
+**Record the first one.** The weekly drill keeps its own results, but a person
+still adds the **first** automatic pass to the [drill log](#drill-log) below
+(SI-382): the date, `weekly drill` as the operator, `stratum.restore-drill-fixture`
+(and any pinned repo) as the repo, the `runTs`, and the result. Later passes
+need no row.
 
 **When it fails.** A failed verification, a restore that errors, a scratch
-repo the drill could not delete, or a `BACKUP_PINNED_PROJECTS` entry that names
-no project (listed in `pinnedMissing`) opens one issue titled "The weekly restore
+repo the drill could not delete, a fixture repo it could not create, read or
+back up, or a `BACKUP_PINNED_PROJECTS` entry that names no project (listed in `pinnedMissing`) opens one issue titled "The weekly restore
 drill on staging failed" in `OPS_ALERT_PROJECT` (or only logs it, when that is
 unset), mailed to `OPS_ALERT_EMAIL` if set. A scratch repo left behind is named
 in the issue as `scratchRepo`: delete it from Artifacts by hand. The next
@@ -372,7 +416,8 @@ for Monday, and once a quarter to look at the result yourself.
    is `false`, delete the repo named by `repoName` yourself.
 6. **Record it.** Add a row to the drill log below: the date, who ran it,
    the repo, the `runTs`, and the result. On a failure, link the issue
-   you filed. The weekly drill keeps its own results, so it needs no row.
+   you filed. The weekly drill keeps its own results, so it needs no row
+   after its first pass (see above).
 
 ### Drill log
 

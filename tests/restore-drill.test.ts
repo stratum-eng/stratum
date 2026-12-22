@@ -1,14 +1,30 @@
 /**
  * The weekly restore drill on staging (SI-381): after Monday's backup it
- * checks the run's plan, drills each pinned repo, stores the result in KV and
- * raises (then closes) one ops alert. Production and other days do nothing.
+ * checks the run's plan, drills each pinned repo and its own fixture repo
+ * (SI-383), stores the result in KV and raises (then closes) one ops alert.
+ * Production and other days do nothing.
  *
  * D1 is real SQLite with the production migrations, so the alert issues are
- * real; KV is in memory. The backup, plan and Artifacts restore are stubbed:
- * tests/repo-restore-apply.test.ts covers the drill restore itself.
+ * real; KV is in memory. In most tests the backup, the fixture, the plan and
+ * the Artifacts restore are stubbed: tests/repo-restore-apply.test.ts covers
+ * the drill restore itself. The fixture tests at the end run all of it for
+ * real against the fake Artifacts binding, with no network.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import git from "isomorphic-git";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RepoRestoreResult } from "../src/backup/apply-repo-restore";
+import {
+  buildFixtureHistory,
+  FIXTURE_ANNOTATED_TAG,
+  FIXTURE_LIGHT_TAG,
+  FIXTURE_SIDE_BRANCH,
+  type FixtureBackup,
+  type FixturePreparation,
+  fixtureRefDifferences,
+  isMissingRepoError,
+  RESTORE_DRILL_FIXTURE_ID,
+  RESTORE_DRILL_FIXTURE_REPO,
+} from "../src/backup/drill-fixture";
 import type { RestorePlan } from "../src/backup/plan-restore";
 import {
   RESTORE_DRILL_ALERT_TITLE,
@@ -27,8 +43,14 @@ import { listIssues } from "../src/storage/issues";
 import type { Env, ProjectEntry } from "../src/types";
 import { AppError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
+import {
+  commitFiles,
+  type FakeArtifacts,
+  makeFakeArtifacts,
+} from "./helpers/fake-artifacts-namespace";
 import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
+import { makeFakeR2 } from "./helpers/fake-r2";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 // The real alert functions run unless a test makes one throw, to reach the
@@ -115,7 +137,26 @@ function backupSummary(overrides: Partial<BackupRunSummary["repos"]> = {}): Back
   };
 }
 
-function plan(repos: RestorePlan["repos"] = PINS.map((p) => leg(p.projectId))): RestorePlan {
+const FIXTURE_REMOTE = `https://acct.artifacts.cloudflare.net/git/stratum/${RESTORE_DRILL_FIXTURE_REPO}.git`;
+
+/** The fixture's entry in a pass, verified. */
+const FIXTURE_VERIFIED = {
+  projectId: RESTORE_DRILL_FIXTURE_ID,
+  path: RESTORE_DRILL_FIXTURE_REPO,
+  fixture: true,
+  outcome: "verified",
+  verificationOk: true,
+  refsChecked: 3,
+  mismatches: 0,
+  scratchDeleted: true,
+};
+
+function plan(
+  repos: RestorePlan["repos"] = [
+    ...PINS.map((p) => leg(p.projectId)),
+    leg(RESTORE_DRILL_FIXTURE_ID),
+  ],
+): RestorePlan {
   return {
     runTs: RUN,
     complete: true,
@@ -153,7 +194,12 @@ function drilled(
 
 /** Stubs that record the order they were called in. */
 function makeDeps(
-  opts: { plan?: RestorePlan; results?: Record<string, RepoRestoreResult | AppError> } = {},
+  opts: {
+    plan?: RestorePlan;
+    results?: Record<string, RepoRestoreResult | AppError>;
+    fixture?: FixturePreparation;
+    fixtureBackup?: FixtureBackup;
+  } = {},
 ) {
   const calls: string[] = [];
   const deps: RestoreDrillDeps & {
@@ -173,6 +219,16 @@ function makeDeps(
       return result instanceof AppError
         ? { success: false as const, error: result }
         : { success: true as const, data: result };
+    }),
+    prepareFixture: vi.fn(async () => {
+      calls.push("fixture");
+      return (
+        opts.fixture ?? { ok: true as const, remote: FIXTURE_REMOTE, action: "reused" as const }
+      );
+    }),
+    backupFixture: vi.fn(async (_env: Env, runTs: string, remote: string) => {
+      calls.push(`fixture backup ${runTs} ${remote}`);
+      return opts.fixtureBackup ?? { ok: true as const };
     }),
   };
   return { deps, calls };
@@ -197,9 +253,12 @@ describe("the backup job on staging on a Monday", () => {
 
     expect(calls).toEqual([
       `backup ${RUN}`,
+      "fixture",
+      `fixture backup ${RUN} ${FIXTURE_REMOTE}`,
       `plan ${RUN}`,
       `drill ${RUN} proj_a {"drill":true}`,
       `drill ${RUN} proj_b {"drill":true}`,
+      `drill ${RUN} ${RESTORE_DRILL_FIXTURE_ID} {"drill":true}`,
     ]);
     expect(result.runTs).toBe(RUN);
     expect(result.restoreDrill.status).toBe("ran");
@@ -210,6 +269,7 @@ describe("the backup job on staging on a Monday", () => {
       status: "passed",
       planRestorable: true,
       pinnedMissing: [],
+      fixture: { repo: RESTORE_DRILL_FIXTURE_REPO, action: "reused" },
     });
     expect(pass?.repos).toEqual([
       {
@@ -230,6 +290,7 @@ describe("the backup job on staging on a Monday", () => {
         mismatches: 0,
         scratchDeleted: true,
       },
+      FIXTURE_VERIFIED,
     ]);
     expect(await openAlerts(env)).toHaveLength(0);
   });
@@ -342,11 +403,13 @@ describe("alerts", () => {
     const outcome = await runWeeklyRestoreDrill(env, logger, backupSummary(), MONDAY, deps);
 
     if (outcome.status !== "ran") throw new Error("expected a drill");
+    // proj_b alone: this plan holds no pack for proj_a, nor for the fixture.
     expect(deps.applyRepoRestore).toHaveBeenCalledTimes(1);
     expect(outcome.pass.planRestorable).toBe(false);
     expect(outcome.pass.repos.map((r) => [r.outcome, r.reason])).toEqual([
       ["failed", "The restore plan rejected it: pack blob missing or empty"],
       ["failed", "The restore failed: Failed to create repo 'x'"],
+      ["failed", "The run holds no pack for it"],
     ]);
     expect(await openAlerts(env)).toHaveLength(1);
   });
@@ -361,34 +424,157 @@ describe("alerts", () => {
     if (outcome.status !== "ran") throw new Error("expected a drill");
     expect(outcome.pass.status).toBe("passed");
     expect(outcome.pass.repos[0]).toMatchObject({ outcome: "skipped" });
-    expect(deps.applyRepoRestore).toHaveBeenCalledTimes(1);
+    // proj_b and the fixture.
+    expect(deps.applyRepoRestore).toHaveBeenCalledTimes(2);
     expect(await openAlerts(env)).toHaveLength(0);
   });
 });
 
-describe("when there is nothing to drill", () => {
-  it("records it and logs why when staging pins nothing, without alerting", async () => {
+describe("when nothing is pinned, or nothing could be drilled", () => {
+  it("drills its fixture repo alone when staging pins nothing, without alerting", async () => {
     const { env, kv } = makeEnv({ BACKUP_PINNED_PROJECTS: undefined });
-    const { deps } = makeDeps();
+    const { deps, calls } = makeDeps({
+      fixture: { ok: true, remote: FIXTURE_REMOTE, action: "created" },
+    });
     const summary = backupSummary({ pinned: [] });
 
     const outcome = await runWeeklyRestoreDrill(env, logger, summary, MONDAY, deps);
 
     if (outcome.status !== "ran") throw new Error("expected a drill");
-    expect(outcome.pass).toMatchObject({
-      status: "nothing-to-drill",
-      reason: "BACKUP_PINNED_PROJECTS is not set, so there is no repo to drill",
-      repos: [],
+    expect(calls).toEqual([
+      "fixture",
+      `fixture backup ${RUN} ${FIXTURE_REMOTE}`,
+      `plan ${RUN}`,
+      `drill ${RUN} ${RESTORE_DRILL_FIXTURE_ID} {"drill":true}`,
+    ]);
+    expect(outcome.pass).toEqual({
+      date: RUN,
+      runTs: RUN,
+      status: "passed",
+      planRestorable: true,
+      repos: [FIXTURE_VERIFIED],
+      pinnedMissing: [],
+      fixture: { repo: RESTORE_DRILL_FIXTURE_REPO, action: "created" },
+      alert: "nothing-open",
     });
-    expect(outcome.pass.alert).toBeUndefined();
-    expect(deps.planRestore).not.toHaveBeenCalled();
-    expect(deps.applyRepoRestore).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith(
-      "Restore drill has nothing to drill",
-      expect.objectContaining({ reason: outcome.pass.reason }),
+    expect(logger.info).toHaveBeenCalledWith(
+      "Restore drill has no pinned project; drilling its fixture repo only",
     );
-    expect((await storedPasses(kv))[0]?.status).toBe("nothing-to-drill");
+    expect((await storedPasses(kv))[0]?.repos[0]?.path).toBe(RESTORE_DRILL_FIXTURE_REPO);
     expect(await openAlerts(env)).toHaveLength(0);
+  });
+
+  it("fails and alerts when the fixture repo can't be made ready, without backing it up", async () => {
+    const { env } = makeEnv({ BACKUP_PINNED_PROJECTS: undefined });
+    const secret = fakeCredential("art_v1_", "fixturesecret");
+    const { deps } = makeDeps({
+      fixture: {
+        ok: false,
+        reason: `Could not create it: POST https://x:${secret}@acct.artifacts.cloudflare.net/r failed`,
+      },
+    });
+
+    const outcome = await runWeeklyRestoreDrill(
+      env,
+      logger,
+      backupSummary({ pinned: [] }),
+      MONDAY,
+      deps,
+    );
+
+    if (outcome.status !== "ran") throw new Error("expected a drill");
+    expect(deps.backupFixture).not.toHaveBeenCalled();
+    expect(deps.applyRepoRestore).not.toHaveBeenCalled();
+    const reason =
+      "The fixture repo could not be made ready: Could not create it: POST https://acct.artifacts.cloudflare.net/r failed";
+    expect(outcome.pass).toMatchObject({
+      status: "failed",
+      fixture: { repo: RESTORE_DRILL_FIXTURE_REPO, action: "failed", reason },
+      repos: [{ projectId: RESTORE_DRILL_FIXTURE_ID, fixture: true, outcome: "failed", reason }],
+      alert: "opened",
+    });
+    expect(JSON.stringify(outcome.pass)).not.toContain(secret);
+    const [alert] = await openAlerts(env);
+    expect(alert?.body).toContain("the drill's own fixture repo");
+  });
+
+  it("fails the fixture's leg alone when backing it up fails or throws", async () => {
+    const { env } = makeEnv();
+    const failing = makeDeps({ fixtureBackup: { ok: false, reason: "Could not snapshot it: x" } });
+
+    const first = await runWeeklyRestoreDrill(env, logger, backupSummary(), MONDAY, failing.deps);
+
+    if (first.status !== "ran") throw new Error("expected a drill");
+    expect(first.pass.repos.map((r) => [r.path, r.outcome, r.reason])).toEqual([
+      ["@stratum/a", "verified", undefined],
+      ["@stratum/b", "verified", undefined],
+      [
+        RESTORE_DRILL_FIXTURE_REPO,
+        "failed",
+        "The fixture repo could not be backed up: Could not snapshot it: x",
+      ],
+    ]);
+    expect(first.pass.fixture).toEqual({ repo: RESTORE_DRILL_FIXTURE_REPO, action: "reused" });
+    expect(first.pass.status).toBe("failed");
+
+    const throwing = makeDeps();
+    throwing.deps.backupFixture = vi.fn(async () => {
+      throw "r2 down";
+    });
+    const second = await runWeeklyRestoreDrill(env, logger, backupSummary(), MONDAY, throwing.deps);
+
+    if (second.status !== "ran") throw new Error("expected a drill");
+    expect(second.pass.repos[2]?.reason).toBe(
+      "The fixture repo could not be backed up: Backing it up stopped with an unexpected error",
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      "Restore drill: backing up the fixture threw",
+      undefined,
+    );
+  });
+
+  it("fails the fixture's leg when preparing it throws, and still drills the pinned repos", async () => {
+    const { env } = makeEnv();
+    const { deps } = makeDeps();
+    const thrown = new Error("binding gone");
+    deps.prepareFixture = vi.fn(async () => {
+      throw thrown;
+    });
+
+    const outcome = await runWeeklyRestoreDrill(env, logger, backupSummary(), MONDAY, deps);
+
+    if (outcome.status !== "ran") throw new Error("expected a drill");
+    expect(outcome.pass.repos.map((r) => r.outcome)).toEqual(["verified", "verified", "failed"]);
+    expect(outcome.pass.fixture).toEqual({
+      repo: RESTORE_DRILL_FIXTURE_REPO,
+      action: "failed",
+      reason: "Preparing the fixture repo stopped with an unexpected error",
+    });
+    expect(logger.error).toHaveBeenCalledWith("Restore drill: preparing the fixture threw", thrown);
+  });
+
+  it("records a recreated fixture and why in the stored pass", async () => {
+    const { env, kv } = makeEnv();
+    const { deps } = makeDeps({
+      fixture: {
+        ok: true,
+        remote: FIXTURE_REMOTE,
+        action: "recreated",
+        reason:
+          "Its refs no longer matched its known history (refs/heads/drill-side), so it was recreated",
+      },
+    });
+
+    await runWeeklyRestoreDrill(env, logger, backupSummary(), MONDAY, deps);
+
+    const [pass] = await storedPasses(kv);
+    expect(pass?.status).toBe("passed");
+    expect(pass?.fixture).toEqual({
+      repo: RESTORE_DRILL_FIXTURE_REPO,
+      action: "recreated",
+      reason:
+        "Its refs no longer matched its known history (refs/heads/drill-side), so it was recreated",
+    });
   });
 
   it("fails and alerts when every pinned entry matched no project", async () => {
@@ -405,7 +591,8 @@ describe("when there is nothing to drill", () => {
       pinnedMissing: ["@stratum/gone"],
       alert: "opened",
     });
-    expect(deps.planRestore).not.toHaveBeenCalled();
+    // The fixture is still drilled; the pass fails on the pins alone.
+    expect(outcome.pass.repos).toEqual([FIXTURE_VERIFIED]);
     const [alert] = await openAlerts(env);
     expect(alert?.body).toContain("@stratum/gone");
   });
@@ -441,6 +628,7 @@ describe("when there is nothing to drill", () => {
     );
 
     expect(deps.planRestore).not.toHaveBeenCalled();
+    expect(deps.prepareFixture).not.toHaveBeenCalled();
     expect((await storedPasses(kv))[0]).toMatchObject({ status: "no-backup", runTs: null });
     expect(await openAlerts(env)).toHaveLength(0);
   });
@@ -459,8 +647,12 @@ describe("where and when it refuses", () => {
     const result = await runBackupAndDrill(env, logger, MONDAY, deps);
 
     expect(result.restoreDrill.status).toBe("refused");
-    // The backup itself still runs; nothing of the drill does.
+    // The backup itself still runs; nothing of the drill does: no fixture repo
+    // is made or backed up, and nothing is restored.
     expect(calls).toEqual([`backup ${RUN}`]);
+    expect(deps.prepareFixture).not.toHaveBeenCalled();
+    expect(deps.backupFixture).not.toHaveBeenCalled();
+    expect(deps.applyRepoRestore).not.toHaveBeenCalled();
     expect(kvPut).not.toHaveBeenCalled();
     expect(kv.store.has(RESTORE_DRILL_KV_KEY)).toBe(false);
     expect(await openAlerts(env)).toHaveLength(0);
@@ -551,7 +743,8 @@ describe("failure paths", () => {
       reason: "The backup could not snapshot it",
     });
     expect(outcome.pass.repos[1]?.outcome).toBe("verified");
-    expect(deps.applyRepoRestore).toHaveBeenCalledTimes(1);
+    // proj_b and the fixture.
+    expect(deps.applyRepoRestore).toHaveBeenCalledTimes(2);
     expect(deps.applyRepoRestore).toHaveBeenCalledWith(env, RUN, "proj_b", { drill: true }, logger);
   });
 
@@ -580,14 +773,18 @@ describe("failure paths", () => {
         "failed",
         "The restore plan could not be read: GET https://r2.example.com/run/_manifest.json failed",
       ],
+      [
+        "failed",
+        "The restore plan could not be read: GET https://r2.example.com/run/_manifest.json failed",
+      ],
     ]);
     expect(JSON.stringify(outcome.pass)).not.toContain(secret);
     expect(deps.applyRepoRestore).not.toHaveBeenCalled();
   });
 
-  it("records nothing-to-drill when the backup skipped every pinned repo", async () => {
+  it("fails the drill when the backup skipped the fixture, even with every pin skipped too", async () => {
     const { env } = makeEnv();
-    const { deps } = makeDeps();
+    const { deps } = makeDeps({ fixtureBackup: { ok: false, skipped: true, reason: "empty" } });
     const summary = backupSummary({
       skipped: PINS.map((p) => ({ projectId: p.projectId, reason: "empty" })),
     });
@@ -595,13 +792,21 @@ describe("failure paths", () => {
     const outcome = await runWeeklyRestoreDrill(env, logger, summary, MONDAY, deps);
 
     if (outcome.status !== "ran") throw new Error("expected a drill");
-    expect(outcome.pass).toMatchObject({
-      status: "nothing-to-drill",
-      reason: "The backup skipped every pinned repo",
-      planRestorable: true,
+    expect(outcome.pass.status).toBe("failed");
+    const fixtureLeg = outcome.pass.repos.find((r) => r.projectId === RESTORE_DRILL_FIXTURE_ID);
+    expect(fixtureLeg).toMatchObject({
+      outcome: "failed",
+      reason: "The backup skipped the fixture repo: empty",
     });
-    expect(outcome.pass.alert).toBeUndefined();
-    expect(await openAlerts(env)).toHaveLength(0);
+    expect(
+      outcome.pass.repos
+        .filter((r) => r.projectId !== RESTORE_DRILL_FIXTURE_ID)
+        .map((r) => [r.outcome, r.reason]),
+    ).toEqual([
+      ["skipped", "The backup skipped it: empty"],
+      ["skipped", "The backup skipped it: empty"],
+    ]);
+    expect(outcome.pass.alert).toBe("opened");
   });
 
   it("fails a repo whose restore throws, and goes on to the next", async () => {
@@ -620,6 +825,7 @@ describe("failure paths", () => {
     expect(outcome.pass.alert).toBe("opened");
     expect(outcome.pass.repos.map((r) => [r.outcome, r.reason])).toEqual([
       ["failed", "The restore stopped with an unexpected error"],
+      ["verified", undefined],
       ["verified", undefined],
     ]);
     expect(logger.error).toHaveBeenCalledWith("Restore drill: the restore threw", thrown, {
@@ -711,7 +917,7 @@ describe("storing the pass", () => {
 
     if (outcome.status !== "ran") throw new Error("expected a drill");
     expect(outcome.stored).toBe(false);
-    expect(outcome.pass.status).toBe("nothing-to-drill");
+    expect(outcome.pass.status).toBe("passed");
     expect(logger.warn).toHaveBeenCalledWith("Restore drill result not stored: no STATE namespace");
   });
 
@@ -812,5 +1018,327 @@ describe("safeReason", () => {
     expect(reason).not.toContain(secret);
     expect(reason).toBe("push to https://acct.artifacts.cloudflare.net/git/r.git failed");
     expect(safeReason("e".repeat(500))).toHaveLength(200);
+  });
+});
+
+describe("the fixture's history", () => {
+  it("is the same on every build, with three commits, a second branch and both kinds of tag", async () => {
+    const first = await buildFixtureHistory();
+    const second = await buildFixtureHistory();
+
+    expect(second.refs).toEqual(first.refs);
+    expect(Object.keys(first.refs.branches).sort()).toEqual(["drill-side", "main"]);
+    expect(Object.keys(first.refs.tags).sort()).toEqual([FIXTURE_ANNOTATED_TAG, FIXTURE_LIGHT_TAG]);
+    const { fs, dir, refs } = first;
+    const log = await git.log({ fs, dir, ref: "main" });
+    expect(log.map((c) => c.oid)).toHaveLength(3);
+    // The side branch is the second commit, the lightweight tag the first.
+    expect(refs.branches[FIXTURE_SIDE_BRANCH]).toBe(log[1]?.oid);
+    expect(refs.tags[FIXTURE_LIGHT_TAG]).toBe(log[2]?.oid);
+    const annotated = await git.readTag({
+      fs,
+      dir,
+      oid: refs.tags[FIXTURE_ANNOTATED_TAG] as string,
+    });
+    expect(annotated.tag.object).toBe(refs.branches.main);
+  });
+
+  it("names every ref that moved, went missing or was added", () => {
+    const expected = { branches: { main: "a", side: "b" }, tags: { t: "c" } };
+
+    expect(fixtureRefDifferences(expected, expected)).toEqual([]);
+    expect(
+      fixtureRefDifferences(expected, {
+        branches: { main: "a", side: "x", extra: "a" },
+        tags: {},
+      }),
+    ).toEqual(["refs/heads/extra", "refs/heads/side", "refs/tags/t"]);
+  });
+});
+
+describe("the drill's fixture repo, end to end (SI-383)", () => {
+  // The real backup, fixture, plan and drill restore, against the fake
+  // Artifacts binding behind a stubbed fetch, a fake R2 bucket and real SQLite.
+  const NEXT_MONDAY = new Date("2026-12-28T04:00:00.000Z");
+  const PINNED_REPO = "stratum__a";
+  let artifacts: FakeArtifacts;
+
+  beforeEach(() => {
+    artifacts = makeFakeArtifacts(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        return (
+          (await artifacts.serve(url, init)) ??
+          new Response("no network in this test", { status: 599 })
+        );
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function liveEnv(overrides: Partial<Env> = {}) {
+    const { db } = makeSqliteD1();
+    const kv = makeFakeKV();
+    const bucket = makeFakeR2();
+    const env = {
+      DB: db,
+      STATE: kv,
+      BACKUPS: bucket,
+      ARTIFACTS: artifacts.binding,
+      STRATUM_ENVIRONMENT: "staging",
+      ...overrides,
+    } as unknown as Env;
+    return { env, kv, bucket };
+  }
+
+  /** A real project, `@stratum/a`, with a repo of two commits. */
+  async function addPinnedProject(kv: { store: Map<string, string> }): Promise<void> {
+    const created = await artifacts.binding.create(PINNED_REPO);
+    const remote = artifacts.repos.get(PINNED_REPO);
+    if (!remote) throw new Error("expected the pinned repo");
+    await commitFiles(remote, { "a.txt": "one" }, "first");
+    await commitFiles(remote, { "b.txt": "two" }, "second", 1_700_000_100);
+    const project: ProjectEntry = {
+      ...ops,
+      id: "proj_a",
+      name: "a",
+      slug: "a",
+      remote: created.remote,
+    };
+    kv.store.set("project:@stratum:a", JSON.stringify(project));
+  }
+
+  function fixtureCreations(create: { mock: { calls: unknown[][] } }): number {
+    return create.mock.calls.filter(([name]) => name === RESTORE_DRILL_FIXTURE_REPO).length;
+  }
+
+  async function fixtureRefs() {
+    const remote = artifacts.repos.get(RESTORE_DRILL_FIXTURE_REPO);
+    if (!remote) throw new Error("expected the fixture repo");
+    const { fs, dir } = remote.repo;
+    const read = async (prefix: string) => {
+      const out: Record<string, string> = {};
+      for (const name of await git.listRefs({ fs, dir, filepath: prefix })) {
+        out[name] = await git.resolveRef({ fs, dir, ref: `${prefix}/${name}` });
+      }
+      return out;
+    };
+    return { branches: await read("refs/heads"), tags: await read("refs/tags") };
+  }
+
+  async function drillOn(env: Env, now: Date) {
+    const result = await runBackupAndDrill(env, logger, now);
+    if (result.restoreDrill.status !== "ran") throw new Error("expected a drill");
+    return { summary: result, pass: result.restoreDrill.pass };
+  }
+
+  const fixtureVerified = {
+    projectId: RESTORE_DRILL_FIXTURE_ID,
+    path: RESTORE_DRILL_FIXTURE_REPO,
+    fixture: true,
+    outcome: "verified",
+    verificationOk: true,
+    // main, drill-side and the two tags.
+    refsChecked: 4,
+    mismatches: 0,
+    scratchDeleted: true,
+  };
+
+  it("with nothing pinned, the first pass creates the fixture, backs it up and drills it", async () => {
+    const { env, kv, bucket } = liveEnv();
+    const create = vi.spyOn(artifacts.binding, "create");
+
+    const { summary, pass } = await drillOn(env, MONDAY);
+
+    expect(pass).toMatchObject({
+      runTs: RUN,
+      status: "passed",
+      planRestorable: true,
+      repos: [fixtureVerified],
+      fixture: { repo: RESTORE_DRILL_FIXTURE_REPO, action: "created" },
+    });
+    expect(fixtureCreations(create)).toBe(1);
+    // It holds the known history, and the scratch repo is gone.
+    expect(await fixtureRefs()).toEqual((await buildFixtureHistory()).refs);
+    expect([...artifacts.repos.keys()]).toEqual([RESTORE_DRILL_FIXTURE_REPO]);
+    // Backed up into the day's run, which the backup's own summary does not count.
+    expect(bucket.store.has(`${RUN}/repos/${RESTORE_DRILL_FIXTURE_ID}.pack`)).toBe(true);
+    expect(bucket.store.has(`${RUN}/repos/${RESTORE_DRILL_FIXTURE_ID}.manifest.json`)).toBe(true);
+    expect(summary.repos).toMatchObject({ total: 0, backedUp: 0, failed: [] });
+    expect(summary.healthy).toBe(true);
+    // Not a project: nothing in KV or D1 names it.
+    expect([...kv.store.keys()].filter((key) => key.startsWith("project:"))).toEqual([]);
+    const rows = await env.DB.prepare("SELECT project_id FROM backup_state").all();
+    expect(rows.results).toEqual([]);
+    expect((await storedPasses(kv))[0]?.repos[0]?.path).toBe(RESTORE_DRILL_FIXTURE_REPO);
+  });
+
+  it("a second pass reuses the fixture without creating it again", async () => {
+    const { env, kv } = liveEnv();
+    const create = vi.spyOn(artifacts.binding, "create");
+
+    await drillOn(env, MONDAY);
+    const { pass } = await drillOn(env, NEXT_MONDAY);
+
+    expect(fixtureCreations(create)).toBe(1);
+    expect(pass).toMatchObject({
+      runTs: NEXT_MONDAY.toISOString(),
+      status: "passed",
+      repos: [fixtureVerified],
+      fixture: { repo: RESTORE_DRILL_FIXTURE_REPO, action: "reused" },
+    });
+    expect((await storedPasses(kv)).map((p) => p.fixture?.action)).toEqual(["reused", "created"]);
+  });
+
+  it("recreates a fixture whose refs moved, says so, and drills the rebuilt one", async () => {
+    const { env, kv } = liveEnv();
+    const create = vi.spyOn(artifacts.binding, "create");
+    const remove = vi.spyOn(artifacts.binding, "delete");
+    await drillOn(env, MONDAY);
+    // Someone moves the side branch onto main's tip.
+    const known = (await buildFixtureHistory()).refs;
+    const fixture = artifacts.repos.get(RESTORE_DRILL_FIXTURE_REPO);
+    if (!fixture) throw new Error("expected the fixture repo");
+    await git.writeRef({
+      fs: fixture.repo.fs,
+      dir: fixture.repo.dir,
+      ref: `refs/heads/${FIXTURE_SIDE_BRANCH}`,
+      value: known.branches.main as string,
+      force: true,
+    });
+
+    const { pass } = await drillOn(env, NEXT_MONDAY);
+
+    expect(fixtureCreations(create)).toBe(2);
+    expect(remove).toHaveBeenCalledWith(RESTORE_DRILL_FIXTURE_REPO);
+    expect(pass).toMatchObject({
+      status: "passed",
+      repos: [fixtureVerified],
+      fixture: {
+        repo: RESTORE_DRILL_FIXTURE_REPO,
+        action: "recreated",
+        reason: `Its refs no longer matched its known history (refs/heads/${FIXTURE_SIDE_BRANCH}), so it was recreated`,
+      },
+    });
+    expect(await fixtureRefs()).toEqual(known);
+    expect((await storedPasses(kv))[0]?.fixture?.action).toBe("recreated");
+  });
+
+  it("with a pinned project set, drills both the pinned repo and the fixture", async () => {
+    const { env } = liveEnv({ BACKUP_PINNED_PROJECTS: "@stratum/a" });
+    await addPinnedProject(env.STATE as unknown as { store: Map<string, string> });
+
+    const { pass } = await drillOn(env, MONDAY);
+
+    expect(pass.status).toBe("passed");
+    expect(pass.repos).toEqual([
+      {
+        projectId: "proj_a",
+        path: "@stratum/a",
+        outcome: "verified",
+        verificationOk: true,
+        refsChecked: 1,
+        mismatches: 0,
+        scratchDeleted: true,
+      },
+      fixtureVerified,
+    ]);
+    expect([...artifacts.repos.keys()].sort()).toEqual([RESTORE_DRILL_FIXTURE_REPO, PINNED_REPO]);
+  });
+
+  it("in production backs up as usual but creates nothing and drills nothing", async () => {
+    const { env, kv, bucket } = liveEnv({
+      STRATUM_ENVIRONMENT: "production",
+      BACKUP_PINNED_PROJECTS: "@stratum/a",
+    });
+    await addPinnedProject(kv);
+    const create = vi.spyOn(artifacts.binding, "create");
+    const remove = vi.spyOn(artifacts.binding, "delete");
+    const get = vi.spyOn(artifacts.binding, "get");
+
+    const result = await runBackupAndDrill(env, logger, MONDAY);
+
+    expect(result.restoreDrill.status).toBe("refused");
+    expect(result.repos.backedUp).toBe(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    // The backup minted a token for the pinned repo; nothing asked for the fixture.
+    expect(get.mock.calls.map(([name]) => name)).not.toContain(RESTORE_DRILL_FIXTURE_REPO);
+    expect([...artifacts.repos.keys()]).toEqual([PINNED_REPO]);
+    expect([...bucket.store.keys()].some((key) => key.includes(RESTORE_DRILL_FIXTURE_ID))).toBe(
+      false,
+    );
+    expect(kv.store.has(RESTORE_DRILL_KV_KEY)).toBe(false);
+  });
+});
+
+describe("the drill fixture's repo name (SI-383)", () => {
+  it("is a name no workspace or project repo can have, so a drill never deletes one", async () => {
+    const { isValidSlug } = await import("../src/utils/validation");
+    const { getArtifactsRepoName } = await import("../src/types");
+    expect(isValidSlug(RESTORE_DRILL_FIXTURE_REPO)).toBe(false);
+    expect(RESTORE_DRILL_FIXTURE_REPO).toContain(".");
+    expect(getArtifactsRepoName("@stratum", "restore-drill-fixture")).not.toBe(
+      RESTORE_DRILL_FIXTURE_REPO,
+    );
+  });
+});
+
+describe("preparing the fixture when Artifacts can't be read (SI-383)", () => {
+  async function prepare(getError: Error) {
+    const { prepareDrillFixture } = await import("../src/backup/drill-fixture");
+    const create = vi.fn(async () => {
+      throw new Error("create must not be called");
+    });
+    const env = {
+      ARTIFACTS: {
+        get: vi.fn(async () => {
+          throw getError;
+        }),
+        create,
+        delete: vi.fn(),
+      },
+    } as unknown as Env;
+    return { result: await prepareDrillFixture(env, logger), create };
+  }
+
+  it("reports an outage and creates nothing", async () => {
+    const { result, create } = await prepare(new Error("upstream connect error"));
+    expect(result).toEqual({ ok: false, reason: "The fixture repo could not be read" });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("goes on to create the fixture when the answer says it doesn't exist", async () => {
+    const { create } = await prepare(new Error("Repository not found"));
+    expect(create).toHaveBeenCalled();
+  });
+
+  function artifactsError(code: string, message: string): Error {
+    return Object.assign(new Error(message), { name: "ArtifactsError", code, numericCode: 0 });
+  }
+
+  it("creates the fixture on the binding's NOT_FOUND code", async () => {
+    const { create } = await prepare(artifactsError("NOT_FOUND", "repo is missing"));
+    expect(create).toHaveBeenCalled();
+  });
+
+  it("judges a coded error by its code, not its message", async () => {
+    const { result, create } = await prepare(
+      artifactsError("INTERNAL_ERROR", "upstream returned 404 not found"),
+    );
+    expect(result).toEqual({ ok: false, reason: "The fixture repo could not be read" });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("isMissingRepoError reads the code first and the message only without one", () => {
+    expect(isMissingRepoError(artifactsError("NOT_FOUND", "x"))).toBe(true);
+    expect(isMissingRepoError(artifactsError("REMOTE_AUTH_REQUIRED", "404"))).toBe(false);
+    expect(isMissingRepoError(new Error("does not exist"))).toBe(true);
+    expect(isMissingRepoError(new Error("timeout"))).toBe(false);
   });
 });
