@@ -436,7 +436,10 @@ cut to at most 200 characters; `commitCount` is always the full count.
 `failed` or `diverged`. `mirror` is the mirror as it is now.
 
 When the resync would be refused, the dry run answers with the same status,
-`code` and message as the table above, plus `"dryRun": true`. The codes that
+`code` and message as the table above, plus `"dryRun": true`. The one
+exception is a run that fails without reporting back (`RESYNC_FAILED`, 502):
+its message says the dry run moved nothing, where the real call's says it is not
+known whether the branch moved. The codes that
 only a push can produce (`RESYNC_PROJECT_MOVED`, `RESYNC_PUSH_REJECTED`,
 `RESYNC_PUSH_TIMEOUT`) cannot come from a dry run.
 

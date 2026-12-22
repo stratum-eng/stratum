@@ -347,7 +347,8 @@ A dry run that would succeed answers `200` with `"dryRun": true`,
 incoming commits in `commits`. Check that `upstreamSha` is the fix commit and
 that `commits` is exactly what you pushed. A dry run that would be refused
 answers with the same status, code and message the real resync would give
-(the table below), plus `"dryRun": true`. It changes nothing: no branch moves,
+(the table below), plus `"dryRun": true`; only a run that fails without
+reporting back (`RESYNC_FAILED`) says instead that the dry run moved nothing. It changes nothing: no branch moves,
 no event or webhook goes out, and the mirror is left as it is
 (`mirrorWouldResume` says whether the real run would resume it). It writes one
 audit entry, `branch.resync_dry_run`.

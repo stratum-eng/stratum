@@ -287,7 +287,8 @@ and changes nothing. It answers `"status": "would-fast-forward"` (or
 `"up-to-date"`) with the project's commit as `projectSha`, GitHub's as
 `upstreamSha`, `commitCount`, and the first 20 commits that would come in. If
 the resync would be refused, it answers with the same code and message, plus
-`"dryRun": true`. It writes one audit entry, `branch.resync_dry_run`, and
+`"dryRun": true` (a run that fails without reporting back says instead that it
+moved nothing). It writes one audit entry, `branch.resync_dry_run`, and
 nothing else.
 
 ### What it records

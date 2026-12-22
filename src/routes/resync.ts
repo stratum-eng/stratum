@@ -254,10 +254,13 @@ async function dispatchResync(
   // (#453). The helper throws on an invalid jurisdiction, so it is resolved
   // inside the promise this function already turns into an outcome.
   const run = async (): Promise<ResyncOutcome> => {
-    if (dryRun) return runResync(env, project, source, { ...pin, dryRun: true }, logger);
+    // Resolved for a dry run too, so a deployment whose RepoDO setup the real
+    // call would fail on (an invalid jurisdiction) fails the dry run the same
+    // way; a dry run still never enters the object.
     const repoDo = (await flags.getBoolean(env, "repo-do-enabled", projectFlagScope(project)))
       ? durableObjectNamespace(env, "REPO_DO")
       : undefined;
+    if (dryRun) return runResync(env, project, source, { ...pin, dryRun: true }, logger);
     if (repoDo === undefined) return runResync(env, project, source, pin, logger);
     const stub = repoDo.get(repoDo.idFromName(project.id)) as unknown as RepoDoResyncStub;
     return stub.resync({ project, source, ...pin });
