@@ -886,9 +886,14 @@ npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
   [Set up the shell](#set-up-the-shell), with your staging token in
   `$STRATUM_AUTH`.
 - Run it again and it finds the ruleset and the entries in place and writes
-  nothing. If a Protect Main ruleset is already there with another App, or the
-  branch is there without the entries, it stops and says what to fix; it
-  never changes or deletes either.
+  nothing. A Protect Main ruleset already there counts as in place only when
+  it matches the planned one: target, enforcement, the branches it applies
+  to, an empty bypass list, and every rule with its parameters, including each
+  required status check and its App. If it differs in any of these, or the
+  branch is there without the entries, it stops, lists what differs, and
+  prints no import command; it never changes or deletes either. Fix the
+  ruleset on its settings page to match the printed payload, or delete it and
+  run the command again.
 - It refuses `stratum-eng/stratum` as the scratch repository, production's URL,
   production's project, the placeholder values, and a staging App id that is
   production's App id. It never reads or prints a token, and production is only

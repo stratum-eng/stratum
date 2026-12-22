@@ -42,6 +42,7 @@ import {
   resolveTarget,
   STAGING_URL,
   sameName,
+  sameSet,
   scratchPolicyEntries,
   TOKEN_OPTIONS,
 } from "./cutover-check";
@@ -276,6 +277,207 @@ export function scratchRuleset(
   return { ruleset, leftOut };
 }
 
+/** A value as text whose arrays are sorted, so the order of a list never counts. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).sort().join(",")}]`;
+  const object = asObject(value);
+  if (object) {
+    const keys = Object.keys(object).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(object[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/** A short form of a value for a difference line. */
+function shown(value: unknown): string {
+  if (value === undefined) return "none";
+  const text = JSON.stringify(value) ?? "none";
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+}
+
+function ruleType(rule: unknown): string {
+  const type = asObject(rule)?.type;
+  return typeof type === "string" ? type : "unknown";
+}
+
+/** Each parameter of a rule that differs from the plan's, as `rule T: K is A, planned B`. */
+function parameterDifferences(
+  type: string,
+  existing: Record<string, unknown>,
+  planned: Record<string, unknown>,
+  skip: ReadonlySet<string> = new Set(),
+): string[] {
+  const out: string[] = [];
+  const keys = [...new Set([...Object.keys(planned), ...Object.keys(existing)])].sort();
+  for (const key of keys) {
+    if (skip.has(key)) continue;
+    if (canonical(existing[key]) === canonical(planned[key])) continue;
+    out.push(`rule ${type}: ${key} is ${shown(existing[key])}, planned ${shown(planned[key])}`);
+  }
+  return out;
+}
+
+/** The required status checks of a rule's parameters, by context. */
+function statusChecks(parameters: Record<string, unknown>): {
+  byContext: Map<string, unknown>;
+  twice: string[];
+} {
+  const byContext = new Map<string, unknown>();
+  const twice: string[] = [];
+  for (const check of asArray(parameters.required_status_checks)) {
+    const entry = asObject(check);
+    const context = typeof entry?.context === "string" ? entry.context : shown(check);
+    if (byContext.has(context)) twice.push(context);
+    byContext.set(context, entry?.integration_id);
+  }
+  return { byContext, twice };
+}
+
+function statusCheckDifferences(
+  existing: Record<string, unknown>,
+  planned: Record<string, unknown>,
+): string[] {
+  const out: string[] = [];
+  const ours = statusChecks(planned).byContext;
+  const theirs = statusChecks(existing);
+  for (const context of theirs.twice) out.push(`status check ${context} is listed twice`);
+  for (const [context, id] of ours) {
+    if (!theirs.byContext.has(context)) {
+      out.push(`missing status check ${context}`);
+      continue;
+    }
+    const found = theirs.byContext.get(context);
+    if (found === id) continue;
+    out.push(
+      context === "stratum/evaluation"
+        ? `stratum/evaluation is posted by ${typeof found === "number" ? `App ${found}` : "no App"}, planned App ${shown(id)}`
+        : `status check ${context} has integration_id ${shown(found)}, planned ${shown(id)}`,
+    );
+  }
+  for (const context of theirs.byContext.keys()) {
+    if (!ours.has(context)) out.push(`extra status check ${context}`);
+  }
+  out.push(
+    ...parameterDifferences(
+      "required_status_checks",
+      existing,
+      planned,
+      new Set(["required_status_checks"]),
+    ),
+  );
+  return out;
+}
+
+/**
+ * How a Protect Main ruleset already on the scratch repository differs from
+ * the planned one (`scratchRuleset`), one short phrase each; empty when it
+ * matches. Compared: target, enforcement, the `ref_name` include and exclude
+ * lists and any other condition, the bypass list, and every rule with its
+ * parameters, required status checks by context and integration id. Fields
+ * GitHub assigns (id, node_id, source, links, timestamps,
+ * current_user_can_bypass) are not compared, and neither is the order of a
+ * list.
+ */
+export function rulesetDifferences(
+  existing: Record<string, unknown>,
+  planned: Record<string, unknown>,
+): string[] {
+  const out: string[] = [];
+  for (const key of ["target", "enforcement"] as const) {
+    if (existing[key] !== planned[key]) {
+      out.push(`${key} is ${shown(existing[key])}, planned ${shown(planned[key])}`);
+    }
+  }
+
+  // Conditions: ref_name's lists as sets, and no other condition.
+  const theirConditions = asObject(existing.conditions) ?? {};
+  const ourConditions = asObject(planned.conditions) ?? {};
+  const theirRef = asObject(theirConditions.ref_name);
+  const ourRef = asObject(ourConditions.ref_name);
+  for (const list of ["include", "exclude"] as const) {
+    const theirs = asArray(theirRef?.[list]);
+    const ours = asArray(ourRef?.[list]);
+    if (!sameSet(theirs, ours)) {
+      out.push(`ref_name ${list} is ${shown(theirs)}, planned ${shown(ours)}`);
+    }
+  }
+  for (const key of Object.keys(theirConditions).sort()) {
+    if (key === "ref_name" || key in ourConditions) continue;
+    if (theirConditions[key] !== null && theirConditions[key] !== undefined) {
+      out.push(`extra condition ${key}`);
+    }
+  }
+
+  // Bypass actors, by actor and mode. GitHub leaves the list out of its reply
+  // when the caller can't edit the ruleset, so it can't be checked then.
+  if (!Array.isArray(existing.bypass_actors)) {
+    out.push("GitHub's reply has no bypass list (your gh sign-in can't edit this ruleset)");
+  } else {
+    const actor = (item: unknown) => {
+      const entry = asObject(item);
+      return canonical({
+        actor_id: entry?.actor_id ?? null,
+        actor_type: entry?.actor_type ?? null,
+        bypass_mode: entry?.bypass_mode ?? null,
+      });
+    };
+    const theirs = existing.bypass_actors.map(actor);
+    const ours = asArray(planned.bypass_actors).map(actor);
+    const extra = theirs.filter((item) => !ours.includes(item));
+    const missing = ours.filter((item) => !theirs.includes(item));
+    if (extra.length > 0) {
+      out.push(
+        `${extra.length} bypass actor(s) the plan doesn't have${ours.length === 0 ? " (planned none)" : ""}`,
+      );
+    }
+    if (missing.length > 0) out.push(`missing ${missing.length} planned bypass actor(s)`);
+  }
+
+  // Rules, by type.
+  if (!Array.isArray(existing.rules)) {
+    out.push("GitHub's reply has no rules list");
+    return out;
+  }
+  const group = (rules: unknown[]) => {
+    const byType = new Map<string, Record<string, unknown>[]>();
+    for (const rule of rules) {
+      const type = ruleType(rule);
+      const list = byType.get(type) ?? [];
+      list.push(asObject(asObject(rule)?.parameters) ?? {});
+      byType.set(type, list);
+    }
+    return byType;
+  };
+  const ours = group(asArray(planned.rules));
+  const theirs = group(existing.rules);
+  for (const [type, ourParams] of ours) {
+    const theirParams = theirs.get(type);
+    if (!theirParams) {
+      out.push(`missing rule ${type}`);
+      continue;
+    }
+    if (theirParams.length !== ourParams.length) {
+      out.push(`rule ${type} appears ${theirParams.length} times, planned ${ourParams.length}`);
+      continue;
+    }
+    if (ourParams.length === 1) {
+      const theirOne = theirParams[0] as Record<string, unknown>;
+      const ourOne = ourParams[0] as Record<string, unknown>;
+      out.push(
+        ...(type === "required_status_checks"
+          ? statusCheckDifferences(theirOne, ourOne)
+          : parameterDifferences(type, theirOne, ourOne)),
+      );
+    } else if (canonical(theirParams) !== canonical(ourParams)) {
+      out.push(`rule ${type}: parameters differ`);
+    }
+  }
+  for (const type of theirs.keys()) {
+    if (!ours.has(type)) out.push(`extra rule ${type}`);
+  }
+  return out;
+}
+
 /**
  * The scratch repository's policy file with production's `github_checks`
  * entry and `merge.requiredChecks` in place, its other content kept. With no
@@ -421,7 +623,7 @@ export interface SetupStep {
 
 export interface SetupReport {
   steps: SetupStep[];
-  /** The staging import command, for the person to run; absent when the run stopped. */
+  /** The staging import command, for the person to run; absent when a step failed. */
   importCommand?: string;
 }
 
@@ -534,14 +736,18 @@ export function runSetup(target: SetupTarget, deps: SetupDeps, apply: boolean): 
   if (scratch.error) {
     add("fail", rulesetStep, scratch.error);
   } else if (scratch.ruleset) {
-    const appId = evaluationAppId(scratch.ruleset);
-    if (appId === target.stagingAppId) {
-      add("in place", rulesetStep, `stratum/evaluation is posted by App ${appId}`);
+    const differences = rulesetDifferences(scratch.ruleset, ruleset);
+    if (differences.length === 0) {
+      add(
+        "in place",
+        rulesetStep,
+        `matches the plan, and stratum/evaluation is posted by App ${target.stagingAppId}`,
+      );
     } else {
       add(
         "fail",
         rulesetStep,
-        `a ${RULESET_NAME} ruleset is already there with ${appId === undefined ? "no App" : `App ${appId}`} on stratum/evaluation. Change it to ${target.stagingAppId} on its settings page, or delete it and run this again.`,
+        `a ${RULESET_NAME} ruleset is already there and differs from the plan: ${differences.join("; ")}. Make it match the payload below on its settings page, or delete it and run this again.`,
         payload,
       );
     }
@@ -563,6 +769,8 @@ export function runSetup(target: SetupTarget, deps: SetupDeps, apply: boolean): 
     }
   }
 
+  // The import comes last: never offered while a step above has failed.
+  if (steps.some((step) => step.status === "fail")) return { steps };
   return { steps, importCommand: importCommand(target) };
 }
 

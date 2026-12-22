@@ -10,6 +10,7 @@ import {
   patchScratchPolicy,
   policyInPlace,
   resolveSetupTarget,
+  rulesetDifferences,
   runSetupCommand,
   type SetupDeps,
   scratchRuleset,
@@ -515,7 +516,7 @@ describe("--apply", () => {
     expect(writes(state)).toEqual([]);
     expect(second.output).toMatch(/^\[in place\] Policy entries in /m);
     expect(second.output).toMatch(
-      /^\[in place\] Protect Main ruleset on .*: stratum\/evaluation is posted by App 902461/m,
+      /^\[in place\] Protect Main ruleset on .*: matches the plan, and stratum\/evaluation is posted by App 902461/m,
     );
     expect(state.rulesets).toHaveLength(1);
     for (const text of [first.output, second.output]) expect(text).not.toContain(TOKEN);
@@ -581,7 +582,10 @@ describe("--apply", () => {
     const outcome = runSetupCommand(APPLY, deps(state));
     expect(outcome.code).toBe(1);
     expect(writes(state)).toEqual([]);
-    expect(outcome.output).toMatch(/already there with App 1234 on stratum\/evaluation/);
+    expect(outcome.output).toMatch(
+      /already there and differs from the plan: .*stratum\/evaluation is posted by App 1234, planned App 902461/,
+    );
+    expect(outcome.output).not.toMatch(/curl/);
   });
 
   it("reports a refused fast-forward and creates no ruleset", () => {
@@ -599,5 +603,209 @@ describe("--apply", () => {
       /main did not move to it: could not fast-forward main: HTTP 422 Update is not a fast forward/,
     );
     expect(state.rulesets).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A Protect Main already on the scratch repository
+// ---------------------------------------------------------------------------
+
+describe("an existing scratch Protect Main", () => {
+  const APPLY = [...BASE, "--project", "@scratch/stratum-dry-run", "--apply"];
+  const planned = () => scratchRuleset(productionRuleset(), PROD_APP, STAGING_APP).ruleset;
+
+  /** The planned ruleset as GitHub would send it back: its own fields added, lists reordered. */
+  function asGitHubSends(ruleset: Record<string, unknown>): Record<string, unknown> {
+    const copy = JSON.parse(JSON.stringify(ruleset)) as Record<string, unknown>;
+    const rules = (copy.rules as Array<Record<string, unknown>>).reverse();
+    for (const rule of rules) {
+      const checks = (rule.parameters as Record<string, unknown> | undefined)
+        ?.required_status_checks as unknown[] | undefined;
+      checks?.reverse();
+    }
+    return {
+      ...copy,
+      id: 77,
+      node_id: "RRS_scratch",
+      source_type: "Repository",
+      source: SCRATCH,
+      _links: { self: { href: `https://api.github.com/repos/${SCRATCH}/rulesets/77` } },
+      created_at: "2026-12-22T00:00:00Z",
+      updated_at: "2026-12-22T00:00:00Z",
+      current_user_can_bypass: "never",
+    };
+  }
+
+  /** Main already carries the entries, so only the ruleset step is in question. */
+  function withRuleset(ruleset: Record<string, unknown>): Fake {
+    const state = fake();
+    state.branches.set("main", {
+      sha: "a".repeat(40),
+      policy: patchScratchPolicy(OLD_SCRATCH_POLICY, POLICY),
+    });
+    state.rulesets.push({ ...ruleset, id: 77 });
+    return state;
+  }
+
+  function checksOf(ruleset: Record<string, unknown>): Array<Record<string, unknown>> {
+    const rule = (ruleset.rules as Array<Record<string, unknown>>).find(
+      (r) => r.type === "required_status_checks",
+    );
+    const parameters = rule?.parameters as Record<string, unknown>;
+    return parameters.required_status_checks as Array<Record<string, unknown>>;
+  }
+
+  function expectFail(state: Fake, message: RegExp): void {
+    for (const args of [APPLY, BASE]) {
+      state.calls = [];
+      const outcome = runSetupCommand(args, deps(state));
+      expect(outcome.code).toBe(1);
+      expect(writes(state)).toEqual([]);
+      everyCallIsSafe(state);
+      expect(outcome.output).toMatch(
+        /^\[fail\] {5}Protect Main ruleset on .*: a Protect Main ruleset is already there and differs from the plan: /m,
+      );
+      expect(outcome.output).toMatch(message);
+      expect(outcome.output).toMatch(/Make it match the payload below on its settings page/);
+      expect(outcome.output).toContain(`"integration_id": ${STAGING_APP}`);
+      // No import offered while the ruleset is wrong.
+      expect(outcome.output).not.toMatch(/curl/);
+    }
+    expect(state.rulesets).toHaveLength(1);
+  }
+
+  it("counts an identical ruleset as in place, whatever GitHub adds or reorders", () => {
+    expect(rulesetDifferences(asGitHubSends(planned()), planned())).toEqual([]);
+    const state = withRuleset(asGitHubSends(planned()));
+    for (const args of [APPLY, BASE]) {
+      state.calls = [];
+      const outcome = runSetupCommand(args, deps(state));
+      expect(outcome.code).toBe(0);
+      expect(writes(state)).toEqual([]);
+      expect(outcome.output).toMatch(/^\[in place\] Protect Main ruleset on .*: matches the plan/m);
+      expect(outcome.output).toMatch(/\/api\/projects\/\S+\/import/);
+    }
+  });
+
+  it("fails on another enforcement and names it", () => {
+    const ruleset = { ...asGitHubSends(planned()), enforcement: "evaluate" };
+    expect(rulesetDifferences(ruleset, planned())).toEqual([
+      'enforcement is "evaluate", planned "active"',
+    ]);
+    expectFail(withRuleset(ruleset), /enforcement is "evaluate", planned "active"/);
+  });
+
+  it("fails on another target, other refs, an extra condition or a bypass actor", () => {
+    const ruleset = {
+      ...asGitHubSends(planned()),
+      target: "tag",
+      conditions: {
+        ref_name: { include: ["refs/heads/main"], exclude: [] },
+        repository_name: { include: ["x"] },
+      },
+      bypass_actors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
+    };
+    expect(rulesetDifferences(ruleset, planned())).toEqual([
+      'target is "tag", planned "branch"',
+      'ref_name include is ["refs/heads/main"], planned ["~DEFAULT_BRANCH"]',
+      "extra condition repository_name",
+      "1 bypass actor(s) the plan doesn't have (planned none)",
+    ]);
+    const { bypass_actors: _, ...unseen } = asGitHubSends(planned());
+    expect(rulesetDifferences(unseen, planned())).toEqual([
+      "GitHub's reply has no bypass list (your gh sign-in can't edit this ruleset)",
+    ]);
+  });
+
+  it("fails on a missing rule, an extra rule, or a changed parameter", () => {
+    const ruleset = asGitHubSends(planned());
+    ruleset.rules = (ruleset.rules as Array<Record<string, unknown>>).filter(
+      (rule) => rule.type !== "non_fast_forward",
+    );
+    expect(rulesetDifferences(ruleset, planned())).toEqual(["missing rule non_fast_forward"]);
+    expectFail(withRuleset(ruleset), /missing rule non_fast_forward/);
+
+    const extra = asGitHubSends(planned());
+    (extra.rules as unknown[]).push({ type: "required_linear_history" });
+    expect(rulesetDifferences(extra, planned())).toEqual(["extra rule required_linear_history"]);
+
+    const strict = asGitHubSends(planned());
+    const rule = (strict.rules as Array<Record<string, unknown>>).find(
+      (r) => r.type === "required_status_checks",
+    ) as Record<string, unknown>;
+    (rule.parameters as Record<string, unknown>).strict_required_status_checks_policy = true;
+    expect(rulesetDifferences(strict, planned())).toEqual([
+      "rule required_status_checks: strict_required_status_checks_policy is true, planned false",
+    ]);
+  });
+
+  it("fails on an extra status check, a missing one, or a wrong integration id", () => {
+    const extra = asGitHubSends(planned());
+    checksOf(extra).push({ context: "Unit Tests", integration_id: ACTIONS_APP });
+    expect(rulesetDifferences(extra, planned())).toEqual(["extra status check Unit Tests"]);
+    expectFail(withRuleset(extra), /extra status check Unit Tests/);
+
+    const wrong = asGitHubSends(planned());
+    for (const check of checksOf(wrong)) {
+      if (check.context === "Lint") check.integration_id = 999;
+    }
+    expect(rulesetDifferences(wrong, planned())).toEqual([
+      `status check Lint has integration_id 999, planned ${ACTIONS_APP}`,
+    ]);
+    expectFail(withRuleset(wrong), /status check Lint has integration_id 999, planned 15368/);
+
+    const missing = asGitHubSends(planned());
+    const rule = (missing.rules as Array<Record<string, unknown>>).find(
+      (r) => r.type === "required_status_checks",
+    ) as Record<string, unknown>;
+    (rule.parameters as Record<string, unknown>).required_status_checks = checksOf(missing).filter(
+      (check) => check.context !== "stratum/evaluation",
+    );
+    expect(rulesetDifferences(missing, planned())).toEqual([
+      "missing status check stratum/evaluation",
+    ]);
+
+    const app = asGitHubSends(planned());
+    const appChecks = checksOf(app);
+    const evaluation = appChecks.findIndex((check) => check.context === "stratum/evaluation");
+    appChecks[evaluation] = { context: "stratum/evaluation" };
+    expect(rulesetDifferences(app, planned())).toEqual([
+      `stratum/evaluation is posted by no App, planned App ${STAGING_APP}`,
+    ]);
+  });
+
+  it("reads the full ruleset by id, since the list leaves the rules out", () => {
+    const state = withRuleset(asGitHubSends(planned()));
+    const outcome = runSetupCommand(BASE, deps(state));
+    expect(outcome.code).toBe(0);
+    const reads = state.calls.map((call) => call.args[2]);
+    // The list gives names and ids only (the fake sends no rules in it).
+    expect(reads).toContain(`repos/${SCRATCH}/rulesets?per_page=100`);
+    expect(reads).toContain(`repos/${SCRATCH}/rulesets/77`);
+    expect(outcome.output).toMatch(/^\[in place\] Protect Main ruleset on /m);
+  });
+
+  it("fails when the ruleset can't be read by id, or comes back without rules", () => {
+    const state = withRuleset(asGitHubSends(planned()));
+    const gh = ghFor(state);
+    for (const args of [APPLY, BASE]) {
+      const outcome = runSetupCommand(args, {
+        ...deps(state),
+        gh: (ghArgs, input) =>
+          ghArgs[2] === `repos/${SCRATCH}/rulesets/77`
+            ? reply(500, { message: "Server Error" })
+            : gh(ghArgs, input),
+      });
+      expect(outcome.code).toBe(1);
+      expect(outcome.output).toMatch(
+        /^\[fail\] {5}Protect Main ruleset on .*: could not read .*Protect Main ruleset/m,
+      );
+      expect(outcome.output).not.toMatch(/curl/);
+    }
+    expect(writes(state)).toEqual([]);
+
+    const { rules: _, ...bare } = asGitHubSends(planned());
+    expect(rulesetDifferences(bare, planned())).toEqual(["GitHub's reply has no rules list"]);
+    expectFail(withRuleset(bare), /GitHub's reply has no rules list/);
   });
 });
