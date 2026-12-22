@@ -1770,7 +1770,15 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
-          $ref: "#/components/responses/Unauthorized"
+          description: >
+            Authentication required; or (code AUTH_ERROR) the project repository
+            refused the resolution's push for its credentials — an expired access
+            token or one without write permission. The AUTH_ERROR message is
+            fixed: "The project repository refused the push: its access token is
+            expired or lacks write permission". Nothing was committed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           $ref: "#/components/responses/NotFound"
         "409":

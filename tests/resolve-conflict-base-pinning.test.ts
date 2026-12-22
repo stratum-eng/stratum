@@ -15,12 +15,25 @@ import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { createLogger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const state = vi.hoisted(() => ({
   build: undefined as undefined | ((fs: unknown, dir: string) => Promise<unknown>),
   pushes: [] as { url?: string; ref?: string; oid?: string }[],
   /** Reject the push the way a remote whose ref moved on does. */
-  rejectPush: undefined as undefined | "not-fast-forward" | "tag-exists" | "other" | "message-only",
+  rejectPush: undefined as
+    | undefined
+    | "not-fast-forward"
+    | "tag-exists"
+    | "other"
+    | "message-only"
+    | "message-auth",
+  /** Refuse the push with this HTTP status, the way a remote answering non-200 does. */
+  httpStatus: undefined as undefined | number,
+  /** The response body the refusing remote sends with `httpStatus`. */
+  httpBody: "",
+  /** Make staging this path fail, before any push. */
+  failAddFor: undefined as undefined | string,
 }));
 
 vi.mock("isomorphic-git", async (importActual) => {
@@ -30,12 +43,27 @@ vi.mock("isomorphic-git", async (importActual) => {
     ...actual,
     default: {
       ...real,
+      add: vi.fn(async (args: Parameters<typeof real.add>[0]) => {
+        if (state.failAddFor !== undefined && args.filepath === state.failAddFor) {
+          throw new Error("index write failed");
+        }
+        return real.add(args);
+      }),
       clone: vi.fn(async (args: { fs: unknown; dir: string }) => {
         if (!state.build) throw new Error("no repo builder configured for git.clone");
         await state.build(args.fs, args.dir);
       }),
       push: vi.fn(async (args: { fs: never; dir: string; url?: string; ref?: string }) => {
+        if (state.httpStatus !== undefined) {
+          // The library's own error for a non-200 answer (SI-371), so the auth
+          // mapping is exercised on the real shape (code + data.statusCode).
+          throw new actual.Errors.HttpError(state.httpStatus, "Refused", state.httpBody);
+        }
         if (state.rejectPush === "other") throw new Error("remote hung up unexpectedly");
+        if (state.rejectPush === "message-auth") {
+          // Auth wording and status numbers with no HTTP status behind them.
+          throw new Error("hook said: 401 Unauthorized, 403 Forbidden");
+        }
         if (state.rejectPush === "message-only") {
           // A plain Error carrying the library's wording but none of its
           // structure — what a proxy or hook echoing git's text produces.
@@ -103,6 +131,9 @@ describe("resolveConflict — evaluated-base pinning (#337)", () => {
     state.build = undefined;
     state.pushes = [];
     state.rejectPush = undefined;
+    state.httpStatus = undefined;
+    state.httpBody = "";
+    state.failAddFor = undefined;
   });
 
   const resolveManual = (expectedBaseSha?: string) =>
@@ -230,6 +261,119 @@ describe("resolveConflict — evaluated-base pinning (#337)", () => {
     expect(otherResult.success).toBe(false);
     if (otherResult.success) return;
     expect(otherResult.error.code).toBe("EXTERNAL_SERVICE_ERROR");
+  });
+
+  describe("SI-371: a refused credential reports AUTH_ERROR from the push's HTTP status", () => {
+    it.each([401, 403])("a push refused with HTTP %i maps to AUTH_ERROR 401", async (status) => {
+      // Before SI-371 the mapping read commitAndPush's fixed message ("Failed to
+      // push to remote"), which never carries the status, so this was a 502.
+      const [base] = await precomputeOids(1);
+      state.build = (fs, dir) => buildHistory(fs, dir, 1);
+      state.httpStatus = status;
+
+      const result = await resolveManual(base as string);
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe("AUTH_ERROR");
+      expect(result.error.statusCode).toBe(401);
+      expect(state.pushes).toHaveLength(0);
+    });
+
+    it("an unpinned strategy maps a refused credential the same way", async () => {
+      state.build = (fs, dir) => buildHistory(fs, dir, 1);
+      state.httpStatus = 403;
+
+      const result = await resolveConflict(
+        {
+          projectRemote: "https://proj.example/repo.git",
+          projectToken: "ptok",
+          workspaceRemote: "https://ws.example/repo.git",
+          workspaceToken: "wtok",
+          strategy: "accept-project",
+          branch: "main",
+          conflictingFiles: ["README.md"],
+        },
+        logger,
+      );
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe("AUTH_ERROR");
+      expect(result.error.statusCode).toBe(401);
+    });
+
+    it("never echoes the remote's response body or a credential in the message", async () => {
+      const [base] = await precomputeOids(1);
+      state.build = (fs, dir) => buildHistory(fs, dir, 1);
+      state.httpStatus = 401;
+      const leaked = fakeCredential("stratum_user_", "a".repeat(32));
+      state.httpBody = `denied for ${leaked}`;
+
+      const result = await resolveManual(base as string);
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe("AUTH_ERROR");
+      expect(result.error.message).not.toContain(leaked);
+      expect(result.error.message).not.toContain("ptok");
+      expect(JSON.stringify(result.error.context ?? {})).not.toContain(leaked);
+    });
+
+    it("another HTTP failure from the remote stays an upstream 502", async () => {
+      const [base] = await precomputeOids(1);
+      state.build = (fs, dir) => buildHistory(fs, dir, 1);
+      state.httpStatus = 500;
+
+      const result = await resolveManual(base as string);
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe("EXTERNAL_SERVICE_ERROR");
+      expect(result.error.statusCode).toBe(502);
+    });
+
+    it("auth wording with no HTTP 401 or 403 behind it is not an auth error", async () => {
+      const [base] = await precomputeOids(1);
+      state.build = (fs, dir) => buildHistory(fs, dir, 1);
+      state.rejectPush = "message-auth";
+
+      const result = await resolveManual(base as string);
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe("EXTERNAL_SERVICE_ERROR");
+      expect(result.error.statusCode).toBe(502);
+    });
+
+    it("a staging failure for a file named like an auth error keeps its own error", async () => {
+      // Fails before any push; its message carries the path, which the old
+      // wording match read as "token expired".
+      const [base] = await precomputeOids(1);
+      state.build = (fs, dir) => buildHistory(fs, dir, 1);
+      state.failAddFor = "forbidden-401.txt";
+
+      const result = await resolveConflict(
+        {
+          projectRemote: "https://proj.example/repo.git",
+          projectToken: "ptok",
+          workspaceRemote: "https://ws.example/repo.git",
+          workspaceToken: "wtok",
+          strategy: "manual",
+          branch: "main",
+          manualResolutions: [{ file: "forbidden-401.txt", content: "x\n" }],
+          expectedBaseSha: base as string,
+        },
+        logger,
+      );
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe("EXTERNAL_SERVICE_ERROR");
+      expect(result.error.statusCode).toBe(502);
+      expect(result.error.message).toMatch(/stage file: forbidden-401\.txt/);
+      expect(state.pushes).toHaveLength(0);
+    });
   });
 
   it("fails closed when the project tip cannot be resolved at all", async () => {

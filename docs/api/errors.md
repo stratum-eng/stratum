@@ -44,8 +44,9 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - Caller authentication failures carry **no machine-readable code**: a `401`
   is `{"error": "Invalid token"}` (or similar) with no `code` field. Branch on
   the status, not a code. (`AUTH_ERROR` exists internally but surfaces only
-  when the *instance's* outbound GitHub credential fails during a sync push —
-  it never describes your own authentication.)
+  when one of the *instance's* outbound repository credentials fails — during a
+  sync push, or when the project repository refuses a conflict resolution's
+  push — it never describes your own authentication.)
 - `404`s likewise usually carry no code — `{"error": "..."}` only — and an
   unauthorized private project is deliberately indistinguishable from a
   missing one. There is no `PROJECT_NOT_FOUND` code; where a code does
@@ -342,6 +343,11 @@ and reports them with its own codes:
   built
 - `INVALID_INPUT` — `400`/`422`; the resolution body is malformed, names an
   unknown strategy, or carries a file over the 10 MB per-file cap
+- `AUTH_ERROR` — `401`; the project repository refused the resolution's push
+  for its credentials (an expired access token, or one without write
+  permission). Nothing is committed. The rejected credential is the instance's
+  own, not your API token. The message is fixed:
+  `The project repository refused the push: its access token is expired or lacks write permission`
 
 ### Generic codes
 
@@ -366,4 +372,6 @@ on the endpoint rather than on the name alone:
   completed. Returned by `POST /api/projects/conflicts/{id}/resolve` when the
   project's current revision cannot be read, so the evaluated base cannot be
   verified. The request was well formed; retrying can succeed
-- `AUTH_ERROR` — `401`; the repository credential was rejected or has expired
+- `AUTH_ERROR` — `401`; the repository credential was rejected or has expired.
+  Returned by `POST /api/projects/conflicts/{id}/resolve` when the project
+  repository refuses the push (see [Manual conflict resolution](#manual-conflict-resolution))
