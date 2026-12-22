@@ -66,7 +66,7 @@ Read with `gh api`, GET only, before the cutover:
 
 | Read | Answer |
 |---|---|
-| `repos/stratum-eng/stratum/rulesets` (this list includes rulesets the repository inherits from its organization) | One ruleset: **Protect Main**, id `15895672`, source the repository itself, target `branch`, enforcement `active`, on `~DEFAULT_BRANCH`. |
+| `repos/stratum-eng/stratum/rulesets?includes_parents=true` (with `includes_parents=true` the list also holds rulesets the repository inherits from its organization; without it GitHub leaves them out) | One ruleset: **Protect Main**, id `15895672`, source the repository itself, target `branch`, enforcement `active`, on `~DEFAULT_BRANCH`. |
 | `repos/stratum-eng/stratum/rulesets/15895672` | Rules: `deletion`, `pull_request` (0 approvals, squash only), `required_status_checks` (`stratum/evaluation` from Stratum's App, id `5588151`; `Lint`, `Type Check`, `Unit Tests`, `Integration Tests` from GitHub Actions, id `15368`). No `non_fast_forward` and no `update` rule. Bypass list: the **Repository admin** role, bypass mode **For pull requests only**. |
 | `repos/stratum-eng/stratum/rules/branches/main` | The same three rules, each from ruleset `15895672`. No rule comes from an organization ruleset. |
 | `repos/stratum-eng/stratum/branches/main/protection` | Refused (`403`, the reading session's GitHub access could not read it). The branch summary (`branches/main`) shows `protected: true` with `protection.enabled: false`: no classic branch protection, the ruleset alone protects `main`. |
@@ -122,11 +122,22 @@ gh api "repos/$REPO/rules/branches/main" --jq '.[] | "\(.type) \(.ruleset_id)"'
 # Write down Protect Main as it is: step 4 compares with it.
 gh api "repos/$REPO/rulesets/$PROTECT_MAIN_ID" > protect-main-before-incident.json
 
-# Add the team to Protect Main's bypass list, bypass mode always.
-jq --argjson team "$TEAM_ID" '{name, target, enforcement, conditions, rules,
-     bypass_actors: (.bypass_actors + [{"actor_id": $team, "actor_type": "Team", "bypass_mode": "always"}])}' \
-  protect-main-before-incident.json \
-  | gh api -X PUT "repos/$REPO/rulesets/$PROTECT_MAIN_ID" --input -
+# Add the team to Protect Main's bypass list, bypass mode always, but only if
+# the force-push block is in its own ruleset: otherwise the team's bypass would
+# cover force pushes too. The check refuses unless "Block force pushes on main"
+# is active with non_fast_forward as its only rule and an empty bypass list, and
+# Protect Main holds no non_fast_forward rule.
+FORCE_OK=$( [ -n "$FORCE_ID" ] && gh api "repos/$REPO/rulesets/$FORCE_ID" \
+  --jq '(.enforcement == "active") and ([.rules[].type] == ["non_fast_forward"]) and (.bypass_actors == [])' )
+PROTECT_HAS_FORCE=$(jq '[.rules[].type] | index("non_fast_forward") != null' protect-main-before-incident.json)
+if [ "$FORCE_OK" = "true" ] && [ "$PROTECT_HAS_FORCE" = "false" ]; then
+  jq --argjson team "$TEAM_ID" '{name, target, enforcement, conditions, rules,
+       bypass_actors: (.bypass_actors + [{"actor_id": $team, "actor_type": "Team", "bypass_mode": "always"}])}' \
+    protect-main-before-incident.json \
+    | gh api -X PUT "repos/$REPO/rulesets/$PROTECT_MAIN_ID" --input -
+else
+  echo "STOP: the force-push block is not in a ruleset of its own. Read the paragraph below before going on."
+fi
 ```
 
 **Check:** Protect Main lists the App and the team, and nothing in
@@ -138,7 +149,7 @@ gh api "repos/$REPO/rulesets/$FORCE_ID" --jq '{enforcement, rules: [.rules[].typ
 # {"enforcement":"active","rules":["non_fast_forward"],"bypass_actors":[]}
 ```
 
-If `FORCE_ID` is empty, or `rules/branches/main` shows `non_fast_forward` from
+If the block printed **STOP**, `FORCE_ID` is empty, or `rules/branches/main` shows `non_fast_forward` from
 Protect Main, stop: the force-push block is not in a ruleset of its own, and
 the team's bypass would cover it. Create **Block force pushes on main** first,
 as the cutover's step 4, item 2 does, then take `non_fast_forward` out of
