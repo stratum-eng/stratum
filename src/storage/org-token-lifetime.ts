@@ -143,7 +143,7 @@ export interface TokenLifetimeImpact {
  * the bound admits may still be expired or within the limit; they are read in
  * a fixed order (oldest first) so the same data always gives the same count.
  *
- * @param rowLimit Rows read at most. Tests lower it; production uses the default.
+ * @param rowLimit Rows counted at most (one more is read to tell a capped count). Tests lower it; production uses the default.
  */
 export async function countTokenLifetimeImpact(
   db: D1Database,
@@ -169,13 +169,15 @@ export async function countTokenLifetimeImpact(
           ORDER BY t.created_at, t.id
           LIMIT ?`,
       )
-      .bind(orgId, orgId, orgId, JSON.stringify([...orgProjectIds]), rowLimit)
+      .bind(orgId, orgId, orgId, JSON.stringify([...orgProjectIds]), rowLimit + 1)
       .all<{
         user_id: string;
         created_at: string;
         expires_at: string | null;
       }>();
-    const results = rows.results ?? [];
+    // One row past the bound tells a capped read from an exact one.
+    const read = rows.results ?? [];
+    const results = read.slice(0, rowLimit);
     const breaking = results.filter(
       (row) =>
         !isExpired(row.expires_at) &&
@@ -185,7 +187,7 @@ export async function countTokenLifetimeImpact(
       apiTokens: breaking.length,
       members: new Set(breaking.map((row) => row.user_id)).size,
     };
-    if (results.length >= rowLimit) impact.truncated = true;
+    if (read.length > rowLimit) impact.truncated = true;
     return ok(impact);
   } catch (error) {
     const appError =

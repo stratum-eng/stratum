@@ -642,6 +642,18 @@ describe("countTokenLifetimeImpact's row bound", () => {
     expect(impact).toEqual({ success: true, data: { apiTokens: 2, members: 1, truncated: true } });
   });
 
+  it("is not cut short when the tokens that reach the org exactly fill the bound", async () => {
+    const impact = await countTokenLifetimeImpact(
+      env.DB,
+      logger,
+      leanId,
+      new Set(["proj_lean"]),
+      90,
+      3,
+    );
+    expect(impact).toEqual({ success: true, data: { apiTokens: 2, members: 1 } });
+  });
+
   it("binds the project ids as data, never as SQL", async () => {
     const impact = await countTokenLifetimeImpact(
       env.DB,
