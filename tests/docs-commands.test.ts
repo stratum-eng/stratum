@@ -56,6 +56,7 @@ import {
   type AllowlistEntry,
   type CheckConfig,
   check,
+  checkCliCall,
   cliCommands,
   emptyCounts,
   extractCommands,
@@ -321,5 +322,35 @@ describe("the checker", () => {
     // The real CLI's table has the commands the guide documents.
     expect(theCli().has("change create")).toBe(true);
     expect(theCli().has("workspace delete")).toBe(true);
+  });
+
+  it("reports an option that needs a value and has none", () => {
+    const table = cliCommands(
+      [
+        'const change = program.command("change").description("Manage changes");',
+        'change.command("merge <id>").option("--squash", "Squash").requiredOption("-m, --message <m>", "M").option("--note [text]", "N");',
+      ].join("\n"),
+    );
+    const cli = (text: string) =>
+      checkCliCall(
+        { file: "fixture.md", line: 1, text, args: text.split(" ").slice(1), inline: false },
+        table,
+      );
+    expect(cli("stratum change merge chg_123 -m")).toEqual([
+      expect.stringMatching(/option -m of "stratum change merge" needs a value/),
+    ]);
+    expect(cli("stratum change merge chg_123 --message")).toEqual([
+      expect.stringMatching(/option --message of "stratum change merge" needs a value/),
+    ]);
+    // A value in the next word, even one that looks like a flag (Commander
+    // takes it), or in the same word, is a value.
+    expect(cli("stratum change merge chg_123 -m Ship")).toEqual([]);
+    expect(cli("stratum change merge -m --squash chg_123")).toEqual([]);
+    expect(cli("stratum change merge chg_123 --message=Ship")).toEqual([]);
+    // An optional value may be left out, and a flag after it is not its value.
+    expect(table.get("change merge")?.options.get("--note")).toBe("optional");
+    expect(cli("stratum change merge chg_123 --note")).toEqual([]);
+    expect(cli("stratum change merge chg_123 --note --squash")).toEqual([]);
+    expect(cli("stratum change merge chg_123 --note why")).toEqual([]);
   });
 });

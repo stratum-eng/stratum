@@ -658,8 +658,11 @@ export interface CliCommand {
   required: number;
   optional: number;
   variadic: boolean;
-  /** Each flag (`-m`, `--message`) and whether it takes a value. */
-  options: Map<string, boolean>;
+  /**
+   * Each flag (`-m`, `--message`) and whether it takes a value: `true` for a
+   * required one (`<value>`), `"optional"` for `[value]`, `false` for none.
+   */
+  options: Map<string, boolean | "optional">;
 }
 
 /**
@@ -684,7 +687,7 @@ export function cliCommands(source: string): Map<string, CliCommand> {
     if (prefix === undefined) return;
     const name = prefix ? `${prefix} ${word}` : word;
     const end = calls[index + 1]?.index ?? source.length;
-    const options = new Map<string, boolean>([
+    const options = new Map<string, boolean | "optional">([
       ["-h", false],
       ["--help", false],
     ]);
@@ -692,7 +695,7 @@ export function cliCommands(source: string): Map<string, CliCommand> {
       .slice(call.index, end)
       .matchAll(/\.(?:option|requiredOption)\(\s*"([^"]+)"/g)) {
       const spec = option[1] as string;
-      const takesValue = /[<[]/.test(spec);
+      const takesValue = /</.test(spec) ? true : /\[/.test(spec) ? "optional" : false;
       for (const flag of spec.split(/[\s,|]+/).filter((f) => f.startsWith("-"))) {
         options.set(flag, takesValue);
       }
@@ -747,7 +750,17 @@ export function checkCliCall(call: CliCall, table: Map<string, CliCommand> = the
       const takesValue = command.options.get(flag);
       if (takesValue === undefined) {
         problems.push(`${where}: "stratum ${command.name}" has no option ${flag}`);
-      } else if (takesValue && value === undefined) {
+      } else if (value !== undefined || takesValue === false) {
+        // The value, if any, is in the same word.
+      } else if (takesValue === "optional") {
+        // Commander takes the next word as the value only if it is not a flag.
+        const next = rest[i + 1];
+        if (next !== undefined && !next.startsWith("-")) i++;
+      } else if (i + 1 >= rest.length) {
+        // Commander takes the next word whatever it is, so only a flag at the
+        // end has no value.
+        problems.push(`${where}: option ${flag} of "stratum ${command.name}" needs a value`);
+      } else {
         i++;
       }
     } else {
