@@ -921,10 +921,11 @@ message**, **Discord message** or **JSON**:
 A chat webhook gets one line, with a link to the change, when a change is
 opened, when its evaluation passes or blocks it, and when it merges (in Stratum
 or on GitHub). Other events are not sent to it, and are not counted as failed
-deliveries. The line names the project, the workspace and, for a GitHub merge,
-who merged it; it never holds code, a diff, review findings or a secret. Names
-are escaped so they can't mention `@channel`, `@everyone` or anyone else. The
-link appears only when the instance's `APP_URL` is set.
+deliveries. The line names the project, the workspace for an opened change,
+and who merged it for a GitHub merge; it never holds code, a diff, review
+findings or a secret. Names are escaped so they can't mention `@channel`,
+`@everyone` or anyone else. The link appears only when the instance's
+`APP_URL` is set.
 
 Chat messages are not signed and carry none of the `X-Stratum-*` headers, since
 Slack and Discord don't check them; the webhook keeps its signing secret, unused.
