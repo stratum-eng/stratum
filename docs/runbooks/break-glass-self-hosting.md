@@ -53,6 +53,57 @@ The deploy token is the most dangerous item in this table: it can replace the
 running Worker. Keep it offline, give it to as few people as possible, and
 record each use in the [incident log](#8-record-the-incident).
 
+### Check that it is ready
+
+`npm run break-glass:check` confirms the items above that a program can see.
+Run it from the top of the clone you keep for incidents, signed in to `gh` as
+an admin of the mirror repository (GitHub shows a ruleset's bypass list only
+to someone who can edit it). Run it after preparing the items, before each
+rehearsal, and whenever something in the table changes.
+
+```bash
+STRATUM_URL=https://staging.app.usestratum.dev   # a rehearsal; production needs --production
+PROJECT=@namespace/slug                          # the project, as @namespace/slug
+MIRROR_REPO=owner/repository                     # its mirror repository on GitHub
+TEAM_SLUG='<team-slug>'                          # the maintainer's team, as recorded
+(
+  printf 'Stratum token: ' && read -rs STRATUM_TOKEN && echo
+  printf 'Cloudflare API token (Enter to skip): ' && read -rs CLOUDFLARE_API_TOKEN && echo
+  export STRATUM_TOKEN CLOUDFLARE_API_TOKEN
+  npm run break-glass:check -- --project "$PROJECT" --repo "$MIRROR_REPO" \
+    --stratum-url "$STRATUM_URL" --team "$TEAM_SLUG"
+)
+```
+
+The tokens are read inside the subshell and are gone when it ends; neither is
+ever on a command line or in the output. The Stratum token can come from a
+file instead, with `--token-file PATH` (the file must be readable by you
+alone). For a token owned by the Cloudflare account rather than a user, also
+set `CLOUDFLARE_ACCOUNT_ID` in the subshell.
+
+It prints one line per item, `pass` or `fail` with what to do, and exits 1 if
+any item fails:
+
+| Item | Passes when |
+| --- | --- |
+| Push mirror | Stratum's push mirror for the project pushes to the mirror repository, is enabled, and reads `"state": "ok"`. |
+| Resync dry run | A resync dry run (step 6, `{"dryRun": true}`) answers `up-to-date`. A refusal is printed with its code and what to do; `would-fast-forward` fails too, because before an incident GitHub should never be ahead of the project. |
+| Block force pushes on main ruleset | The force-push block is a ruleset of its own: active on the default branch, `non_fast_forward` its only rule, an empty bypass list, and no other ruleset puts `non_fast_forward` on `main`. |
+| Maintainer team | The team named by `--team` exists in the mirror repository's organization, with one member. While the team is still the placeholder above, this item fails until an organization owner creates it and records it in [Our mirror: stratum-eng/stratum](#our-mirror-stratum-engstratum). |
+| Local clone | The current directory is the top of a clone of the mirror repository, on `main`, with a clean working tree, `node_modules` present, and `node_modules` matching `package-lock.json` (read offline from the record `npm ci` leaves in `node_modules/.package-lock.json`). Its `origin` URL must not hold a user name or password. |
+| Deploy token | Only if `CLOUDFLARE_API_TOKEN` is set (otherwise `skip`): Cloudflare's token-verify endpoint says the token is active and has an expiry, which is printed. |
+
+It changes nothing, with one exception: the resync dry run writes one
+`branch.resync_dry_run` audit entry, as every dry run does. It moves no
+branch, sends no event or webhook, and leaves the mirror as it is.
+
+It refuses `https://app.usestratum.dev` unless `--production` is passed, and
+`--production` only with `@stratum/stratum` and `stratum-eng/stratum`:
+rehearsals belong on staging. It does not check the items it cannot see: the
+Cloudflare account ID, the token's scope, who holds it, the organization's
+rulesets, or whether the Stratum admin and the GitHub maintainer are
+reachable.
+
 ## Our mirror: stratum-eng/stratum
 
 The exact step 2 and step 4 for Stratum's own mirror, `stratum-eng/stratum`, as
@@ -695,6 +746,16 @@ change to the resync, the mirror, or the deploy process. A rehearsal runs every
 step against a staging project with a staging mirror repository, including the
 manual deploy with a staging-scoped token. Never rehearse with a production
 token.
+
+Before step 1 of each rehearsal, run
+[`npm run break-glass:check`](#check-that-it-is-ready) against staging, with
+the staging-scoped deploy token set, and fix every item that fails. After you
+rotate the deploy token at the end of the rehearsal, run it again with the new
+token: the deploy token item confirms the new token is active and prints its
+expiry.
+
+- [ ] `break-glass:check` passed every item before step 1, the deploy token
+      included.
 
 At each rehearsal, check in step 6:
 

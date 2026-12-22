@@ -10,25 +10,23 @@
  * Exits 1 when any check fails, 2 on bad arguments or a refused target, 0
  * otherwise.
  */
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
   type CheckDeps,
-  type GhRun,
-  USAGE,
   exitCodeFor,
   formatReport,
-  ghEnvironment,
   needsToken,
   parseArgs,
   readToken,
   redact,
   resolveTarget,
   runChecks,
+  USAGE,
 } from "./cutover-check.ts";
+import { ghRunner } from "./gh-exec.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 let token: string | undefined;
@@ -61,32 +59,7 @@ if (needsToken(options.point)) {
   token = read.value;
 }
 
-/**
- * `gh` with these arguments and no shell, against github.com whatever
- * `GH_HOST` the shell has. Its output is kept when it exits non-zero.
- */
-const GH_ENV = ghEnvironment(process.env);
-function gh(args: readonly string[]): GhRun {
-  try {
-    const stdout = execFileSync("gh", [...args], {
-      encoding: "utf8",
-      env: GH_ENV,
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { stdout, stderr: "" };
-  } catch (error) {
-    const failed = error as {
-      stdout?: string | Buffer;
-      stderr?: string | Buffer;
-      message?: string;
-    };
-    return {
-      stdout: String(failed.stdout ?? ""),
-      stderr: String(failed.stderr ?? failed.message ?? ""),
-    };
-  }
-}
+const gh = ghRunner(process.env);
 
 const WORKFLOWS = ".github/workflows";
 const deps: CheckDeps = {
