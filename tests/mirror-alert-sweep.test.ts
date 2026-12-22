@@ -30,6 +30,7 @@ const logger = {
 const NOW = "2026-12-21T18:00:00.000Z";
 const HEAD = "e".repeat(40);
 const OLD = "d".repeat(40);
+const NEW = "f".repeat(40);
 
 const ops: ProjectEntry = {
   id: "proj_ops",
@@ -278,14 +279,14 @@ describe("sweepMirrorAlerts (SI-339)", () => {
     expect(await openTitles(env)).toHaveLength(2);
   });
 
-  it("closes both of a healthy project's alerts on one head read", async () => {
+  it("closes both of a healthy project's alerts, reading the head again before the second", async () => {
     const { env } = makeEnv();
     await addMirror(env, { state: "ok", lastPushedSha: HEAD });
     await raise(env, PUSH_TITLE);
     await raise(env, LAG_TITLE);
     const { result, readHead } = sweep(env, HEAD);
     expect(await result).toMatchObject({ closed: 2, kept: 0 });
-    expect(readHead).toHaveBeenCalledTimes(1);
+    expect(readHead).toHaveBeenCalledTimes(2);
     expect(await openTitles(env)).toEqual([]);
   });
 
@@ -316,6 +317,44 @@ describe("sweepMirrorAlerts (SI-339)", () => {
     expect(await result).toMatchObject({ closed: 1, kept: 1 });
     expect(readHead).toHaveBeenCalledTimes(1);
     expect(await openTitles(env)).toHaveLength(1);
+  });
+
+  it("keeps a project's next alert open when Stratum's head moves after the first close", async () => {
+    const { env, kv } = makeEnv();
+    await addMirror(env, { state: "ok", lastPushedSha: HEAD });
+    await raise(env, PUSH_TITLE);
+    await raise(env, LAG_TITLE);
+    let head = HEAD;
+    // A merge lands on Stratum after the first close; the mirror row is unchanged.
+    afterFirstClose(kv, async () => {
+      head = NEW;
+    });
+    const readHead = vi.fn(async () => head);
+    expect(await sweepMirrorAlerts(env, logger, { readHead })).toMatchObject({
+      closed: 1,
+      kept: 1,
+    });
+    expect(readHead).toHaveBeenCalledTimes(2);
+    expect(await openTitles(env)).toHaveLength(1);
+  });
+
+  it("keeps a project's next alert open when the head can't be read again after the first close", async () => {
+    const { env, kv } = makeEnv();
+    await addMirror(env, { state: "ok", lastPushedSha: HEAD });
+    await raise(env, PUSH_TITLE);
+    await raise(env, LAG_TITLE);
+    let fail = false;
+    afterFirstClose(kv, async () => {
+      fail = true;
+    });
+    const readHead = vi.fn(async () => {
+      if (fail) throw new Error("storage down");
+      return HEAD;
+    });
+    expect(await sweepMirrorAlerts(env, logger, { readHead })).toMatchObject({
+      closed: 1,
+      kept: 1,
+    });
   });
 
   it("keeps a project's next alert open when its mirror pushes again, or comes back, after the first close", async () => {

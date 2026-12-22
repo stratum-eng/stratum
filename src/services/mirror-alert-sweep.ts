@@ -88,6 +88,8 @@ interface Decision {
   projectId?: string;
   /** The mirror row a closing decision rested on (null: it was removed). */
   mirror?: MirrorSnapshot | null;
+  /** The project, kept for a head re-read when the decision is reused. */
+  project?: ProjectEntry;
 }
 
 interface MirrorSnapshot {
@@ -133,8 +135,10 @@ export async function sweepMirrorAlerts(
     // after it can't, and a project costs one head read however many of its
     // alerts are open.
     // A decision reused for a project's next alert closes it only while the
-    // mirror row still reads as it did: a push that failed in between keeps
-    // the rest open. That is one row read per reuse, and no new head read.
+    // mirror row still reads as it did, and, when it closed because GitHub
+    // was on Stratum's head, while the head is still that push: a push that
+    // failed in between, or a merge that landed, keeps the rest open. That is
+    // one row read and at most one head read per reuse.
     const decisions = new Map<string, Promise<Decision>>();
     for (const { issue, parsed } of mirrorAlerts) {
       if (!parsed) continue;
@@ -150,7 +154,7 @@ export async function sweepMirrorAlerts(
         outcome.kept++;
         continue;
       }
-      if (reused && !(await mirrorUnchanged(env, logger, verdict))) {
+      if (reused && !(await stillHolds(env, logger, verdict, readHead))) {
         outcome.kept++;
         continue;
       }
@@ -238,6 +242,7 @@ async function decide(
     verdict: { close: true, why: "mirror-healthy" },
     projectId: project.id,
     mirror: snapshot,
+    project,
   };
 }
 
@@ -251,6 +256,25 @@ function snapshotOf(mirror: {
     state: mirror.state,
     lastPushedSha: mirror.lastPushedSha ?? null,
   };
+}
+
+/**
+ * Whether a closing decision still holds for the project's next alert: the
+ * mirror row reads as it did and, for a decision that GitHub was on Stratum's
+ * head, the head is still the push the row records. Anything unreadable keeps
+ * the alert open for the next tick.
+ */
+async function stillHolds(
+  env: MirrorAlertSweepEnv,
+  logger: Logger,
+  decision: Decision,
+  readHead: (project: ProjectEntry) => Promise<string | null>,
+): Promise<boolean> {
+  if (!(await mirrorUnchanged(env, logger, decision))) return false;
+  if (decision.verdict.why !== "mirror-healthy") return true;
+  if (!decision.project || !decision.mirror?.lastPushedSha) return false;
+  const head = await readHead(decision.project).catch(() => null);
+  return head !== null && head === decision.mirror.lastPushedSha;
 }
 
 /**
