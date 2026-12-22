@@ -25,6 +25,10 @@ evaluators:
     advisory: true
     threshold: 0.6
     maxDiffChars: 100000
+    # The review eval's case files are recorded diffs of past pull requests,
+    # tens of kilobytes of JSON each. Reviewing them reviews old code, not the
+    # change, and runs out of output (PR #1012 paid $0.05 for no verdict).
+    ignore: ["tests/review-eval/cases/"]
   # Lint, type check and tests run on free GitHub Actions (SI-301). In forge
   # mode Stratum pushes each evaluated change to the mirror as
   # stratum/checks/<change id>, opens a draft pull request so these workflows
