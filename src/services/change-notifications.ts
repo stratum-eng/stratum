@@ -25,12 +25,18 @@
  *
  * ## How often
  *
- * Once per revision (the review's commit, or the merge commit) and at most
- * once per change and kind an hour. Both are KV keys written before the send
- * and removed again if it fails, so a retried event does not send twice and a
- * failed send is not counted. KV has no compare-and-set, so two deliveries of
- * the same event in the same moment could both send; the event consumer's
- * per-handler progress makes that a redelivery race only.
+ * Once per revision (the review's commit, or the merge commit), ever, and at
+ * most once per change and kind an hour. The revision is claimed with a row in
+ * `change_notification_sent` that only one delivery can insert (SI-354), so a
+ * retried or duplicated event never sends twice; the hour is a KV key. Both
+ * are taken before the send and given back if a step before it fails. When
+ * the send itself errors, the revision stays marked sent (the mail service may
+ * have taken it) and only the hour is given back. A review that finishes after
+ * the last review read and before the mail service accepts the email is not
+ * reflected in it: only building the email sits in that window.
+ *
+ * Settings live in `change_notification_prefs`, one column per kind, so an
+ * unsubscribe changes only its own kind (SI-354).
  *
  * Everything here is best effort: a failure is logged and the event goes on.
  * Nothing about the person's address or the findings' text is logged.
@@ -60,28 +66,33 @@ export const DEFAULT_CHANGE_NOTIFICATION_PREFS: ChangeNotificationPrefs = Object
   merged: false,
 });
 
-/** One key per person in `STATE`; versioned so a shape change is never misread. */
-const PREFS_PREFIX = "change-notify-prefs:v1:";
-/** One key per change, kind and revision: the email for that revision went out. */
-const SENT_PREFIX = "change-notify-sent:v1:";
+/**
+ * The settings' old home (SI-344): one KV record per person. Read only for a
+ * person with no row in `change_notification_prefs` yet, and removed on their
+ * next save (SI-354).
+ */
+const LEGACY_PREFS_PREFIX = "change-notify-prefs:v1:";
+/**
+ * The old per-revision sent marker, a KV key that expired after 30 days. Read
+ * so a revision emailed before SI-354 is not emailed again; never written.
+ */
+const LEGACY_SENT_PREFIX = "change-notify-sent:v1:";
 /** One key per change and kind for the hour after an email. */
 const HOURLY_PREFIX = "change-notify-hour:v1:";
 
 /** At most one email of each kind per change in this long. */
 export const CHANGE_NOTIFICATION_INTERVAL_SECONDS = 60 * 60;
-/** How long a revision is remembered as sent. Long past any re-delivery. */
-const SENT_TTL_SECONDS = 30 * 24 * 60 * 60;
 
-export function changeNotificationPrefsKey(userId: string): string {
-  return `${PREFS_PREFIX}${userId}`;
+export function legacyChangeNotificationPrefsKey(userId: string): string {
+  return `${LEGACY_PREFS_PREFIX}${userId}`;
 }
 
-export function changeNotificationSentKey(
+export function legacyChangeNotificationSentKey(
   kind: ChangeNotificationKind,
   changeId: string,
   revision: string,
 ): string {
-  return `${SENT_PREFIX}${kind}:${changeId}:${revision}`;
+  return `${LEGACY_SENT_PREFIX}${kind}:${changeId}:${revision}`;
 }
 
 export function changeNotificationHourlyKey(
@@ -91,31 +102,26 @@ export function changeNotificationHourlyKey(
   return `${HOURLY_PREFIX}${kind}:${changeId}`;
 }
 
+/** The column that holds one kind's setting. Fixed strings, never input. */
+function columnFor(kind: ChangeNotificationKind): "review_blocking" | "merged" {
+  return kind === "review_blocking" ? "review_blocking" : "merged";
+}
+
 function prefFor(kind: ChangeNotificationKind): keyof ChangeNotificationPrefs {
   return kind === "review_blocking" ? "reviewBlocking" : "merged";
 }
 
-/**
- * A person's settings, or null when they could not be read. A missing or
- * unreadable value reads as both off: an email nobody asked for is the
- * failure to avoid.
- */
-export async function getChangeNotificationPrefs(
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The KV record written before SI-354, or null when there is none. */
+export async function readLegacyPrefs(
   kv: KVNamespace,
   userId: string,
-  logger: Logger,
 ): Promise<ChangeNotificationPrefs | null> {
-  let raw: string | null;
-  try {
-    raw = await kv.get(changeNotificationPrefsKey(userId));
-  } catch (error) {
-    logger.warn("Could not read change notification settings", {
-      userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
-  if (raw === null) return { ...DEFAULT_CHANGE_NOTIFICATION_PREFS };
+  const raw = await kv.get(legacyChangeNotificationPrefsKey(userId));
+  if (raw === null) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) {
@@ -128,44 +134,199 @@ export async function getChangeNotificationPrefs(
   }
 }
 
-/** Store a person's settings. False when the write failed. */
+/**
+ * A person's settings, or null when they could not be read. A missing or
+ * unreadable value reads as both off: an email nobody asked for is the
+ * failure to avoid.
+ */
+export async function getChangeNotificationPrefs(
+  env: Pick<Env, "DB" | "STATE">,
+  userId: string,
+  logger: Logger,
+): Promise<ChangeNotificationPrefs | null> {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT review_blocking, merged FROM change_notification_prefs WHERE user_id = ?",
+    )
+      .bind(userId)
+      .first<{ review_blocking: number; merged: number }>();
+    if (row) return { reviewBlocking: row.review_blocking === 1, merged: row.merged === 1 };
+    return (await readLegacyPrefs(env.STATE, userId)) ?? { ...DEFAULT_CHANGE_NOTIFICATION_PREFS };
+  } catch (error) {
+    logger.warn("Could not read change notification settings", {
+      userId,
+      error: errorText(error),
+    });
+    return null;
+  }
+}
+
+/** Forget the old KV record once a row holds the settings. Best effort. */
+async function dropLegacyPrefs(kv: KVNamespace, userId: string, logger: Logger): Promise<void> {
+  try {
+    await kv.delete(legacyChangeNotificationPrefsKey(userId));
+  } catch (error) {
+    logger.warn("Could not remove old change notification settings", {
+      userId,
+      error: errorText(error),
+    });
+  }
+}
+
+/** Store both settings, as the Settings form sends them. False when the write failed. */
 export async function setChangeNotificationPrefs(
-  kv: KVNamespace,
+  env: Pick<Env, "DB" | "STATE">,
   userId: string,
   prefs: ChangeNotificationPrefs,
   logger: Logger,
+  now: Date = new Date(),
 ): Promise<boolean> {
   try {
-    await kv.put(
-      changeNotificationPrefsKey(userId),
-      JSON.stringify({
-        reviewBlocking: prefs.reviewBlocking === true,
-        merged: prefs.merged === true,
-      }),
-    );
-    return true;
+    await env.DB.prepare(
+      `INSERT INTO change_notification_prefs (user_id, review_blocking, merged, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         review_blocking = excluded.review_blocking,
+         merged = excluded.merged,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(
+        userId,
+        prefs.reviewBlocking === true ? 1 : 0,
+        prefs.merged === true ? 1 : 0,
+        now.toISOString(),
+      )
+      .run();
   } catch (error) {
     logger.error("Could not save change notification settings", undefined, {
       userId,
-      error: error instanceof Error ? error.message : String(error),
+      error: errorText(error),
     });
     return false;
   }
+  await dropLegacyPrefs(env.STATE, userId, logger);
+  return true;
 }
 
 /**
  * Turn one kind off and leave the other as it is (the unsubscribe link).
- * Idempotent: turning off a kind that is already off writes the same value.
+ * One statement that sets only this kind's column, so two unsubscribes cannot
+ * undo each other and an unsubscribe never changes the other kind. A Settings
+ * save writes both kinds as its form shows them: that is the person choosing
+ * both, so a save after an unsubscribe wins. KV is read only for
+ * a person with no row yet, to seed the other kind from their old record; if
+ * that read fails the other kind is seeded off, since an email nobody asked for
+ * is the failure to avoid. A row made meanwhile wins, and only this kind's
+ * column changes in it. Idempotent.
  */
 export async function turnOffChangeNotification(
-  kv: KVNamespace,
+  env: Pick<Env, "DB" | "STATE">,
   userId: string,
   kind: ChangeNotificationKind,
   logger: Logger,
+  now: Date = new Date(),
 ): Promise<boolean> {
-  const current = await getChangeNotificationPrefs(kv, userId, logger);
-  if (current === null) return false;
-  return setChangeNotificationPrefs(kv, userId, { ...current, [prefFor(kind)]: false }, logger);
+  const column = columnFor(kind);
+  try {
+    const updated = await env.DB.prepare(
+      `UPDATE change_notification_prefs SET ${column} = 0, updated_at = ? WHERE user_id = ?`,
+    )
+      .bind(now.toISOString(), userId)
+      .run();
+    if ((updated.meta?.changes ?? 0) === 0) {
+      let legacy: ChangeNotificationPrefs | null = null;
+      try {
+        legacy = await readLegacyPrefs(env.STATE, userId);
+      } catch (error) {
+        logger.warn("Could not read old change notification settings; the other kind stays off", {
+          userId,
+          error: errorText(error),
+        });
+      }
+      const seed = { ...(legacy ?? DEFAULT_CHANGE_NOTIFICATION_PREFS), [prefFor(kind)]: false };
+      await env.DB.prepare(
+        `INSERT INTO change_notification_prefs (user_id, review_blocking, merged, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET ${column} = 0, updated_at = excluded.updated_at`,
+      )
+        .bind(userId, seed.reviewBlocking ? 1 : 0, seed.merged ? 1 : 0, now.toISOString())
+        .run();
+    }
+  } catch (error) {
+    logger.error("Could not turn off a change notification", undefined, {
+      userId,
+      kind,
+      error: errorText(error),
+    });
+    return false;
+  }
+  await dropLegacyPrefs(env.STATE, userId, logger);
+  return true;
+}
+
+/**
+ * Claim the email for one change, kind and revision. True only for the one
+ * claim that made the row: every later claim, now or in a year, finds it. The
+ * row is made only while the change exists, so a claim cannot outlive a
+ * project deletion that removed the change first.
+ */
+async function claimSent(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  revision: string,
+  now: Date,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `INSERT INTO change_notification_sent (change_id, kind, revision, sent_at)
+       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)
+       ON CONFLICT(change_id, kind, revision) DO NOTHING`,
+    )
+    .bind(changeId, kind, revision, now.toISOString(), changeId)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/** Give a claim back after a send that did not happen. */
+async function releaseSent(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  revision: string,
+): Promise<void> {
+  await db
+    .prepare(
+      "DELETE FROM change_notification_sent WHERE change_id = ? AND kind = ? AND revision = ?",
+    )
+    .bind(changeId, kind, revision)
+    .run();
+}
+
+/** Whether this revision was emailed under the old KV marker (before SI-354). */
+async function sentBeforeMigration(
+  kv: KVNamespace,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  revision: string,
+): Promise<boolean> {
+  return (await kv.get(legacyChangeNotificationSentKey(kind, changeId, revision))) !== null;
+}
+
+/** Whether the email for this change, kind and revision already went out. */
+async function alreadySent(
+  env: Pick<Env, "DB" | "STATE">,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  revision: string,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    "SELECT 1 AS sent FROM change_notification_sent WHERE change_id = ? AND kind = ? AND revision = ?",
+  )
+    .bind(changeId, kind, revision)
+    .first<{ sent: number }>();
+  if (row) return true;
+  return sentBeforeMigration(env.STATE, kind, changeId, revision);
 }
 
 /**
@@ -324,7 +485,7 @@ async function notifyOwner(
   const ownerId = change.createdByUserId;
   if (ownerId === undefined) return;
 
-  const prefs = await getChangeNotificationPrefs(env.STATE, ownerId, log);
+  const prefs = await getChangeNotificationPrefs(env, ownerId, log);
   if (prefs === null || !prefs[prefFor(args.kind)]) return;
 
   let revision: string;
@@ -339,8 +500,7 @@ async function notifyOwner(
     details = args.mergedBy !== undefined ? { mergedBy: args.mergedBy } : {};
   }
 
-  const sentKey = changeNotificationSentKey(args.kind, change.id, revision);
-  if ((await env.STATE.get(sentKey)) !== null) return;
+  if (await alreadySent(env, args.kind, change.id, revision)) return;
   const hourlyKey = changeNotificationHourlyKey(args.kind, change.id);
   const hourly = await env.STATE.get(hourlyKey);
   // The value is when the hour ends, so the limit holds even where KV keeps a
@@ -370,50 +530,78 @@ async function notifyOwner(
     log.warn("Change notification not sent: APP_URL is not set, so there is no link to give");
     return;
   }
+  // The link is a capability to change a setting, so it only goes out over
+  // https; an instance on plain http links to Settings instead. Signed before
+  // the claim, so nothing slow sits between the last review read and the send.
+  const unsubscribeUrl = origin.startsWith("https:")
+    ? await buildUnsubscribeUrl(env.DEPLOY_SECRET_KEY, origin, {
+        userId: ownerId,
+        kind: args.kind,
+        now,
+      })
+    : null;
 
-  // Claimed before the send, so a redelivery finds it. Every step from the
-  // claim to the send is inside the try, so a failure anywhere in it (a KV
-  // write, the link, the template, the send) gives both keys back.
+  // The claim is one INSERT that only one delivery can win, so a redelivery
+  // in the same moment sends nothing. Every step from the claim to the send is
+  // inside the try, so a failure anywhere in it gives every claim back.
+  if (!(await claimSent(env.DB, args.kind, change.id, revision, now))) return;
+  const claimed = [revision];
   const hourEnds = now.getTime() + CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000;
-  let extraSentKey: string | null = null;
+  // Gives back what this delivery took. The hourly key goes only while it
+  // still holds this delivery's value, so a give-back never lifts the hour
+  // another delivery started.
+  const releaseHour = async () => {
+    if ((await env.STATE.get(hourlyKey)) === String(hourEnds)) {
+      await env.STATE.delete(hourlyKey);
+    }
+  };
+  // A release that fails is logged with its revision: until that row is
+  // removed by hand, the revision is treated as sent and gets no email.
+  const giveBack = () =>
+    Promise.allSettled([
+      releaseHour(),
+      ...claimed.map((sha) =>
+        releaseSent(env.DB, args.kind, change.id, sha).catch((error: unknown) => {
+          log.error("Could not give back a change notification claim", undefined, {
+            revision: sha,
+            error: errorText(error),
+          });
+        }),
+      ),
+    ]);
+  let content: ReturnType<typeof getChangeNotificationEmail>;
   try {
-    await env.STATE.put(sentKey, now.toISOString(), { expirationTtl: SENT_TTL_SECONDS });
     await env.STATE.put(hourlyKey, String(hourEnds), {
       expirationTtl: CHANGE_NOTIFICATION_INTERVAL_SECONDS,
     });
 
-    // A newer review can finish while the steps above run. Read the latest
-    // review again: if a clean one cleared the block, send nothing; if a newer
-    // revision also blocks, this email reports that one (its own delivery
-    // found this hour's key and stood back), and its revision is marked sent
-    // too. KV has no compare-and-set, so this narrows the window rather than
-    // closing it.
+    // A newer review can finish while the steps above run, so the latest
+    // review is read again here, right before the email is built and sent:
+    // a clean one means no email; a newer blocking revision is reported
+    // instead (its own delivery found this hour's key and stood back), unless
+    // that revision was already emailed, in which case nothing is sent.
     if (args.kind === "review_blocking") {
       const current = await latestBlockingReview(env, log, change);
       if (current === null) {
-        await Promise.allSettled([env.STATE.delete(sentKey), env.STATE.delete(hourlyKey)]);
+        await giveBack();
         log.info("Change notification not sent: a newer review cleared the block");
         return;
       }
       if (current.sha !== revision) {
-        extraSentKey = changeNotificationSentKey(args.kind, change.id, current.sha);
-        await env.STATE.put(extraSentKey, now.toISOString(), {
-          expirationTtl: SENT_TTL_SECONDS,
-        });
+        if (
+          (await sentBeforeMigration(env.STATE, args.kind, change.id, current.sha)) ||
+          !(await claimSent(env.DB, args.kind, change.id, current.sha, now))
+        ) {
+          await giveBack();
+          log.info("Change notification not sent: the newer revision was already emailed");
+          return;
+        }
+        claimed.push(current.sha);
         details = { blockingCount: current.count, sha: current.sha };
       }
     }
 
-    // The link is a capability to change a setting, so it only goes out over
-    // https; an instance on plain http links to Settings instead.
-    const unsubscribeUrl = origin.startsWith("https:")
-      ? await buildUnsubscribeUrl(env.DEPLOY_SECRET_KEY, origin, {
-          userId: ownerId,
-          kind: args.kind,
-          now,
-        })
-      : null;
-    const content = getChangeNotificationEmail({
+    content = getChangeNotificationEmail({
       kind: args.kind,
       changeTitle: change.title ?? change.workspace,
       projectRef: projectDisplayName(project.data),
@@ -422,6 +610,16 @@ async function notifyOwner(
       ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
       ...details,
     });
+  } catch (error) {
+    await giveBack();
+    log.error("Change notification failed before sending", undefined, {
+      ownerId,
+      error: errorText(error),
+    });
+    return;
+  }
+
+  try {
     await sender.mail.send({
       to: user.data.email,
       from: { email: sender.from, name: "Stratum" },
@@ -430,14 +628,15 @@ async function notifyOwner(
       html: content.html,
     });
   } catch (error) {
-    await Promise.allSettled([
-      env.STATE.delete(sentKey),
-      env.STATE.delete(hourlyKey),
-      ...(extraSentKey !== null ? [env.STATE.delete(extraSentKey)] : []),
-    ]);
-    log.error("Change notification failed to send", undefined, {
+    // The mail service may have accepted the email before the error reached
+    // us (a timeout, a dropped answer), so the revision stays marked sent: at
+    // most one email per revision, even at the cost of one lost to a refusal.
+    // The hour is given back, so the next revision is not held up by an email
+    // that may never have gone.
+    await Promise.allSettled([releaseHour()]);
+    log.error("Change notification send failed; not retried, as it may have gone out", undefined, {
       ownerId,
-      error: error instanceof Error ? error.message : String(error),
+      error: errorText(error),
     });
     return;
   }

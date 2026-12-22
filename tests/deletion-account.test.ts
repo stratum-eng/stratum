@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  legacyChangeNotificationPrefsKey,
+  setChangeNotificationPrefs,
+} from "../src/services/change-notifications";
+import {
   anonymizeUserContributions,
   DELETED_USER_SENTINEL,
   deleteAccountCascade,
@@ -610,6 +614,55 @@ describe("deleteAccountCascade withdraws the account's org invites against real 
       },
     });
   }
+
+  it("removes the account's change email settings, in D1 and any left in KV (SI-354)", async () => {
+    const { db, raw } = await seeded();
+    const kv = makeKvStub(50);
+    const env = makeEnv(db, kv.kv);
+    expect(
+      await setChangeNotificationPrefs(
+        env,
+        GONE,
+        { reviewBlocking: true, merged: true },
+        mockLogger,
+      ),
+    ).toBe(true);
+    expect(
+      await setChangeNotificationPrefs(
+        env,
+        "usr_owner",
+        { reviewBlocking: true, merged: false },
+        mockLogger,
+      ),
+    ).toBe(true);
+    await kv.kv.put(legacyChangeNotificationPrefsKey(GONE), "{}");
+
+    const result = await deleteAccountCascade(env, GONE, mockLogger);
+    expect(result.success).toBe(true);
+    const rows = raw
+      .prepare("SELECT user_id FROM change_notification_prefs ORDER BY user_id")
+      .all() as Array<{ user_id: string }>;
+    expect(rows.map((row) => row.user_id)).toEqual(["usr_owner"]);
+    expect(kv.store.has(legacyChangeNotificationPrefsKey(GONE))).toBe(false);
+  });
+
+  it("keeps the user row for a re-drive when the old KV settings can't be removed (SI-354)", async () => {
+    const { db } = await seeded();
+    const kv = makeKvStub(50);
+    const failing = {
+      ...kv.kv,
+      delete: async (key: string) => {
+        if (key === legacyChangeNotificationPrefsKey(GONE)) throw new Error("KV unavailable");
+        return kv.kv.delete(key);
+      },
+    } as KVNamespace;
+    const result = await deleteAccountCascade(makeEnv(db, failing), GONE, mockLogger);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.residuals).toContain("account:change-notification-settings");
+      expect(result.data.residuals).toContain("account:user-row-retained-pending-residuals");
+    }
+  });
 
   it("withdraws every unused invite it sent, each with one audit row", async () => {
     const { db, raw, sent, untouched } = await seeded();

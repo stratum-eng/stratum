@@ -23,6 +23,7 @@
  *   their verdict and time only.
  */
 
+import { readLegacyPrefs } from "../services/change-notifications";
 import type { Env } from "../types";
 import { getUserNamespace } from "../types";
 import type { Logger } from "../utils/logger";
@@ -338,6 +339,27 @@ const SECTIONS: readonly SectionReader[] = [
         .bind(userId)
         .first<{ github_login: string; created_at: string }>();
       return row ? { githubLogin: row.github_login, connectedAt: row.created_at } : null;
+    },
+  },
+  {
+    // Which change emails are on (SI-344); null when never saved (both off).
+    key: "changeNotifications",
+    read: async ({ env, userId }) => {
+      const row = await env.DB.prepare(
+        "SELECT review_blocking, merged, updated_at FROM change_notification_prefs WHERE user_id = ?",
+      )
+        .bind(userId)
+        .first<{ review_blocking: number; merged: number; updated_at: string }>();
+      if (row) {
+        return {
+          reviewBlocking: row.review_blocking === 1,
+          merged: row.merged === 1,
+          updatedAt: row.updated_at,
+        };
+      }
+      // Saved before the settings moved to D1 (SI-354) and not changed since.
+      const legacy = await readLegacyPrefs(env.STATE, userId);
+      return legacy ? { ...legacy, updatedAt: null } : null;
     },
   },
   {

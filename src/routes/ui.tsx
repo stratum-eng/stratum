@@ -818,7 +818,7 @@ async function renderSettings(
     usageBannerFor(c, logger),
     githubConnectionView(c.env, user, logger),
     loadAdminOrgs(c.env.DB, user.id, logger),
-    getChangeNotificationPrefs(c.env.STATE, user.id, logger),
+    getChangeNotificationPrefs(c.env, user.id, logger),
   ]);
   // A notice about the action just taken outranks a listing's own failure —
   // the caller needs to know what their POST did first.
@@ -1537,7 +1537,7 @@ app.post("/settings/notifications", async (c) => {
   // Valueless checkboxes submit "on"; anything else, or nothing, is off.
   const on = (value: unknown) => typeof value === "string" && value === "on";
   const prefs = { reviewBlocking: on(form.review_blocking), merged: on(form.merged) };
-  const saved = await setChangeNotificationPrefs(c.env.STATE, access.user.id, prefs, logger);
+  const saved = await setChangeNotificationPrefs(c.env, access.user.id, prefs, logger);
   if (!saved) {
     // Show what they asked for, so pressing Save again retries it rather than
     // saving the old values back.

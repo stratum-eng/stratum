@@ -1,5 +1,6 @@
 import { deletePostHogPerson } from "../analytics/posthog-person";
 import { usageMeterName } from "../queue/usage-meter";
+import { legacyChangeNotificationPrefsKey } from "../services/change-notifications";
 import { forgetConnection } from "../services/github-pr-author";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";
@@ -593,6 +594,10 @@ export async function deleteProjectCascade(
     // while its change exists (SI-135), so one a delivery recorded between the
     // first pass and the changes' delete is caught here, and none can follow.
     await deleteByIdChunks(env.DB, "agent_reviews", "change_id", target.changeIds);
+    // Which change emails went out (SI-354). After the changes' delete: a claim
+    // is inserted only while its change exists, so one that landed first is
+    // removed here, and none can follow.
+    await deleteByIdChunks(env.DB, "change_notification_sent", "change_id", target.changeIds);
     // Unaffected by nameCollision: with no `project` column there is no way for
     // a row of another tenant's to be selected by name in the first place.
     for (const table of PROJECT_ID_ONLY_TABLES) {
@@ -770,6 +775,7 @@ export async function verifyProjectDeleted(
       ["agent_reviews", "change_id", target.changeIds],
       ["change_comments", "change_id", target.changeIds],
       ["change_reviews", "change_id", target.changeIds],
+      ["change_notification_sent", "change_id", target.changeIds],
       ["webhook_deliveries", "webhook_id", target.webhookIds],
       ["issue_comments", "issue_id", target.issueIds],
       ["issue_labels", "issue_id", target.issueIds],
@@ -1338,6 +1344,14 @@ export async function deleteAccountCascade(
     // The agent-signup request that created this account, if any, still names
     // the email address it was sent to (migration 058).
     await db.prepare("DELETE FROM agent_signups WHERE user_id = ?").bind(userId).run();
+    // The person's change email settings (SI-344, SI-354). The row references
+    // users(id); the older KV record, where one is left, goes with it.
+    await db.prepare("DELETE FROM change_notification_prefs WHERE user_id = ?").bind(userId).run();
+    try {
+      await env.STATE.delete(legacyChangeNotificationPrefsKey(userId));
+    } catch {
+      residuals.push("account:change-notification-settings");
+    }
     // The person's stored GitHub authorization (migration 086): a credential
     // for their GitHub account, which must not outlive the account here. The
     // token is revoked at GitHub where it can be, and the row removed either way.

@@ -12,6 +12,7 @@ import { Hono } from "hono";
 import { renderToString } from "hono/jsx/dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
 import { meExportRouter } from "../src/routes/me-export";
+import { legacyChangeNotificationPrefsKey } from "../src/services/change-notifications";
 import {
   accountExportStream,
   EXPORT_SECTION_KEYS,
@@ -250,6 +251,20 @@ async function seed(): Promise<void> {
     "2026-06-02T00:00:00.000Z",
     "2026-06-02T00:00:00.000Z",
   );
+
+  for (const [user, review, merged] of [
+    [ALICE, 1, 0],
+    [BOB, 0, 1],
+  ] as const) {
+    run(
+      `INSERT INTO change_notification_prefs (user_id, review_blocking, merged, updated_at)
+       VALUES (?, ?, ?, ?)`,
+      user,
+      review,
+      merged,
+      "2026-06-03T00:00:00.000Z",
+    );
+  }
 
   for (const [id, slug, owner] of [
     ["org_a", "alice-org", ALICE],
@@ -494,6 +509,11 @@ describe("GET /api/me/export", () => {
       githubLogin: "alice-gh",
       connectedAt: "2026-06-02T00:00:00.000Z",
     });
+    expect(file.changeNotifications).toEqual({
+      reviewBlocking: true,
+      merged: false,
+      updatedAt: "2026-06-03T00:00:00.000Z",
+    });
     expect(items("orgs")).toMatchObject([{ slug: "alice-org", role: "owner" }]);
     expect(items("teams")).toMatchObject([{ org: "alice-org", slug: "alice-team" }]);
     expect(items("projects")).toEqual([
@@ -639,6 +659,29 @@ describe("accountExportStream", () => {
     await expect(new Response(accountExportStream(env(), account, logger)).text()).rejects.toThrow(
       /recoveryCodes/,
     );
+  });
+
+  it("includes change email settings still kept in KV from before the move (SI-354)", async () => {
+    const account = await readExportAccount(db, ALICE);
+    if (!account) throw new Error("seeded account missing");
+    raw.prepare("DELETE FROM change_notification_prefs WHERE user_id = ?").run(ALICE);
+    await kv.put(
+      legacyChangeNotificationPrefsKey(ALICE),
+      JSON.stringify({ reviewBlocking: false, merged: true }),
+    );
+    const file = JSON.parse(
+      await new Response(accountExportStream(env(), account, logger)).text(),
+    ) as Record<string, unknown>;
+    expect(file.changeNotifications).toEqual({
+      reviewBlocking: false,
+      merged: true,
+      updatedAt: null,
+    });
+    await kv.delete(legacyChangeNotificationPrefsKey(ALICE));
+    const none = JSON.parse(
+      await new Response(accountExportStream(env(), account, logger)).text(),
+    ) as Record<string, unknown>;
+    expect(none.changeNotifications).toBeNull();
   });
 
   it("finds no account that is being deleted", async () => {

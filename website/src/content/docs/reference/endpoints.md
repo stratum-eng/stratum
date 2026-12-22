@@ -2271,15 +2271,19 @@ One JSON file with what Stratum holds about the caller's account, served with
 `Content-Disposition: attachment` and `Cache-Control: no-store`: the account,
 sign-in identities, sessions and passkeys (metadata only), recovery code
 counts, API tokens, agent tokens and connected applications (names, scopes and
-dates, never a token value or hash), the connected GitHub login, orgs and
+dates, never a token value or hash), the connected GitHub login, the change
+email settings, orgs and
 teams with roles, owned projects, changes and issues the caller opened, Useful
 and Wrong marks on AI review findings, and audit entries where the caller is
 the actor (action, subject and time; the detail is left out).
 
 Each list section is `{ "items": [...], "truncated": false }`, newest first,
-with at most 5,000 items; `truncated` is `true` when there were more. Two
+with at most 5,000 items; `truncated` is `true` when there were more. Three
 sections are single objects instead: `recoveryCodes` is `{ "total", "unused" }`,
-and `githubConnection` is `{ "githubLogin", "connectedAt" }` or `null`. Agent
+`githubConnection` is `{ "githubLogin", "connectedAt" }` or `null`, and
+`changeNotifications` is `{ "reviewBlocking", "merged", "updatedAt" }` or `null`
+(never saved: both off; `updatedAt` is `null` for settings saved before they
+moved to the database). Agent
 tokens carry name, model, description and creation date (they have no scope or
 last-used time of their own).
 
