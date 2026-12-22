@@ -6,12 +6,14 @@
  * - Plan (the default) prints each step and its exact payload: the Protect
  *   Main ruleset, built from production's with the staging App's id in place
  *   of production's and production's own ids left out; the policy entries
- *   (`scratchPolicyEntries`); and the staging import request. It only reads.
+ *   (`scratchPolicyEntries`); the "Block force pushes on main" ruleset
+ *   (`forcePushRuleset`, SI-400); and the staging import request. It only
+ *   reads.
  * - `--apply` makes the GitHub writes with the caller's own `gh` sign-in:
  *   commits the policy entries to a branch of the scratch repository and
- *   fast-forwards its `main` to that commit, then creates the ruleset. It
- *   prints the import command for the person to run with their staging token.
- *   A second `--apply` finds both in place and writes nothing.
+ *   fast-forwards its `main` to that commit, then creates the two rulesets.
+ *   It prints the import command for the person to run with their staging
+ *   token. A second `--apply` finds all three in place and writes nothing.
  *
  * Production is never written: the only call that names `stratum-eng/stratum`
  * is the GET of its Protect Main ruleset. `stratum-eng/stratum` as the scratch
@@ -27,6 +29,8 @@ import { isMap, isSeq, parseDocument } from "yaml";
 import {
   describeFailure,
   evaluationAppId,
+  FORCE_PUSH_RULESET,
+  forcePushRuleset,
   GH_PATH_RE,
   type GhRun,
   ghGet,
@@ -568,20 +572,21 @@ function fromBase64(encoded: string): string {
   return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
 }
 
-/** A ruleset named Protect Main on a repository, with its rules, or why not. */
-function readProtectMain(
+/** A ruleset of a repository by name, with its rules, or why not. */
+function readRuleset(
   deps: SetupDeps,
   repo: string,
+  name: string = RULESET_NAME,
 ): { ruleset?: Record<string, unknown>; missing?: true; error?: string } {
   const list = ghGet(deps, `repos/${repo}/rulesets?per_page=100`);
   if (list.status !== 200) return { error: describeFailure(list, `${repo}'s rulesets`) };
-  const found = asArray(list.body).find((item) => asObject(item)?.name === RULESET_NAME);
+  const found = asArray(list.body).find((item) => asObject(item)?.name === name);
   const id = asObject(found)?.id;
   if (typeof id !== "number") return { missing: true };
   const reply = ghGet(deps, `repos/${repo}/rulesets/${id}`);
   const ruleset = asObject(reply.body);
   if (reply.status !== 200 || !ruleset) {
-    return { error: describeFailure(reply, `${repo}'s ${RULESET_NAME} ruleset`) };
+    return { error: describeFailure(reply, `${repo}'s ${name} ruleset`) };
   }
   return { ruleset };
 }
@@ -666,7 +671,7 @@ export function runSetup(target: SetupTarget, deps: SetupDeps, apply: boolean): 
   }
 
   // Production's ruleset: the one read of production, a GET.
-  const prod = readProtectMain(deps, PRODUCTION_REPO);
+  const prod = readRuleset(deps, PRODUCTION_REPO);
   if (!prod.ruleset) {
     add(
       "fail",
@@ -732,7 +737,7 @@ export function runSetup(target: SetupTarget, deps: SetupDeps, apply: boolean): 
   const { ruleset, leftOut } = scratchRuleset(prod.ruleset, productionAppId, target.stagingAppId);
   const payload = JSON.stringify(ruleset, null, 2);
   const leftOutText = leftOut.length > 0 ? `; left out ${leftOut.join("; ")}` : "";
-  const scratch = readProtectMain(deps, repo);
+  const scratch = readRuleset(deps, repo);
   if (scratch.error) {
     add("fail", rulesetStep, scratch.error);
   } else if (scratch.ruleset) {
@@ -769,9 +774,62 @@ export function runSetup(target: SetupTarget, deps: SetupDeps, apply: boolean): 
     }
   }
 
+  // 3. The force-push block, in a ruleset of its own with no bypass (SI-400),
+  // as production has it after the cutover's step 4. Step 4 then finds it in
+  // place and only moves the App's bypass onto Protect Main.
+  const failedAbove = steps.some((step) => step.status === "fail");
+  placeForcePushRuleset(deps, repo, apply, policyReady, failedAbove, add);
+
   // The import comes last: never offered while a step above has failed.
   if (steps.some((step) => step.status === "fail")) return { steps };
   return { steps, importCommand: importCommand(target) };
+}
+
+function placeForcePushRuleset(
+  deps: SetupDeps,
+  repo: string,
+  apply: boolean,
+  policyReady: boolean,
+  failedAbove: boolean,
+  add: (status: StepStatus, step: string, detail: string, payload?: string) => void,
+): void {
+  const step = `${FORCE_PUSH_RULESET} ruleset on ${repo}`;
+  const planned = forcePushRuleset();
+  const payload = JSON.stringify(planned, null, 2);
+  const existing = readRuleset(deps, repo, FORCE_PUSH_RULESET);
+  if (existing.error) {
+    add("fail", step, existing.error);
+  } else if (existing.ruleset) {
+    const differences = rulesetDifferences(existing.ruleset, planned);
+    if (differences.length === 0) {
+      add("in place", step, "matches the plan: active on main, non_fast_forward only, no bypass");
+    } else {
+      add(
+        "fail",
+        step,
+        `a ${FORCE_PUSH_RULESET} ruleset is already there and differs from the plan: ${differences.join("; ")}. Make it match the payload below on its settings page, or delete it and run this again.`,
+        payload,
+      );
+    }
+  } else if (!apply) {
+    add(
+      "plan",
+      step,
+      "create it: it blocks force pushes on main for everyone, with an empty bypass list, so the App's bypass on Protect Main never covers a force push",
+      payload,
+    );
+  } else if (!policyReady) {
+    add("fail", step, "not created: the policy entries are not on main yet");
+  } else if (failedAbove) {
+    add("fail", step, "not created: a step above failed; fix it and run this again");
+  } else {
+    const created = ghSend(deps, "POST", `repos/${repo}/rulesets`, planned);
+    if (created.status === 201 || created.status === 200) {
+      add("done", step, "created: non_fast_forward on main, no bypass");
+    } else {
+      add("fail", step, describeFailure(created, "the ruleset", "create"), payload);
+    }
+  }
 }
 
 function applyPolicy(

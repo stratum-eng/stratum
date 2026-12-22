@@ -36,6 +36,29 @@ export const GITHUB_CHECK_WORKFLOWS = [
   ".github/workflows/security.yml",
 ] as const;
 
+/**
+ * The ruleset that blocks force pushes to `main` after step 4, on its own with
+ * an empty bypass list. A bypass covers every rule of its ruleset, so the
+ * block must not share Protect Main, whose bypass list holds the App from
+ * step 4 and a maintainer's team during a break-glass incident.
+ */
+export const FORCE_PUSH_RULESET = "Block force pushes on main";
+
+/** The body step 4, item 2 creates `FORCE_PUSH_RULESET` with. */
+export function forcePushRuleset(): Record<string, unknown> {
+  return {
+    name: FORCE_PUSH_RULESET,
+    target: "branch",
+    enforcement: "active",
+    bypass_actors: [],
+    conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+    rules: [{ type: "non_fast_forward" }],
+  };
+}
+
+/** Where step 4's force-push layout is written down, for the check's messages. */
+const STEP_4_DOC = "docs/developer/forge-mode-cutover.md, step 4";
+
 export const POINTS = [
   "preflight",
   "step-0",
@@ -1920,6 +1943,81 @@ async function step3(ctx: Context): Promise<void> {
   );
 }
 
+/** Whether a ruleset carries the `non_fast_forward` (block force pushes) rule. */
+export function blocksForcePushes(ruleset: Record<string, unknown>): boolean {
+  return asArray(ruleset.rules).some((rule) => field(rule, "type") === "non_fast_forward");
+}
+
+/**
+ * Step 4's force-push layout (SI-400): force pushes are blocked by a ruleset
+ * of their own, `FORCE_PUSH_RULESET`, active on main with an empty bypass
+ * list, and Protect Main carries no `non_fast_forward` rule, so neither the
+ * App's bypass nor a break-glass team's covers a force push.
+ */
+async function checkForcePushLayout(
+  ctx: Context,
+  protectMain: Record<string, unknown> | undefined,
+): Promise<void> {
+  const insideProtectMain = protectMain ? blocksForcePushes(protectMain) : false;
+  const check = `${FORCE_PUSH_RULESET} ruleset`;
+  const list = await ctx.read.gh(ctx.read.repoPath("/rulesets?per_page=100"));
+  const force = asArray(list.body).find((item) => field(item, "name") === FORCE_PUSH_RULESET);
+  const forceId = field(force, "id");
+  if (typeof forceId !== "number") {
+    ctx.emit(
+      "fail",
+      check,
+      list.status !== 200
+        ? describeFailure(list, "the rulesets")
+        : insideProtectMain
+          ? `not found: force pushes are blocked only inside Protect Main, where the App's bypass covers them. Create "${FORCE_PUSH_RULESET}" with an empty bypass list and take non_fast_forward out of Protect Main, as ${STEP_4_DOC}, items 2 and 3 say`
+          : `not found: nothing outside Protect Main's bypass blocks force pushes. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
+      "Step 4, item 2",
+    );
+  } else {
+    const reply = await ctx.read.gh(ctx.read.repoPath(`/rulesets/${forceId}`));
+    const rs = asObject(reply.body) ?? {};
+    const ruleTypes = asArray(rs.rules).map((rule) => field(rule, "type"));
+    const coversMain = rulesetCoversMain(rs);
+    const bypassSeen = Array.isArray(rs.bypass_actors);
+    const bypassCount = asArray(rs.bypass_actors).length;
+    const rest =
+      reply.status === 200 &&
+      rs.enforcement === "active" &&
+      ruleTypes.includes("non_fast_forward") &&
+      coversMain !== false;
+    const status: Status =
+      !rest || (bypassSeen && bypassCount > 0)
+        ? "fail"
+        : bypassSeen && coversMain === true
+          ? "pass"
+          : "by hand";
+    const unread = [
+      ...(coversMain === undefined ? [REF_PATTERN_UNREAD] : []),
+      ...(bypassSeen ? [] : [BYPASS_UNSEEN]),
+    ];
+    ctx.emit(
+      status,
+      check,
+      status === "pass"
+        ? "active on main, non_fast_forward, no bypass"
+        : status === "by hand"
+          ? `active${coversMain === true ? " on main" : ""}, non_fast_forward; ${unread.join("; ")}`
+          : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain === true ? "applies to main" : coversMain === false ? "does not apply to main" : "a ref pattern can't be read"}`,
+      "Step 4, item 2",
+    );
+  }
+  if (!protectMain) return;
+  ctx.emit(
+    insideProtectMain ? "fail" : "pass",
+    "Protect Main has no force-push rule",
+    insideProtectMain
+      ? `Protect Main carries non_fast_forward, and its App bypass covers every rule in it. Take the rule out of Protect Main so only "${FORCE_PUSH_RULESET}" holds it, as ${STEP_4_DOC}, item 3 says`
+      : `no non_fast_forward rule, so the App's bypass does not cover force pushes`,
+    "Step 4, item 3",
+  );
+}
+
 async function step4(ctx: Context): Promise<void> {
   const source = "Step 4 Check";
   const rules = await ctx.read.gh(ctx.read.repoPath("/rules/branches/main"));
@@ -1953,49 +2051,7 @@ async function step4(ctx: Context): Promise<void> {
   if (rules.status === 200) {
     await checkUpdateRulesets(ctx, rules.body, id, { kind: "app", appId }, source);
   }
-  const list = await ctx.read.gh(ctx.read.repoPath("/rulesets?per_page=100"));
-  const force = asArray(list.body).find((item) => field(item, "name") === "Block force pushes");
-  const forceId = field(force, "id");
-  if (typeof forceId !== "number") {
-    ctx.emit(
-      "fail",
-      "Block force pushes ruleset",
-      list.status === 200 ? "not found" : describeFailure(list, "the rulesets"),
-      "Step 4, item 3",
-    );
-  } else {
-    const reply = await ctx.read.gh(ctx.read.repoPath(`/rulesets/${forceId}`));
-    const rs = asObject(reply.body) ?? {};
-    const ruleTypes = asArray(rs.rules).map((rule) => field(rule, "type"));
-    const coversMain = rulesetCoversMain(rs);
-    const bypassSeen = Array.isArray(rs.bypass_actors);
-    const bypassCount = asArray(rs.bypass_actors).length;
-    const rest =
-      reply.status === 200 &&
-      rs.enforcement === "active" &&
-      ruleTypes.includes("non_fast_forward") &&
-      coversMain !== false;
-    const status: Status =
-      !rest || (bypassSeen && bypassCount > 0)
-        ? "fail"
-        : bypassSeen && coversMain === true
-          ? "pass"
-          : "by hand";
-    const unread = [
-      ...(coversMain === undefined ? [REF_PATTERN_UNREAD] : []),
-      ...(bypassSeen ? [] : [BYPASS_UNSEEN]),
-    ];
-    ctx.emit(
-      status,
-      "Block force pushes ruleset",
-      status === "pass"
-        ? "active on main, non_fast_forward, no bypass"
-        : status === "by hand"
-          ? `active${coversMain === true ? " on main" : ""}, non_fast_forward; ${unread.join("; ")}`
-          : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain === true ? "applies to main" : coversMain === false ? "does not apply to main" : "a ref pattern can't be read"}`,
-      "Step 4, item 3",
-    );
-  }
+  await checkForcePushLayout(ctx, ruleset);
   ctx.emit(
     "by hand",
     "App id",
@@ -2005,7 +2061,7 @@ async function step4(ctx: Context): Promise<void> {
   ctx.emit(
     "by hand",
     "Break-glass runbook",
-    'its "exact branch-lock exception" item names the new arrangement',
+    'its section "Our mirror: stratum-eng/stratum" still matches these rulesets, ids and team',
     "Step 4, item 4",
   );
   ctx.emit("to do", "The App can push", "proven by the first mirror push, in step 7", source);

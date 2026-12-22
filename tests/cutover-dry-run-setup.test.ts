@@ -2,7 +2,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { type GhRun, PRODUCTION_REPO, policyEntries } from "../scripts/cutover-check";
+import {
+  FORCE_PUSH_RULESET,
+  forcePushRuleset,
+  type GhRun,
+  PRODUCTION_REPO,
+  policyEntries,
+} from "../scripts/cutover-check";
 import {
   importCommand,
   POLICY_BRANCH,
@@ -452,6 +458,8 @@ describe("plan mode", () => {
     expect(text).toMatch(/^\[plan\] {5}Protect Main ruleset on /m);
     expect(text).toContain(`"integration_id": ${STAGING_APP}`);
     expect(text).not.toContain(String(PROD_APP));
+    expect(text).toMatch(/^\[plan\] {5}Block force pushes on main ruleset on /m);
+    expect(text).toContain(JSON.stringify(forcePushRuleset(), null, 2));
     expect(text).toContain("/api/projects/$PROJECT/import");
     expect(text).toContain("Run this again with --apply");
     expect(text).not.toContain(TOKEN);
@@ -489,10 +497,14 @@ describe("--apply", () => {
       `PUT repos/${SCRATCH}/contents/.stratum/policy.yaml`,
       `PATCH repos/${SCRATCH}/git/refs/heads/main`,
       `POST repos/${SCRATCH}/rulesets`,
+      `POST repos/${SCRATCH}/rulesets`,
     ]);
     expect(first.output).toMatch(/^\[done\] {5}Policy entries in .*fast-forwarded main/m);
     expect(first.output).toMatch(
       /^\[done\] {5}Protect Main ruleset on .*: created, with App 902461/m,
+    );
+    expect(first.output).toMatch(
+      /^\[done\] {5}Block force pushes on main ruleset on .*: created: non_fast_forward on main, no bypass/m,
     );
     expect(first.output).toContain("/api/projects/@scratch/stratum-dry-run/import");
     expect(first.output).not.toContain("Run this again with --apply");
@@ -506,9 +518,12 @@ describe("--apply", () => {
     expect(main?.sha).toBe(state.branches.get(POLICY_BRANCH)?.sha);
     expect(policyInPlace(main?.policy, POLICY)).toBe(true);
     expect(main?.policy).toContain("strategy: squash");
-    expect(state.rulesets).toHaveLength(1);
+    expect(state.rulesets).toHaveLength(2);
     expect(JSON.stringify(state.rulesets[0])).toContain(`"integration_id":${STAGING_APP}`);
     expect(JSON.stringify(state.rulesets[0])).not.toContain(String(PROD_APP));
+    // The force-push block in a ruleset of its own, which nobody may bypass.
+    const { id: _forceId, ...force } = state.rulesets[1] as Record<string, unknown>;
+    expect(force).toEqual(forcePushRuleset());
 
     state.calls = [];
     const second = runSetupCommand(APPLY, deps(state));
@@ -518,7 +533,10 @@ describe("--apply", () => {
     expect(second.output).toMatch(
       /^\[in place\] Protect Main ruleset on .*: matches the plan, and stratum\/evaluation is posted by App 902461/m,
     );
-    expect(state.rulesets).toHaveLength(1);
+    expect(second.output).toMatch(
+      /^\[in place\] Block force pushes on main ruleset on .*: matches the plan/m,
+    );
+    expect(state.rulesets).toHaveLength(2);
     for (const text of [first.output, second.output]) expect(text).not.toContain(TOKEN);
   });
 
@@ -530,6 +548,7 @@ describe("--apply", () => {
     expect(outcome.code).toBe(0);
     expect(writes(state)).toEqual([
       `PATCH repos/${SCRATCH}/git/refs/heads/main`,
+      `POST repos/${SCRATCH}/rulesets`,
       `POST repos/${SCRATCH}/rulesets`,
     ]);
     expect(state.branches.get("main")?.sha).toBe("d".repeat(40));
@@ -544,6 +563,9 @@ describe("--apply", () => {
     expect(outcome.output).toMatch(/branch cutover-dry-run-policy is already there without/);
     expect(outcome.output).toMatch(
       /Protect Main ruleset on .*: not created: the policy entries are not on main/,
+    );
+    expect(outcome.output).toMatch(
+      /Block force pushes on main ruleset on .*: not created: the policy entries are not on main/,
     );
   });
 
@@ -584,6 +606,9 @@ describe("--apply", () => {
     expect(writes(state)).toEqual([]);
     expect(outcome.output).toMatch(
       /already there and differs from the plan: .*stratum\/evaluation is posted by App 1234, planned App 902461/,
+    );
+    expect(outcome.output).toMatch(
+      /Block force pushes on main ruleset on .*: not created: a step above failed/,
     );
     expect(outcome.output).not.toMatch(/curl/);
   });
@@ -644,6 +669,7 @@ describe("an existing scratch Protect Main", () => {
       policy: patchScratchPolicy(OLD_SCRATCH_POLICY, POLICY),
     });
     state.rulesets.push({ ...ruleset, id: 77 });
+    state.rulesets.push({ ...forcePushRuleset(), id: 78, current_user_can_bypass: "never" });
     return state;
   }
 
@@ -671,7 +697,7 @@ describe("an existing scratch Protect Main", () => {
       // No import offered while the ruleset is wrong.
       expect(outcome.output).not.toMatch(/curl/);
     }
-    expect(state.rulesets).toHaveLength(1);
+    expect(state.rulesets).toHaveLength(2);
   }
 
   it("counts an identical ruleset as in place, whatever GitHub adds or reorders", () => {
@@ -807,5 +833,62 @@ describe("an existing scratch Protect Main", () => {
     const { rules: _, ...bare } = asGitHubSends(planned());
     expect(rulesetDifferences(bare, planned())).toEqual(["GitHub's reply has no rules list"]);
     expectFail(withRuleset(bare), /GitHub's reply has no rules list/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The force-push ruleset (SI-400)
+// ---------------------------------------------------------------------------
+
+describe("the scratch force-push ruleset", () => {
+  const APPLY = [...BASE, "--project", "@scratch/stratum-dry-run", "--apply"];
+
+  function ready(): Fake {
+    const state = fake();
+    state.branches.set("main", {
+      sha: "a".repeat(40),
+      policy: patchScratchPolicy(OLD_SCRATCH_POLICY, POLICY),
+    });
+    state.rulesets.push({
+      ...scratchRuleset(productionRuleset(), PROD_APP, STAGING_APP).ruleset,
+      id: 77,
+    });
+    return state;
+  }
+
+  it("is created alone when Protect Main is already in place", () => {
+    const state = ready();
+    const outcome = runSetupCommand(APPLY, deps(state));
+    expect(outcome.code).toBe(0);
+    everyCallIsSafe(state);
+    expect(writes(state)).toEqual([`POST repos/${SCRATCH}/rulesets`]);
+    const body = JSON.parse(state.calls.find((c) => c.args.includes("POST"))?.input ?? "{}");
+    expect(body).toEqual(forcePushRuleset());
+    expect(body.name).toBe(FORCE_PUSH_RULESET);
+    expect(body.bypass_actors).toEqual([]);
+  });
+
+  it("fails, with no import and no write, when one is there with a bypass actor or other rules", () => {
+    for (const change of [
+      {
+        bypass_actors: [
+          { actor_id: STAGING_APP, actor_type: "Integration", bypass_mode: "always" },
+        ],
+      },
+      { rules: [{ type: "non_fast_forward" }, { type: "update" }] },
+    ]) {
+      const state = ready();
+      state.rulesets.push({ ...forcePushRuleset(), ...change, id: 78 });
+      for (const args of [APPLY, BASE]) {
+        state.calls = [];
+        const outcome = runSetupCommand(args, deps(state));
+        expect(outcome.code).toBe(1);
+        expect(writes(state)).toEqual([]);
+        expect(outcome.output).toMatch(
+          /^\[fail\] {5}Block force pushes on main ruleset on .*: a Block force pushes on main ruleset is already there and differs from the plan: /m,
+        );
+        expect(outcome.output).not.toMatch(/curl/);
+      }
+    }
   });
 });
