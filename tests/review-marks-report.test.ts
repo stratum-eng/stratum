@@ -486,7 +486,8 @@ describe("reportReviewMarks", () => {
 
   it("reads what it can of older and odd rows", async () => {
     const { env, kv } = makeEnv();
-    // A change from before project ids, named by its project's path.
+    // A change from before project ids, named only by its project's path: a
+    // name can't prove whose project it is, so it is counted and not shown.
     await addRun(env.DB, {
       id: "evl_legacy",
       changeId: "chg_legacy",
@@ -511,11 +512,10 @@ describe("reportReviewMarks", () => {
     await mark(kv, { changeId: "chg_a", key: "not-a-finding", verdict: "wrong" });
 
     const outcome = await reportReviewMarks(env, logger, MONDAY);
-    expect(outcome).toMatchObject({ status: "reported", useful: 3, wrong: 1, hidden: 0 });
+    expect(outcome).toMatchObject({ status: "reported", useful: 3, wrong: 1, hidden: 1 });
     const body = (await postedComments(env)).bodies[0] as string;
-    expect(body).toContain(
-      "- `@other/lib` · [chg_legacy](https://app.example.test/changes/chg_legacy) · lib/y\\.ts · minor · `@cf/zai-org/glm-5.3`: No line here",
-    );
+    expect(body).not.toContain("chg_legacy");
+    expect(body).not.toContain("lib/y");
     expect(body.match(/the finding could not be read/g)).toHaveLength(3);
   });
 

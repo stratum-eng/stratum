@@ -728,3 +728,36 @@ describe("listing votes across changes", () => {
     ).toBeUndefined();
   });
 });
+
+describe("a mark's note read after listing (SI-386)", () => {
+  it("is left out when the vote was cast again since it was listed", async () => {
+    const kv = makeFakeKV() as unknown as KVNamespace;
+    const voter = { type: "user" as const, id: "usr_1" };
+    const listed = await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.0",
+      voter,
+      verdict: "wrong",
+      note: "not a bug",
+      model: null,
+      verify: false,
+      now: new Date("2026-12-10T00:00:00.000Z"),
+    });
+    if (listed === null) throw new Error("expected a vote");
+    const asListed = { changeId: "chg_1", ...listed };
+    expect(await readFeedbackNote(kv, asListed)).toBe("not a bug");
+
+    await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.0",
+      voter,
+      verdict: "useful",
+      note: "on second thought",
+      model: null,
+      verify: false,
+      now: new Date("2026-12-11T00:00:00.000Z"),
+    });
+    expect(await readFeedbackNote(kv, asListed)).toBeUndefined();
+    expect(await readFeedbackNote(kv, { ...asListed, verdict: "useful" })).toBeUndefined();
+  });
+});

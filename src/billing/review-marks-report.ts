@@ -42,7 +42,7 @@ import {
   parseFindingKey,
   readFeedbackNote,
 } from "../storage/review-feedback";
-import { getProject, getProjectById } from "../storage/state";
+import { getProjectById } from "../storage/state";
 import type { Change, Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { reportWeek } from "./review-cost-report";
@@ -357,14 +357,15 @@ async function changeProject(
   change: Change,
   cache: Map<string, ProjectEntry | null>,
 ): Promise<ProjectEntry | null> {
-  const key = change.projectId ?? `name:${change.project}`;
+  // A change from before project ids names its project only by name, and two
+  // projects can share one, so it can't prove whose it is: it is counted and
+  // never shown, like a change that no longer exists.
+  if (change.projectId === undefined) return null;
+  const key = change.projectId;
   if (cache.has(key)) return cache.get(key) ?? null;
   let project: ProjectEntry | null = null;
   try {
-    const found =
-      change.projectId !== undefined
-        ? await getProjectById(env.STATE, change.projectId, logger)
-        : await getProject(env.STATE, change.project, logger);
+    const found = await getProjectById(env.STATE, change.projectId, logger);
     project = found.success ? found.data : null;
   } catch {
     project = null;
