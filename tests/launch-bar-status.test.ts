@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   bareModel,
   type FetchLike,
+  INFORMATION_NOTE,
   isCostReportComment,
   launchBarStatus,
-  PRECISION_NOTE,
   type ProductionRead,
   parseCostReportComment,
   parseLaunchBarRuns,
@@ -30,9 +30,11 @@ import {
   launchBarRunsHeader,
 } from "./review-eval/launch-bar-record";
 
-// The launch bar page (SI-321): recall and both cost figures in one table.
+// The launch bar page (SI-321): both cost figures in one table, with recall and
+// precision for information (SI-413: recall is not a launch bar).
 
-const BARS: LaunchBarThresholds = { minBarRecallPlaced: 0.83, maxMedianDollarsPerReview: 0.06 };
+const BARS: LaunchBarThresholds = { maxMedianDollarsPerReview: 0.06 };
+const INFO = "for information, not a launch bar";
 const LUNA = "openai/gpt-5.6-luna";
 const SCOUT = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const WEEK = { start: "2026-12-07", last: "2026-12-13" };
@@ -146,6 +148,15 @@ describe("the recorded runs", () => {
     expect(none?.recallText).toBe("no bar cases");
   });
 
+  it("reads a history whose header still names the old Recall bar column", () => {
+    const legacy = launchBarRunsHeader().replace("| Recall (info) |", "| Recall bar |");
+    expect(legacy).not.toBe(launchBarRunsHeader());
+    const row =
+      "| 2026-12-22 | 28f4d72596c2 | workers-ai m | job | 3 | 0.12 (3.0 of 25) | $0.0044 | $0.0058 | fail | pass |";
+    const runs = parseLaunchBarRuns(`${legacy}${row}\n${recordedRow()}\n`);
+    expect(runs.map((run) => run.recallText)).toEqual(["0.12 (3.0 of 25)", "0.92 (11.0 of 12)"]);
+  });
+
   it("skips rows with the wrong number of cells and tables before the header", () => {
     const text = `| A | B |\n|---|---|\n| 1 | 2 |\n${runsFile("| 2026-12-18 | short |", recordedRow())}`;
     expect(parseLaunchBarRuns(text)).toHaveLength(1);
@@ -205,33 +216,36 @@ describe("the launch bar status", () => {
       production: { status: "unknown", why: "no token" },
       thresholds: BARS,
     });
-    expect(status.summary).toContain("recall: not recorded");
+    expect(status.summary).toEqual(["cost: unknown"]);
     expect(status.rows.map((row) => [row.bar, row.from, row.figure, row.outcome])).toEqual([
-      ["recall", "eval", "not recorded", "unknown"],
+      ["recall", "eval", "not recorded", "info"],
       ["cost", "eval", "not recorded", "unknown"],
       ["cost", "production", "unknown (no token)", "unknown"],
     ]);
     expect(status.costOfRecord).toBe("unknown");
     const text = renderLaunchBarStatus(status, BARS);
-    expect(text).toContain("recall at least 0.83 placed, median under $0.06 per review");
-    expect(text).toContain("recall: not recorded");
+    expect(text).toContain(
+      `Launch bar, from tests/review-eval/launch-bar.json: median under $0.06 per review. Recall and precision are ${INFO}.`,
+    );
+    expect(text).toContain("not recorded");
+    expect(text).not.toMatch(/^recall:/m);
     expect(text).toContain("unknown (no token)");
   });
 
-  it("passes both bars on a passing run and a production median under the bar", () => {
+  it("passes the cost bar on a production median under the bar, recall for information", () => {
     const status = launchBarStatus({
       runs: parseLaunchBarRuns(runsFile(recordedRow())),
       production: readFrom(reportComment(costRows(UNDER_BAR))),
       thresholds: BARS,
     });
-    expect(status.rows.map((row) => row.outcome)).toEqual(["pass", "pass", "pass"]);
-    expect(status.summary).toEqual(["recall: pass", "cost: pass (production)"]);
+    expect(status.rows.map((row) => row.outcome)).toEqual(["info", "pass", "pass"]);
+    expect(status.summary).toEqual(["cost: pass (production)"]);
     expect(status.costOfRecord).toBe("production");
     expect(status.notes).toEqual([]);
     const production = status.rows[2];
     expect(production?.from).toBe(`production 2026-12-07 to 2026-12-13, ${LUNA}`);
     expect(production?.figure).toBe("median $0.01, 90th percentile $0.03, 10 reviews");
-    expect(status.rows[0]?.needed).toBe("at least 0.83 placed");
+    expect(status.rows[0]?.needed).toBe(INFO);
   });
 
   it("fails the cost bar on a production median over $0.06", () => {
@@ -242,7 +256,7 @@ describe("the launch bar status", () => {
     });
     expect(status.rows[1]?.outcome).toBe("pass");
     expect(status.rows[2]?.outcome).toBe("fail");
-    expect(status.summary).toEqual(["recall: pass", "cost: fail (production)"]);
+    expect(status.summary).toEqual(["cost: fail (production)"]);
   });
 
   it("shows a model mismatch between the eval and production, and judges on the eval", () => {
@@ -252,7 +266,7 @@ describe("the launch bar status", () => {
       thresholds: BARS,
     });
     expect(status.costOfRecord).toBe("eval");
-    expect(status.summary).toEqual(["recall: pass", "cost: pass (eval)"]);
+    expect(status.summary).toEqual(["cost: pass (eval)"]);
     expect(status.notes.join("\n")).toContain(
       `Model mismatch: the eval ran workers-ai ${SCOUT}; production ran ${LUNA}.`,
     );
@@ -281,21 +295,22 @@ describe("the launch bar status", () => {
     const status = launchBarStatus({
       runs: parseLaunchBarRuns(runsFile(recordedRow({ found: 10 }))),
       production: { status: "unknown", why: "no token" },
-      thresholds: { minBarRecallPlaced: 0.9, maxMedianDollarsPerReview: 0.01 },
+      thresholds: { maxMedianDollarsPerReview: 0.01 },
     });
-    expect(status.rows.map((row) => row.outcome)).toEqual(["fail", "fail", "unknown"]);
+    expect(status.rows.map((row) => row.outcome)).toEqual(["info", "fail", "unknown"]);
     expect(status.notes).toEqual([
       "The cost bar of record is unknown until production is read; the eval row stands in.",
     ]);
   });
 
-  it("leaves recall unknown when bar cases were left out, and cost unknown with no price", () => {
+  it("shows recall with left-out bar cases for information, and cost unknown with no price", () => {
     const status = launchBarStatus({
       runs: parseLaunchBarRuns(runsFile(recordedRow({ missing: 1, medianDollars: undefined }))),
       production: readFrom(reportComment([])),
       thresholds: BARS,
     });
-    expect(status.rows.map((row) => row.outcome)).toEqual(["unknown", "unknown", "unknown"]);
+    expect(status.rows.map((row) => row.outcome)).toEqual(["info", "unknown", "unknown"]);
+    expect(status.rows[0]?.figure).toBe("0.92 (11.0 of 12, 1 bar cases left out)");
     expect(status.rows[1]?.figure).toBe("no price");
     expect(status.rows[2]?.figure).toBe("no review called a model that week");
     expect(status.costOfRecord).toBe("eval");
@@ -307,7 +322,39 @@ describe("the launch bar status", () => {
       production: readFrom(reportComment(costRows(UNDER_BAR))),
       thresholds: BARS,
     });
-    expect(status.summary).toEqual(["recall: not recorded", "cost: pass (production)"]);
+    expect(status.summary).toEqual(["cost: pass (production)"]);
+  });
+
+  it("passes on low recall and a median under $0.06, printing recall for information (SI-413)", () => {
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow({ found: 2 }))),
+      production: readFrom(reportComment(costRows(UNDER_BAR))),
+      thresholds: BARS,
+    });
+    expect(status.rows[0]).toMatchObject({
+      bar: "recall",
+      figure: "0.17 (2.0 of 12)",
+      needed: INFO,
+      outcome: "info",
+    });
+    expect(status.summary).toEqual(["cost: pass (production)"]);
+    const text = renderLaunchBarStatus(status, BARS);
+    expect(text).toMatch(
+      /^\| recall +\| eval .*\| 0\.17 \(2\.0 of 12\) +\| for information, not a launch bar \| info +\|$/m,
+    );
+    expect(text).not.toMatch(/\| fail +\|/);
+  });
+
+  it("fails on a median over $0.06 whatever recall is", () => {
+    for (const found of [2, 12]) {
+      const status = launchBarStatus({
+        runs: parseLaunchBarRuns(runsFile(recordedRow({ found }))),
+        production: readFrom(reportComment(costRows(OVER_BAR))),
+        thresholds: BARS,
+      });
+      expect(status.rows[0]?.outcome).toBe("info");
+      expect(status.summary).toEqual(["cost: fail (production)"]);
+    }
   });
 
   it("keeps a pipe in a cell from breaking the table", () => {
@@ -672,7 +719,7 @@ describe("production precision from the Useful and Wrong marks (SI-359)", () => 
       bar: "precision",
       from: `production 2026-11-16 to 2026-12-13 (4 weeks), ${LUNA} (30)`,
       figure: "80% useful (24 useful, 6 wrong, 30 marks)",
-      needed: "no bar yet (information)",
+      needed: INFO,
       outcome: "info",
     });
   });
@@ -767,16 +814,16 @@ describe("production precision from the Useful and Wrong marks (SI-359)", () => 
       thresholds: BARS,
     });
     expect(withMarks.rows).toEqual(without.rows);
-    expect(withMarks.summary).toEqual(["recall: pass", "cost: pass (production)"]);
+    expect(withMarks.summary).toEqual(["cost: pass (production)"]);
     expect(withMarks.notes).toEqual([]);
     expect(withMarks.precision.figure).toBe("88% useful (28 useful, 4 wrong, 32 marks)");
 
     const text = renderLaunchBarStatus(withMarks, BARS);
     const tableRows = text.split("\n").filter((line) => line.startsWith("| "));
     expect(tableRows.at(-1)).toMatch(/^\| precision \| production 2026-11-16 to 2026-12-13/);
-    expect(tableRows.at(-1)).toMatch(/\| no bar yet \(information\) \| info +\|$/);
-    expect(text).toContain(PRECISION_NOTE);
-    // The summary lines still name only the two bars.
+    expect(tableRows.at(-1)).toMatch(/\| for information, not a launch bar \| info +\|$/);
+    expect(text).toContain(INFORMATION_NOTE);
+    // The summary lines still name only the cost bar.
     expect(text).not.toMatch(/^precision:/m);
   });
 });

@@ -1,6 +1,8 @@
 /**
- * Where the launch stands (SI-321): the recall bar and the cost bar in one
- * table, so nobody has to read two places to see them.
+ * Where the launch stands (SI-321): the cost bar, with recall and precision
+ * beside it for information, in one table, so nobody has to read two places
+ * to see them. Cost is the only launch bar; recall stopped being one by
+ * product decision on Dec 22, 2026 (SI-413).
  *
  *   - Recall, and the eval's cost, come from the newest row of
  *     docs/developer/launch-bar-runs.md (written by `eval:review --record`).
@@ -14,17 +16,22 @@
  *     findings people marked Useful or Wrong, over the last four weekly
  *     reports (28 days). It is shown for information; no bar is set for it.
  *
- * Every bar is judged again here against tests/review-eval/launch-bar.json, so
- * a moved bar shows at once. The eval's cost is the bar of record only when
- * production has no figure for the eval's model.
+ * The cost bar is judged again here against tests/review-eval/launch-bar.json,
+ * so a moved bar shows at once. The eval's cost is the bar of record only when
+ * production has no figure for the eval's model. Recall and precision are
+ * shown for information and judge nothing.
  *
  * This module is pure apart from `readProductionCost`, which takes its `fetch`
  * as an argument. The CLI is scripts/launch-bar-status-run.ts.
  */
 import { REVIEW_COST_REPORT_TITLE } from "../src/billing/review-cost-report";
 import { SYSTEM_AUTHOR_ID } from "../src/storage/issues";
-import type { BarOutcome, LaunchBarThresholds } from "../tests/review-eval/launch-bar";
-import { LAUNCH_BAR_COLUMNS } from "../tests/review-eval/launch-bar-record";
+import {
+  type BarOutcome,
+  INFO_LABEL,
+  type LaunchBarThresholds,
+} from "../tests/review-eval/launch-bar";
+import { LAUNCH_BAR_COLUMNS, LEGACY_RECALL_COLUMN } from "../tests/review-eval/launch-bar-record";
 import { stratumBase } from "./release-stratum";
 
 // ---------------------------------------------------------------------------
@@ -39,7 +46,7 @@ export type RecordedRun = {
   recall: number | undefined;
   /** The recall cell as written, for the table. */
   recallText: string;
-  /** False when the run left out bar cases: recall then can't be judged. */
+  /** False when the run left out bar cases: recall is then on a subset. */
   recallComplete: boolean;
   /** Median dollars per review; undefined when the model has no price. */
   medianDollars: number | undefined;
@@ -68,18 +75,26 @@ function dollars(text: string): number | undefined {
 /**
  * The rows of launch-bar-runs.md, oldest first, read with the column layout
  * launch-bar-record.ts writes. Lines before the table's header, and rows with
- * another number of cells, are not runs.
+ * another number of cells, are not runs. A header that still names the
+ * "Recall bar" column, from before recall stopped being a launch bar, is read
+ * the same.
  */
 export function parseLaunchBarRuns(markdown: string): RecordedRun[] {
   const columns = LAUNCH_BAR_COLUMNS as readonly string[];
   const at = (name: (typeof LAUNCH_BAR_COLUMNS)[number]) => columns.indexOf(name);
+  const recallInfoAt = at("Recall (info)");
+  const isHeader = (cells: readonly string[]) =>
+    cells.length === columns.length &&
+    cells.every(
+      (cell, i) => cell === columns[i] || (i === recallInfoAt && cell === LEGACY_RECALL_COLUMN),
+    );
   const runs: RecordedRun[] = [];
   let inTable = false;
   for (const line of markdown.split(/\r?\n/)) {
     const cells = tableCells(line);
     if (cells === null) continue;
     if (!inTable) {
-      inTable = cells.length === columns.length && cells.every((cell, i) => cell === columns[i]);
+      inTable = isHeader(cells);
       continue;
     }
     if (cells.length !== columns.length || isSeparatorRow(cells)) continue;
@@ -464,15 +479,16 @@ export type StatusRow = {
   from: string;
   figure: string;
   needed: string;
-  /** `info` for a row shown with no bar to judge it against (precision, SI-359). */
+  /** `info` for a row shown with no bar to judge it against (recall, SI-413; precision, SI-359). */
   outcome: BarOutcome | "info";
 };
 
 export type LaunchBarStatus = {
+  /** The recall row (for information), then the eval and production cost rows. */
   rows: StatusRow[];
   /** Which cost row the cost bar is judged on: `eval`, `production`, or `unknown`. */
   costOfRecord: "eval" | "production" | "unknown";
-  /** One line per bar, the cost bar judged on its bar of record: `recall: pass`, `cost: pass (production)`. */
+  /** One line per launch bar, judged on its bar of record: `cost: pass (production)`. */
   summary: string[];
   /** Lines under the table: which cost row is the bar of record, and a model mismatch. */
   notes: string[];
@@ -483,9 +499,9 @@ export type LaunchBarStatus = {
   precision: StatusRow;
 };
 
-/** Said under the table, since no bar is set for precision yet. */
-export const PRECISION_NOTE =
-  "Precision is shown for information only: no bar is set for it yet, so it passes or fails nothing.";
+/** Said under the table: the rows that judge nothing. */
+export const INFORMATION_NOTE =
+  "Recall and precision are shown for information only: neither is a launch bar, so they pass or fail nothing.";
 
 /**
  * The model a reviewer label or report names, bare: `openai gpt-5.6-luna
@@ -540,7 +556,7 @@ function percent(part: number, whole: number): string {
  * percentage.
  */
 export function precisionRow(production: ProductionRead): StatusRow {
-  const needed = "no bar yet (information)";
+  const needed = INFO_LABEL;
   if (production.status === "unknown") {
     return {
       bar: "precision",
@@ -595,33 +611,18 @@ export function launchBarStatus(input: {
 }): LaunchBarStatus {
   const { thresholds, production } = input;
   const run = input.runs.at(-1);
-  const recallNeeded = `at least ${thresholds.minBarRecallPlaced.toFixed(2)} placed`;
   const costNeeded = `median under ${usd(thresholds.maxMedianDollarsPerReview)}`;
   const rows: StatusRow[] = [];
   const notes: string[] = [];
 
-  // Recall, from the eval.
-  if (run === undefined) {
-    rows.push({
-      bar: "recall",
-      from: "eval",
-      figure: "not recorded",
-      needed: recallNeeded,
-      outcome: "unknown",
-    });
-  } else {
-    let outcome: BarOutcome = "unknown";
-    if (run.recall !== undefined && run.recallComplete) {
-      outcome = run.recall >= thresholds.minBarRecallPlaced ? "pass" : "fail";
-    }
-    rows.push({
-      bar: "recall",
-      from: `eval ${run.date} ${run.commit}, ${run.reviewer}`,
-      figure: run.recallText,
-      needed: recallNeeded,
-      outcome,
-    });
-  }
+  // Recall, from the eval: for information, not a launch bar (SI-413).
+  rows.push({
+    bar: "recall",
+    from: run === undefined ? "eval" : `eval ${run.date} ${run.commit}, ${run.reviewer}`,
+    figure: run === undefined ? "not recorded" : run.recallText,
+    needed: INFO_LABEL,
+    outcome: "info",
+  });
 
   // Cost, from the eval.
   rows.push({
@@ -701,13 +702,9 @@ export function launchBarStatus(input: {
     }
   }
 
-  const recallRow = rows[0] as StatusRow;
   const recordRow =
     costOfRecord === "eval" ? rows[1] : costOfRecord === "production" ? rows[2] : undefined;
-  const summary = [
-    `recall: ${run === undefined ? "not recorded" : recallRow.outcome}`,
-    `cost: ${recordRow ? `${recordRow.outcome} (${costOfRecord})` : "unknown"}`,
-  ];
+  const summary = [`cost: ${recordRow ? `${recordRow.outcome} (${costOfRecord})` : "unknown"}`];
   return { rows, costOfRecord, summary, notes, precision: precisionRow(production) };
 }
 
@@ -734,7 +731,7 @@ export function renderLaunchBarStatus(
   const line = (cells: readonly string[]) =>
     `| ${cells.map((cell, i) => pad(cell.replace(/\|/g, "/"), widths[i] ?? 0)).join(" | ")} |`;
   return [
-    `Launch bars, from tests/review-eval/launch-bar.json: recall at least ${thresholds.minBarRecallPlaced.toFixed(2)} placed, median under ${usd(thresholds.maxMedianDollarsPerReview)} per review.`,
+    `Launch bar, from tests/review-eval/launch-bar.json: median under ${usd(thresholds.maxMedianDollarsPerReview)} per review. Recall and precision are ${INFO_LABEL}.`,
     "",
     line(header),
     line(widths.map((width) => "-".repeat(width))),
@@ -742,6 +739,6 @@ export function renderLaunchBarStatus(
     "",
     ...status.summary,
     ...status.notes,
-    PRECISION_NOTE,
+    INFORMATION_NOTE,
   ].join("\n");
 }

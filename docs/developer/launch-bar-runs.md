@@ -3,13 +3,14 @@
 One row per review eval run recorded with `npm run eval:review -- --launch-bar --record`
 (see [Review evals](review-evals.md)). Newest at the bottom; earlier rows are never rewritten.
 
-The launch bars, from `tests/review-eval/launch-bar.json`:
+The launch bar, from `tests/review-eval/launch-bar.json`, is cost only: a median under
+$0.06 per review. The bar reads `unknown` when the model has no price.
 
-- **Recall:** at least 83% of the bar set's expected findings placed at the right spot, the mean
-  of the rounds. The bar set is the #495 to #502 cases.
-- **Cost:** a median under $0.06 per review.
-
-A bar reads `unknown` when the run can't say: no price for the model, or bar cases left out.
+Recall is not a launch bar (product decision, Dec 22, 2026). It is still measured and recorded,
+for information: the share of the bar set's expected findings placed at the right spot, the mean
+of the rounds. The bar set is the #495 to #502 cases. The "Recall (info)" column held the
+recall bar's verdict while recall was a bar; rows recorded since read `info`, and earlier rows
+keep the verdict as recorded.
 
 Before asking for a run, run `npm run eval:review -- --launch-bar --estimate` with the run's flags
 less `--record`, and quote the low and high figures it prints. It calls no model.
@@ -43,6 +44,6 @@ is not in the summary lines under the table.
 
 ## Runs
 
-| Date | Commit | Reviewer | Budget | Repeats | Bar recall placed | Median $/review | Mean $/review | Recall bar | Cost bar |
+| Date | Commit | Reviewer | Budget | Repeats | Bar recall placed | Median $/review | Mean $/review | Recall (info) | Cost bar |
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-22 | 28f4d72596c2 | workers-ai openai/gpt-5.6-luna | reviewer job, 600 s per review (wrangler.toml production) | 3 | 0.12 (3.0 of 25; rounds 0.08 to 0.16) | $0.0044 | $0.0058 | fail | pass |

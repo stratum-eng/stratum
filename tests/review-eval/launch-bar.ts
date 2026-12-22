@@ -1,47 +1,47 @@
 /**
- * The launch bars (SI-217), as a pass or fail line under a run's summary:
- * review recall placed on the bar set (CodeRabbit's and PR-Agent's Dec 5
- * findings on #495 to #502) of at least 83%, that is 10 of 12, and a median
- * cost per review under $0.06. The thresholds live in launch-bar.json so a
- * change to the bar is a one-line diff a reviewer sees.
+ * The launch bar (SI-217), as a pass or fail line under a run's summary: a
+ * median cost per review under $0.06. The threshold lives in launch-bar.json
+ * so a change to the bar is a one-line diff a reviewer sees.
+ *
+ * Review recall placed on the bar set (CodeRabbit's and PR-Agent's Dec 5
+ * findings on #495 to #502) is no longer a launch bar (product decision,
+ * Dec 22, 2026, SI-413). It is still measured and printed, for information:
+ * it passes or fails nothing.
  */
 import thresholdsFile from "./launch-bar.json";
 
 export type LaunchBarThresholds = {
-  /** Least share of the bar set's expected findings placed, 0 to 1. */
-  minBarRecallPlaced: number;
   /** A review's median cost must be under this, in dollars. */
   maxMedianDollarsPerReview: number;
 };
 
 export const LAUNCH_BAR: LaunchBarThresholds = thresholdsFile;
 
-/** The cases the launch bar is set on: CodeRabbit's and PR-Agent's Dec 5 findings on #495 to #502. */
+/** The cases recall is measured on: CodeRabbit's and PR-Agent's Dec 5 findings on #495 to #502. */
 export const BAR_PRS: ReadonlySet<number> = new Set([495, 496, 497, 498, 499, 500, 501, 502]);
 
-/** Pass or fail, or `unknown` when the run can't say (no price, no bar cases). */
+/** Pass or fail, or `unknown` when the run can't say (no price). */
 export type BarOutcome = "pass" | "fail" | "unknown";
 
 export type LaunchBarVerdict = {
+  /** Bar-set recall placed, for information only: it is not a launch bar. */
   recall: {
-    outcome: BarOutcome;
     value?: number;
-    needed: number;
     found: number;
     expected: number;
-    /** Bar cases the run left out (`--case`): recall is then unknown, not judged on a subset. */
+    /** Bar cases the run left out (`--case`): the figure is then on a subset. */
     missing: number;
   };
   cost: { outcome: BarOutcome; value?: number; allowed: number };
-  /** Both bars pass. `unknown` on either counts as not met. */
+  /** The cost bar passes. `unknown` counts as not met. */
   met: boolean;
 };
 
 /**
  * The verdict for a run. `barFound` and `barExpected` are per round (the mean
- * when a run repeats); `barMissing` counts bar cases the run left out, and any
- * makes recall unknown, since a subset of the bar set can't meet a bar set on
- * all of it. `medianDollars` is undefined when the model has no price.
+ * when a run repeats); `barMissing` counts bar cases the run left out.
+ * `medianDollars` is undefined when the model has no price. Only the cost bar
+ * decides `met`; recall is carried for information.
  */
 export function launchBarVerdict(
   run: {
@@ -53,10 +53,6 @@ export function launchBarVerdict(
   thresholds: LaunchBarThresholds = LAUNCH_BAR,
 ): LaunchBarVerdict {
   const recallValue = run.barExpected > 0 ? run.barFound / run.barExpected : undefined;
-  let recallOutcome: BarOutcome = "unknown";
-  if (recallValue !== undefined && run.barMissing === 0) {
-    recallOutcome = recallValue >= thresholds.minBarRecallPlaced ? "pass" : "fail";
-  }
   const medianDollars =
     run.medianDollars !== undefined && Number.isFinite(run.medianDollars)
       ? run.medianDollars
@@ -67,9 +63,7 @@ export function launchBarVerdict(
   }
   return {
     recall: {
-      outcome: recallOutcome,
       ...(recallValue !== undefined ? { value: recallValue } : {}),
-      needed: thresholds.minBarRecallPlaced,
       found: run.barFound,
       expected: run.barExpected,
       missing: run.barMissing,
@@ -79,20 +73,23 @@ export function launchBarVerdict(
       ...(medianDollars !== undefined ? { value: medianDollars } : {}),
       allowed: thresholds.maxMedianDollarsPerReview,
     },
-    met: recallOutcome === "pass" && costOutcome === "pass",
+    met: costOutcome === "pass",
   };
 }
 
-/** The two lines printed under a run's summary. */
+/** Said beside a figure that is shown but judged against no bar: recall, and precision. */
+export const INFO_LABEL = "for information, not a launch bar";
+
+/** The two lines printed under a run's summary: recall for information, then the cost bar. */
 export function launchBarLines(verdict: LaunchBarVerdict): string[] {
   const { recall, cost } = verdict;
   let recallLine: string;
   if (recall.value === undefined) {
-    recallLine = `launch bar       recall: no bar cases (#495-#502) in this run, ${recall.needed.toFixed(2)} needed: UNKNOWN`;
-  } else if (recall.missing > 0) {
-    recallLine = `launch bar       recall: the run left out ${recall.missing} of the bar cases (#495-#502), ${recall.needed.toFixed(2)} needed on all of them: UNKNOWN`;
+    recallLine = `recall (info)    no bar cases (#495-#502) in this run, ${INFO_LABEL}`;
   } else {
-    recallLine = `launch bar       recall ${recall.value.toFixed(2)} of ${recall.needed.toFixed(2)} needed (${recall.found.toFixed(1)} of ${recall.expected} placed): ${recall.outcome.toUpperCase()}`;
+    const left =
+      recall.missing > 0 ? `; the run left out ${recall.missing} of the bar cases (#495-#502)` : "";
+    recallLine = `recall (info)    ${recall.value.toFixed(2)} (${recall.found.toFixed(1)} of ${recall.expected} placed${left}), ${INFO_LABEL}`;
   }
   const costLine =
     cost.value === undefined

@@ -166,41 +166,46 @@ in production. `--budget inline` is the old ceiling, 120 seconds a call (the gat
 `budgetMs` fields say which applied. Most cases still finish in a minute or two, but a slow one may
 now take up to 10 minutes, so a full three-round run can take longer than before.
 
-**Launch bars (SI-217).** Under the summary, every run (model or agent) prints the bar set, then one
-line for each launch bar, read from `tests/review-eval/launch-bar.json`:
+**Launch bar (SI-217).** The launch bar is cost only: a median under $0.06 per review, read from
+`tests/review-eval/launch-bar.json`. Recall stopped being a launch bar on Dec 22, 2026 (product
+decision, SI-413); it is still measured and printed, for information. Under the summary, every run
+(model or agent) prints the bar set, its recall for information, then the cost bar:
 
 ```
 bar set          9.3 of 12 placed on the #495-#502 cases (10.0 anywhere)
-launch bar       recall 0.78 of 0.83 needed (9.3 of 12 placed): FAIL
+recall (info)    0.78 (9.3 of 12 placed), for information, not a launch bar
 launch bar       median $0.011 of $0.060 allowed: PASS
 ```
 
-Recall is the bar set's findings placed at the right spot, the mean of the rounds, and passes at 83%
-or more (10 of 12). Cost passes when the median dollars per review is under $0.06. A model with no
-price prints "no price" and doesn't pass, and a run that left out any bar case (`--case`) says so
-rather than passing recall. Both verdicts are also in the results file under `launchBar`. With
-`--launch-bar`, the run exits 1 unless both pass, so a script can compare a model or prompt change
-against the bars; the results file is still written first. Moving a bar is a one-line change to
-`launch-bar.json`.
+Recall is the bar set's findings placed at the right spot, the mean of the rounds. It passes or fails
+nothing; a run that left out any bar case (`--case`) names them beside the figure. Cost passes when
+the median dollars per review is under $0.06. A model with no price prints "no price" and doesn't
+pass. The cost verdict and the recall figure are also in the results file under `launchBar`. With
+`--launch-bar`, the run exits 1 only when the cost bar doesn't pass, whatever recall is, so a script
+can compare a model or prompt change against the bar; the results file is still written first.
+Moving the bar is a one-line change to `launch-bar.json`.
 
 **Launch-bar history (SI-232).** Under the launch-bar lines, every run prints its row for
 [launch-bar-runs.md](launch-bar-runs.md): the date, commit, reviewer, budget, repeats, bar recall
 placed (with the range across rounds), the median and mean dollars per review ("no price" when the
-model has none) and each bar's pass, fail or unknown. Paste it in, or add `--record` and the run
+model has none), the "Recall (info)" column (`info` since Dec 22, 2026; earlier rows keep the recall
+bar's verdict as recorded) and the cost bar's pass, fail or unknown. Paste it in, or add `--record` and the run
 appends it to that file itself, creating the file with its header if it's missing and leaving
-earlier rows as they are. That file is where the trend toward the bars across models, prompts and
-budgets is read.
+earlier rows as they are. That file is where the trend against the cost bar, and recall for
+information, across models, prompts and budgets is read.
 
-**Launch bar status (SI-321).** `npm run launch-bar:status` prints the recall bar and both cost
-figures in one table: the newest row of [launch-bar-runs.md](launch-bar-runs.md), and the newest
-weekly AI review cost report from production, read through the Stratum API. Each is judged against
-`launch-bar.json` as it is now, and a model that differs between the eval and production is named.
+**Launch bar status (SI-321).** `npm run launch-bar:status` prints both cost figures in one table,
+with recall beside them for information, not as a launch bar: the newest row of
+[launch-bar-runs.md](launch-bar-runs.md), and the newest weekly AI review cost report from
+production, read through the Stratum API. Each cost figure is judged against `launch-bar.json` as it
+is now, and a model that differs between the eval and production is named. The summary under the
+table names the cost bar only.
 The production read needs a token that can read `@stratum/stratum`, in `STRATUM_API_TOKEN` or in a
 file only you can read, passed as `--token-file`. Without one the production row reads unknown and
 the eval rows still print. The token is only sent to an https `STRATUM_URL` with no user name,
 password, query or fragment; the read checks this itself, so any other base reads unknown with
 nothing sent. A last row gives production precision from the
-Useful and Wrong marks over the last 28 days, for information only, with no bar
+Useful and Wrong marks over the last 28 days, for information only, not a launch bar
 (see [Precision in production](launch-bar-runs.md#precision-in-production)).
 
 **Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
@@ -354,8 +359,8 @@ npm run eval:candidates -- --project @stratum/stratum --since 2026-12-01 --token
 - It writes one file per marked review run into `tests/review-eval/candidates/` (or `--out`). Each
   Useful finding becomes an `expected` entry (the reviewer must keep finding it); each Wrong finding
   becomes a `falseAlarms` entry, with the mark's note as `why`. `falseAlarms` is the suite's
-  "must not find": a reviewer that reports one again scores a false positive, and recall and the
-  launch-bar recall bar are unchanged. A finding marked both ways, or a Useful one with no line in
+  "must not find": a reviewer that reports one again scores a false positive, and recall, including
+  the bar set's recall shown for information, is unchanged. A finding marked both ways, or a Useful one with no line in
   the diff, is skipped and listed.
 - Notes, finding text, titles and descriptions have anything that looks like a token or an email
   address replaced with `[removed]`. The diff is copied as it is, so a run whose diff holds anything
@@ -438,6 +443,10 @@ anchored at its file and new-side lines, `shouldPass: false` when anything is `m
 `tests/review-eval.test.ts` checks every case file's shape, and that `shouldPass` follows the rule.
 
 ## Results
+
+Where these results speak of "the launch bar" as a recall figure (10 of the 12 bar-set findings),
+they were written while recall was a launch bar. Since Dec 22, 2026 the launch bar is cost only
+(product decision); the recall figures below stand as measured, for information.
 
 Rows before the judge fix on Dec 6 (the 5-line tolerance, and every unmatched finding a false
 positive) were scored under the old rules and are single runs.
