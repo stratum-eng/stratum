@@ -928,7 +928,7 @@ describe("POST /:name/commit-parts", () => {
   });
 
   it("answers a bare 500 when the part cannot be stored", async () => {
-    faults.sql = (sql) => sql.includes("commit_upload_parts");
+    faults.sql = (sql) => sql.includes("INSERT OR IGNORE INTO commit_upload_parts");
     const res = await part({});
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Internal error" });
