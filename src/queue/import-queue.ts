@@ -817,7 +817,9 @@ async function processSyncJob(
     // The D1 claim decides (SI-377): it is refreshed when it is this job's, or
     // taken when it is gone or dead. A live claim of another job is left alone
     // and this job runs as it always did; it releases only its own claim when
-    // it ends, so the other sync's claim stays in place.
+    // it ends, so the other sync's claim stays in place. The status shown to
+    // users belongs to the claim's holder, so a job without the claim leaves
+    // it alone here too, as `endSync` does when the job ends.
     const claim = await claimSync(env.DB, namespace, slug, importId, logger);
     if (claim === "held") {
       logger.warn("Sync job started while another sync holds the claim", {
@@ -825,8 +827,9 @@ async function processSyncJob(
         namespace,
         slug,
       });
+    } else {
+      await setSyncInProgress(env.STATE, namespace, slug, logger, importId);
     }
-    await setSyncInProgress(env.STATE, namespace, slug, logger, importId);
 
     // Forge mode (#417), checked again HERE and not only where the job was
     // queued: an admin can enable the mirror between the two, and this job
