@@ -7,6 +7,7 @@ import {
   mintFactorsOf,
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
+import { notifySecurityEvent } from "../services/security-notices";
 import {
   describeTokenBindings,
   parseBindingRequest,
@@ -222,6 +223,7 @@ app.post("/me/rotate-token", async (c) => {
     actorType: "user",
     actorId: userId,
   });
+  await notifySecurityEvent(c, logger, userId, { kind: "account_key" });
 
   // The old key is invalid as of this response; the new one is shown once.
   return ok({ token: result.data });
@@ -405,6 +407,17 @@ app.post("/me/tokens", async (c) => {
           binding: { ...result.data.token.binding, label: resolvedBinding.data.label },
         }
       : result.data.token;
+
+  // SI-387: the owner hears about every new token, from wherever it came.
+  await notifySecurityEvent(c, logger, access.userId, {
+    kind: "api_token",
+    tokenName: result.data.token.name,
+    scope: result.data.token.scope,
+    ...(result.data.token.expiresAt !== undefined
+      ? { expiresAt: result.data.token.expiresAt }
+      : {}),
+    ...(resolvedBinding.data !== null ? { limitedTo: resolvedBinding.data.label } : {}),
+  });
 
   // The plaintext exists nowhere else after this response, so it must not be
   // cached anywhere on the way back.

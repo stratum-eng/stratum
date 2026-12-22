@@ -270,6 +270,27 @@ export const SecurityPage: FC<SecurityPageProps> = ({
       </div>
     )}
 
+    <div class="card" id="security-emails">
+      <h2>Security emails</h2>
+      <p class="settings-help">
+        Stratum emails your account's address when someone, you included, does any of these on your
+        account. These emails are sent for every account and cannot be turned off.
+      </p>
+      <ul class="settings-help">
+        <li>An API token is created, or the account API key is replaced.</li>
+        <li>An application or agent is connected over OAuth, such as an MCP client.</li>
+        <li>A passkey is added or removed.</li>
+        <li>Two-factor sign-in is turned off by removing the last passkey.</li>
+        <li>New recovery codes are generated.</li>
+      </ul>
+      <p class="settings-help">
+        Each email says what happened, when (UTC), and the country and browser it came from when
+        known, and links to the page where you can revoke it. It never contains a token, a recovery
+        code or an IP address. At most one email of each kind is sent every 10 minutes; the next one
+        says how many more happened in between.
+      </p>
+    </div>
+
     <div class="card" id="sessions">
       <h2>Sessions</h2>
       <p class="settings-help">

@@ -870,3 +870,272 @@ Your code management platform`;
 
   return { subject, text, html: wrapEmail({ title: subject, body }) };
 }
+
+/**
+ * What a security notice (SI-387) is about. Each kind is rate-limited on its
+ * own, and every value in it is either the account owner's own label (a token
+ * or passkey name), a client's self-reported name, or a fixed vocabulary. None
+ * is ever a secret: a notice names a credential, it never carries one.
+ */
+export type SecurityNoticeEvent =
+  | {
+      kind: "api_token";
+      /** The token's name, as its creator typed it. */
+      tokenName: string;
+      /** `read` or `read_write`. */
+      scope: string;
+      /** ISO time it expires; absent when it never does. */
+      expiresAt?: string;
+      /** The one project or org it is limited to, when it is (#323). */
+      limitedTo?: string;
+    }
+  | { kind: "account_key" }
+  | {
+      kind: "oauth_app";
+      /** The client's self-registered name: free text chosen by whoever registered it. */
+      clientName: string;
+      /** The space-separated scopes the user allowed. */
+      scope: string;
+      /** True when it acts as one of the user's agents rather than as the user. */
+      asAgent?: boolean;
+    }
+  | { kind: "passkey_added"; passkeyName: string }
+  | { kind: "passkey_removed"; passkeyName?: string }
+  | { kind: "two_factor_off"; passkeyName?: string }
+  | { kind: "recovery_codes" };
+
+export type SecurityNoticeKind = SecurityNoticeEvent["kind"];
+
+/** The browser families a notice may name. Anything else reads as "Other". */
+export const SECURITY_NOTICE_BROWSERS = ["Chrome", "Edge", "Firefox", "Safari", "Other"] as const;
+export type SecurityNoticeBrowser = (typeof SECURITY_NOTICE_BROWSERS)[number];
+
+export interface SecurityNoticeEmailData {
+  event: SecurityNoticeEvent;
+  /** ISO time the action happened. Shown in UTC. */
+  occurredAt: string;
+  /** Two-letter country of the request's IP, when known. Never the IP itself. */
+  country?: string;
+  /** Coarse browser family from the request's User-Agent, when there was one. */
+  browser?: SecurityNoticeBrowser;
+  /** Where this credential or setting is reviewed and revoked. */
+  reviewUrl: string;
+  /** The account's security page: sessions, passkeys, recovery codes. */
+  securityUrl: string;
+  /** How many more of the same kind happened since the last email of this kind. */
+  moreCount?: number;
+}
+
+interface SecurityNoticeCopy {
+  subject: string;
+  lead: string;
+  facts: Array<[string, string]>;
+  action: string;
+  more: (count: number) => string;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return count === 1 ? `1 more ${one}` : `${count} more ${many}`;
+}
+
+/** `2026-12-22 10:04 UTC`, or the input made safe when it is not a time. */
+function utcMinute(iso: string): string {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return oneLine(iso, 40);
+  return `${new Date(time).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function utcDay(iso: string): string {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return oneLine(iso, 40);
+  return new Date(time).toISOString().slice(0, 10);
+}
+
+function tokenAccess(scope: string): string {
+  if (scope === "read") return "Read only";
+  if (scope === "read_write") return "Read and write";
+  return oneLine(scope, 80);
+}
+
+function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
+  switch (event.kind) {
+    case "api_token": {
+      const facts: Array<[string, string]> = [
+        ["Token name", oneLine(event.tokenName, 100)],
+        ["Access", tokenAccess(event.scope)],
+      ];
+      if (event.limitedTo !== undefined) facts.push(["Limited to", oneLine(event.limitedTo, 120)]);
+      facts.push(["Expires", event.expiresAt !== undefined ? utcDay(event.expiresAt) : "Never"]);
+      return {
+        subject: "A new API token was created on your Stratum account",
+        lead: "An API token was created on your Stratum account. Anyone holding it can use Stratum as you, within its access, until it expires or is revoked.",
+        facts,
+        action: "Review or revoke your API tokens",
+        more: (n) => plural(n, "API token was created", "API tokens were created"),
+      };
+    }
+    case "account_key":
+      return {
+        subject: "Your Stratum account API key was replaced",
+        lead: "A new account API key was issued for your Stratum account, and the previous one stopped working. The account key has full access and does not expire.",
+        facts: [],
+        action: "Review your API keys",
+        more: (n) =>
+          plural(n, "new account API key was issued", "new account API keys were issued"),
+      };
+    case "oauth_app": {
+      const facts: Array<[string, string]> = [
+        ["Application", oneLine(event.clientName, 100)],
+        ["Access", oneLine(event.scope, 200) || "Read only"],
+        ["Acts as", event.asAgent === true ? "One of your agents" : "You"],
+      ];
+      return {
+        subject: "An application was connected to your Stratum account",
+        lead: "An application or agent was allowed to use your Stratum account over OAuth (for example an MCP client). It keeps that access until you disconnect it.",
+        facts,
+        action: "Review connected applications",
+        more: (n) => plural(n, "application was connected", "applications were connected"),
+      };
+    }
+    case "passkey_added":
+      return {
+        subject: "A passkey was added to your Stratum account",
+        lead: "A passkey was added to your Stratum account. It can now be used as the second factor when you sign in.",
+        facts: [["Passkey name", oneLine(event.passkeyName, 64)]],
+        action: "Review your passkeys",
+        more: (n) => plural(n, "passkey was added", "passkeys were added"),
+      };
+    case "passkey_removed":
+      return {
+        subject: "A passkey was removed from your Stratum account",
+        lead: "A passkey was removed from your Stratum account. It can no longer be used to sign in.",
+        facts:
+          event.passkeyName !== undefined ? [["Passkey name", oneLine(event.passkeyName, 64)]] : [],
+        action: "Review your passkeys",
+        more: (n) => plural(n, "passkey was removed", "passkeys were removed"),
+      };
+    case "two_factor_off":
+      return {
+        subject: "Two-factor sign-in was turned off on your Stratum account",
+        lead: "The last passkey on your Stratum account was removed, so signing in no longer asks for a second factor, and your recovery codes were deleted.",
+        facts:
+          event.passkeyName !== undefined
+            ? [["Removed passkey", oneLine(event.passkeyName, 64)]]
+            : [],
+        action: "Add a passkey",
+        more: (n) =>
+          plural(
+            n,
+            "time two-factor sign-in was turned off",
+            "times two-factor sign-in was turned off",
+          ),
+      };
+    case "recovery_codes":
+      return {
+        subject: "New recovery codes were generated for your Stratum account",
+        lead: "A new set of recovery codes was generated for your Stratum account. The previous codes no longer work. The codes themselves are only ever shown on the page that generated them.",
+        facts: [],
+        action: "Review your security settings",
+        more: (n) =>
+          plural(
+            n,
+            "new set of recovery codes was generated",
+            "new sets of recovery codes were generated",
+          ),
+      };
+  }
+}
+
+/**
+ * A security notice (SI-387): a credential was added to the account, or a
+ * security setting was turned off. Sent to the account's own address for every
+ * account. It is not one of the opt-in emails, so it has no unsubscribe link,
+ * but it says where to review the account.
+ *
+ * It names what happened, when (UTC), and the request's country and browser
+ * family when known. It never holds a token, code, secret or IP address, and
+ * every value from a person or a client is flattened to one line (text and
+ * subject) and escaped (HTML). The subject holds no such value at all.
+ */
+export function getSecurityNoticeEmail(data: SecurityNoticeEmailData): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const copy = securityNoticeCopy(data.event);
+  const subject = oneLine(copy.subject, 120);
+  const reviewUrl = validateUrl(data.reviewUrl).safeUrl;
+  const securityUrl = validateUrl(data.securityUrl).safeUrl;
+
+  const facts: Array<[string, string]> = [...copy.facts, ["When", utcMinute(data.occurredAt)]];
+  const country =
+    data.country !== undefined && /^[A-Z]{2}$/.test(data.country) && data.country !== "XX"
+      ? data.country
+      : undefined;
+  if (country !== undefined) facts.push(["Country (from the IP address)", country]);
+  const browser =
+    data.browser !== undefined && SECURITY_NOTICE_BROWSERS.includes(data.browser)
+      ? data.browser
+      : undefined;
+  if (browser !== undefined) facts.push(["Browser", browser]);
+
+  const moreCount =
+    data.moreCount !== undefined && Number.isFinite(data.moreCount)
+      ? Math.max(0, Math.floor(data.moreCount))
+      : 0;
+  const more =
+    moreCount > 0 ? `Since the last email about this, ${copy.more(moreCount)} as well.` : "";
+
+  const ifNotYou =
+    "If this was you, there is nothing to do. If it was not, revoke it now, then review your account's sessions, passkeys and tokens.";
+  const why =
+    "Stratum sends this email for every account whenever a credential is added or a security setting is turned off. It cannot be turned off.";
+
+  const text = `${copy.lead}
+
+${facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
+${more ? `\n${more}\n` : ""}
+${copy.action}: ${reviewUrl}
+
+${ifNotYou}
+Review your account's security: ${securityUrl}
+
+${why}
+
+--
+Stratum
+Your code management platform`;
+
+  const font = "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;";
+  const rows = facts
+    .map(
+      ([label, value]) =>
+        `<tr><td style="${font} font-size: 14px; color: #a0a0a0; padding: 4px 16px 4px 0; vertical-align: top;">${escapeHtml(label)}</td><td style="${font} font-size: 14px; color: #e5e5e5; padding: 4px 0;">${escapeHtml(value)}</td></tr>`,
+    )
+    .join("");
+  const body = `
+    <div class="text-primary" style="${font} font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
+      ${escapeHtml(subject)}
+    </div>
+    <div class="text-secondary" style="${font} font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 16px;">
+      ${escapeHtml(copy.lead)}
+    </div>
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="padding-bottom: 16px;">${rows}</table>
+    ${
+      more
+        ? `<div class="text-secondary" style="${font} font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 16px;">${escapeHtml(more)}</div>`
+        : ""
+    }
+    <div style="padding-top: 8px;">
+      <a href="${escapeHtml(reviewUrl)}" style="${font} display: inline-block; background: #7ca9f7; color: #0a0a0a; font-size: 16px; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 6px;">${escapeHtml(copy.action)}</a>
+    </div>
+    <div class="text-secondary" style="${font} font-size: 14px; line-height: 1.6; color: #a0a0a0; padding-top: 24px;">
+      ${escapeHtml(ifNotYou)}
+      <a href="${escapeHtml(securityUrl)}" style="color: #a0a0a0;">Review your account's security</a>.
+    </div>
+    <div class="text-secondary" style="${font} font-size: 13px; line-height: 1.6; color: #888; padding-top: 16px;">
+      ${escapeHtml(why)}
+    </div>`;
+
+  return { subject, text, html: wrapEmail({ title: subject, body }) };
+}

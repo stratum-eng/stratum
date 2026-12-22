@@ -28,6 +28,7 @@ import {
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
 import { reviewJobBudgetMinutes } from "../services/review-job";
+import { notifySecurityEvent } from "../services/security-notices";
 import {
   type BindingRequest,
   describeTokenBindings,
@@ -1361,6 +1362,16 @@ app.post("/settings/tokens", async (c) => {
         : {}),
     },
   });
+  // SI-387: the owner hears about every new token, from wherever it came.
+  await notifySecurityEvent(c, logger, user.id, {
+    kind: "api_token",
+    tokenName: createResult.data.token.name,
+    scope: createResult.data.token.scope,
+    ...(createResult.data.token.expiresAt !== undefined
+      ? { expiresAt: createResult.data.token.expiresAt }
+      : {}),
+    ...(resolvedBinding.data !== null ? { limitedTo: resolvedBinding.data.label } : {}),
+  });
 
   const page = await renderSettings(c, user, access.telemetryOptOut, logger, {
     freshToken: {
@@ -1597,6 +1608,7 @@ app.post("/settings/rotate-token", async (c) => {
     actorType: "user",
     actorId: user.id,
   });
+  await notifySecurityEvent(c, logger, user.id, { kind: "account_key" });
 
   // Rendered in the POST response so the secret never lands in a URL or log,
   // and never in a cache either.

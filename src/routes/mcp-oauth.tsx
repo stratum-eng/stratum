@@ -6,6 +6,7 @@ import {
   mintFactorsOf,
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
+import { notifySecurityEvent } from "../services/security-notices";
 import { createGrantAgent, getAgent, listAgents } from "../storage/agents";
 import { recordAudit } from "../storage/audit";
 import {
@@ -271,6 +272,8 @@ app.post("/oauth/register", async (c) => {
 
 interface AuthorizeParams {
   clientId: string;
+  /** The client's self-registered name, for the security notice (SI-387). */
+  clientName: string;
   redirectUri: string;
   scope: string;
   state: string | undefined;
@@ -396,6 +399,7 @@ async function validateAuthorizeRequest(
   return {
     params: {
       clientId,
+      clientName: client.clientName,
       redirectUri,
       scope: scopeResult.data,
       state,
@@ -955,6 +959,13 @@ app.post("/oauth/authorize", async (c) => {
       actAs: actAs?.kind ?? ACT_AS_USER,
       ...(actAs?.kind === "agent" ? { agentId: actAs.agentId } : {}),
     },
+  });
+  // SI-387: the consenting person hears about it, whoever the grant acts as.
+  await notifySecurityEvent(c, logger, userId, {
+    kind: "oauth_app",
+    clientName: params.clientName,
+    scope: params.scope,
+    asAgent: actAs !== undefined,
   });
 
   redirect.searchParams.set("code", code.data.code);
