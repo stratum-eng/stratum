@@ -25,6 +25,7 @@ import { moveProjectToOrg } from "../services/project-move";
 import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import {
   MAX_NATIVE_LOG_DEPTH,
+  TREE_TOO_LARGE,
   getCommitLogPreferNative,
   kvTagDetailCache,
   kvTreeListingCache,
@@ -1463,6 +1464,8 @@ app.get("/:namespace/:slug/files", async (c) => {
     project.id ? { treeCache: kvTreeListingCache(c.env.STATE, project.id, logger) } : {},
   );
   if (!filesResult.success) {
+    // Too large to list (SI-349): a 413 the caller can read, not a 500.
+    if (filesResult.error.code === TREE_TOO_LARGE) return appError(filesResult.error);
     logger.error("Failed to list files in repo", filesResult.error);
     return internalError(filesResult.error.message);
   }

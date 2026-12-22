@@ -8,17 +8,17 @@
  * is one `log` call, one `readTree` per directory, and one `readBlob` for the
  * README — no packfile ever reaches the Worker.
  *
- * The API is part of the Artifacts open beta (2026-10-01), so every reader here
- * reports failure as a Result and the caller falls back to cloning: a missing or
- * misbehaving method degrades to the old, slow path, never to a broken page.
+ * The whole-tree readers list the tree with the binding's recursive listing
+ * (`listTreeNative`, SI-349): about one read per 1,000 entries, with the
+ * folder-by-folder walk where the listing cannot serve. A tree past
+ * `MAX_TREE_ENTRIES` entries is answered with `TREE_TOO_LARGE`, never cloned.
+ *
+ * Any other failure of the read API is reported as a Result and the caller
+ * falls back to cloning: a missing or misbehaving method degrades to the old,
+ * slow path, never to a broken page.
  */
 import type { KVNamespace } from "@cloudflare/workers-types";
-import type {
-  ArtifactsNamespace,
-  ArtifactsRepo,
-  ArtifactsTreeEntry,
-  CommitLogEntry,
-} from "../types";
+import type { ArtifactsNamespace, ArtifactsRepo, CommitLogEntry } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
@@ -32,19 +32,16 @@ import {
   loadRepoView,
   readFileFromRepo,
 } from "./git-ops";
+import {
+  MAX_TREE_ENTRIES,
+  TREE_TOO_LARGE,
+  TreeTooLargeError,
+  isSafeTreePath,
+  listTreeNative,
+  treeTooLargeError,
+} from "./native-reads";
 
-/**
- * Most `readTree` calls one view may make. Each is a binding round trip (and a
- * billed Artifacts operation), so a repository with more directories than this
- * is read by cloning instead — one packfile beats thousands of calls.
- */
-export const MAX_TREE_READS = 500;
-
-/** `readTree` calls kept in flight at once while walking a tree. */
-const TREE_READ_CONCURRENCY = 16;
-
-/** Error code for a tree with more directories than {@link MAX_TREE_READS}. */
-export const TREE_TOO_LARGE = "ARTIFACTS_TREE_TOO_LARGE";
+export { MAX_TREE_ENTRIES, TREE_TOO_LARGE } from "./native-reads";
 
 /**
  * Error code for a read Artifacts refused as over its memory limit (SI-68):
@@ -119,9 +116,7 @@ export async function withArtifactsRepo<T>(
       remote,
       error: error instanceof Error ? error.message : String(error),
     });
-    if (error instanceof TreeTooLargeError) {
-      return err(new AppError("Tree too large for a native read", TREE_TOO_LARGE, 502));
-    }
+    if (error instanceof TreeTooLargeError) return err(treeTooLargeError());
     if (isArtifactsMemoryLimit(error)) {
       return err(new AppError("Too large for Stratum's storage to read", FILE_TOO_LARGE, 413));
     }
@@ -148,17 +143,14 @@ function normalizeRemote(remote: string): string {
     .toLowerCase();
 }
 
-class TreeTooLargeError extends Error {
-  readonly code = TREE_TOO_LARGE;
-}
-
 /**
  * Full file listings of Git trees, keyed by tree hash.
  *
  * A tree's hash covers everything beneath it, so a listing stored under it is
- * correct forever. That is what makes a walk incremental: after a push only the
- * trees on the changed paths have new hashes; every other directory is one
- * cache read instead of a `readTree` per directory under it.
+ * correct forever: a commit whose root tree was listed before (the same tree on
+ * another branch, a view read again) costs one cache read and no listing. Since
+ * SI-349 only root trees are stored; entries an older walk stored for subtrees
+ * are never read again and expire.
  */
 export type TreeListingCache = {
   /** The listing stored for `hash`, or null on a miss or any failure. */
@@ -283,69 +275,43 @@ export function kvTagDetailCache(kv: KVNamespace, scope: string, logger: Logger)
   };
 }
 
-/** Runs at most `limit` of the given tasks at once. */
-function concurrencyLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
-  let active = 0;
-  const waiting: Array<() => void> = [];
-  return async (task) => {
-    while (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
-    active++;
-    try {
-      return await task();
-    } finally {
-      active--;
-      waiting.shift()?.();
-    }
-  };
-}
-
 /**
- * Every file path under the tree `rootHash`, matching what a clone's checkout
- * walk yields: blobs, executables and symlinks are leaves, directories are
- * recursed, and submodules (`gitlink`) are skipped — a clone checks them out as
- * empty directories, which contribute no paths.
+ * Every file path at commit `head`, matching what a clone's checkout walk
+ * yields: blobs, executables and symlinks are leaves, folders are not listed,
+ * and submodules (`gitlink`) are skipped (a clone checks them out as empty
+ * folders, which contribute no paths). Order is not significant: the file
+ * tree sorts its nodes.
  *
- * Each directory is first looked up in `cache`; only a miss costs a `readTree`
- * (at most {@link TREE_READ_CONCURRENCY} in flight, {@link MAX_TREE_READS} in
- * total), and its listing is then queued for storing in `writes`. Order is not
- * significant: the file tree sorts its nodes.
+ * The root tree is first looked up in `cache`; a miss is listed with
+ * `listTreeNative` (SI-349) and its file list queued for storing in `writes`.
+ * A tree past `MAX_TREE_ENTRIES` throws `TreeTooLargeError`.
  */
 async function listTreeFiles(
   repo: ArtifactsRepo,
-  rootHash: string,
+  head: { hash: string; treeHash: string },
   cache: TreeListingCache | undefined,
   writes: Promise<void>[],
+  logger: Logger,
 ): Promise<string[]> {
-  const limit = concurrencyLimiter(TREE_READ_CONCURRENCY);
-  let treeReads = 0;
+  const cached = cache ? await cache.get(head.treeHash) : null;
+  // Checked like a fresh listing: a list written before the entry cap (by the
+  // folder walk) is held to it too, and a path that would be refused now is a miss.
+  if (cached && cached.length > MAX_TREE_ENTRIES) throw new TreeTooLargeError("entries", []);
+  if (cached?.every(isSafeTreePath)) return cached;
 
-  const listTree = async (hash: string): Promise<string[]> => {
-    const cached = cache ? await cache.get(hash) : null;
-    if (cached) return cached;
-
-    treeReads++;
-    if (treeReads > MAX_TREE_READS) throw new TreeTooLargeError("tree has too many directories");
-    const entries = await limit(() => repo.readTree(hash));
-    // A tree its parent names but the store lacks is a corrupt read, not an
-    // empty directory: fail so the caller falls back instead of caching a
-    // listing with a hole in it.
-    if (!entries) throw new Error(`tree ${hash} is missing`);
-
-    const files: string[] = [];
-    const subdirs: ArtifactsTreeEntry[] = [];
-    for (const entry of entries) {
-      if (entry.type === "tree") subdirs.push(entry);
-      else if (entry.type !== "gitlink") files.push(entry.name);
-    }
-    const nested = await Promise.all(
-      subdirs.map(async (dir) => (await listTree(dir.hash)).map((path) => `${dir.name}/${path}`)),
-    );
-    const listing = files.concat(...nested);
-    if (cache) writes.push(cache.put(hash, listing));
-    return listing;
-  };
-
-  return listTree(rootHash);
+  const listing = await listTreeNative(repo, {
+    commitHash: head.hash,
+    rootTree: head.treeHash,
+    logger,
+  });
+  // The commit `log` just named has no root tree: a corrupt read, not an empty
+  // repository. Fail so the caller falls back instead of caching a hole.
+  if (listing === null) throw new Error("the head commit's root tree is missing");
+  const files = listing.entries
+    .filter((entry) => entry.type !== "tree" && entry.type !== "gitlink")
+    .map((entry) => entry.path);
+  if (cache) writes.push(cache.put(head.treeHash, files));
+  return files;
 }
 
 /** Options for {@link readRepoViewNative}. */
@@ -366,9 +332,9 @@ const README_PATH = "README.md";
  * `loadRepoView`, so the two are interchangeable.
  *
  * A branch with no commits (an empty repository, or a ref that does not
- * resolve) is an error, as it is for the clone path. A tree
- * past {@link MAX_TREE_READS} uncached directories is an error with code
- * {@link TREE_TOO_LARGE}, so the caller clones instead.
+ * resolve) is an error, as it is for the clone path. A tree past
+ * `MAX_TREE_ENTRIES` entries is an error with code {@link TREE_TOO_LARGE}
+ * (SI-349), which no caller clones for.
  */
 export async function readRepoViewNative(
   artifacts: ArtifactsNamespace,
@@ -411,7 +377,7 @@ export async function readRepoViewNative(
         });
         return undefined;
       });
-    const files = await listTreeFiles(repo, head.treeHash, options.treeCache, writes);
+    const files = await listTreeFiles(repo, head, options.treeCache, writes, logger);
 
     const readmePath = files.find((f) => !f.includes("/") && f.toLowerCase() === "readme.md");
     let readme: string | null = null;
@@ -447,8 +413,9 @@ export async function readRepoViewNative(
 /**
  * The repo overview for `branch`: natively when the read API can serve it,
  * otherwise by cloning (`loadRepoView`). The clone covers a runtime or
- * namespace where the beta read API fails, and a tree too large to walk by
- * calls; `readToken` is only used on that path.
+ * namespace where the read API fails; `readToken` is only used on that path.
+ * A tree too large to list is {@link TREE_TOO_LARGE} and is not cloned
+ * (SI-349): a clone of it would not fit in the Worker either.
  */
 export async function loadRepoViewPreferNative(
   artifacts: ArtifactsNamespace,
@@ -459,7 +426,7 @@ export async function loadRepoViewPreferNative(
   options: NativeReadOptions = {},
 ): Promise<Result<RepoView, AppError>> {
   const native = await readRepoViewNative(artifacts, remote, logger, branch, options);
-  if (native.success) return native;
+  if (native.success || native.error.code === TREE_TOO_LARGE) return native;
   logger.warn("Falling back to a clone for the repo view", {
     remote,
     branch,
@@ -564,7 +531,11 @@ export async function getCommitLogPreferNative(
   return getCommitLog(remote, token, logger, depth, branch);
 }
 
-/** Every file path at `branch`, natively, falling back to `listFilesInRepo`'s clone. */
+/**
+ * Every file path at `branch`, natively, falling back to `listFilesInRepo`'s
+ * clone when the read API fails. A tree too large to list is an error with code
+ * {@link TREE_TOO_LARGE}, not a clone (SI-349).
+ */
 export async function listFilesInRepoPreferNative(
   artifacts: ArtifactsNamespace,
   remote: string,
@@ -577,7 +548,7 @@ export async function listFilesInRepoPreferNative(
   const native = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
     const [head] = await repo.log({ ref: branch, limit: 1 });
     if (!head) return null;
-    return listTreeFiles(repo, head.treeHash, options.treeCache, writes);
+    return listTreeFiles(repo, head, options.treeCache, writes, logger);
   });
   if (writes.length > 0) {
     const stored = Promise.all(writes);
@@ -585,6 +556,7 @@ export async function listFilesInRepoPreferNative(
     else await stored;
   }
   if (native.success && native.data !== null) return ok(native.data);
+  if (!native.success && native.error.code === TREE_TOO_LARGE) return native;
   if (!native.success) logger.warn("Falling back to a clone to list files", { remote, branch });
   return listFilesInRepo(remote, token, logger, branch);
 }

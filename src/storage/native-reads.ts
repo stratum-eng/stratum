@@ -7,8 +7,15 @@
  * read ends, and a method that throws synchronously (or is missing) cannot leave
  * the other half of the read unawaited, so nothing rejects unhandled.
  */
-import type { ArtifactsListRefsResult, ArtifactsNamespace, ArtifactsRepo } from "../types";
-import { type AppError, ExternalServiceError } from "../utils/errors";
+import type {
+  ArtifactsListRefsResult,
+  ArtifactsNamespace,
+  ArtifactsReadTreeListing,
+  ArtifactsRepo,
+  ArtifactsTreeEntry,
+  ArtifactsTreeListingOptions,
+} from "../types";
+import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 // From its own module, not git-ops: git-ops reads refs through this one (SI-348).
@@ -74,6 +81,17 @@ export async function readNatively<T>(
     recordNativeRead(helper, "native");
     return ok(data);
   } catch (error) {
+    if (error instanceof TreeTooLargeError) {
+      // Read natively and refused for its size: no clone follows (SI-349), so
+      // it is not counted as a fallback.
+      recordNativeRead(helper, "native");
+      logger.warn("Artifacts native read refused a tree too large to read", {
+        remote,
+        helper,
+        reason: error.reason,
+      });
+      return err(treeTooLargeError());
+    }
     const message = error instanceof Error ? error.message : String(error);
     recordNativeRead(helper, "fallback", fallbackReason(message));
     logger.warn("Artifacts native read failed", {
@@ -351,4 +369,391 @@ export async function readRefsPreferNative(
   const value = await repoTokenValue(token);
   if (!value.success) return err(value.error);
   return handshake(value.data);
+}
+
+/** Most entries one tree listing holds (SI-349), the SDK proxy's own limit. */
+export const MAX_TREE_ENTRIES = 200_000;
+
+/** Entries asked for per listing page: the binding's maximum. */
+export const LIST_TREE_PAGE_SIZE = 1_000;
+
+/** The deepest the binding lists in one read: its maximum. */
+export const LIST_TREE_MAX_DEPTH = 64;
+
+/**
+ * Most listing pages one listing reads: enough for {@link MAX_TREE_ENTRIES} in
+ * full pages, with room for a few short ones. A binding that keeps answering
+ * with a cursor past it is refused as too large rather than followed.
+ */
+export const MAX_LIST_TREE_PAGES = Math.ceil(MAX_TREE_ENTRIES / LIST_TREE_PAGE_SIZE) + 20;
+
+/**
+ * Most folders the folder-by-folder walk reads, the listed folder included,
+ * when the listing cannot be used (a runtime or the local simulator without
+ * it, an `incomplete` page, a tree deeper than {@link LIST_TREE_MAX_DEPTH}).
+ * Kept at the 500 binding calls per request the walk was held to before the
+ * listing (SI-349), so one request stays well inside the Worker's subrequest
+ * limit; past it the read answers TREE_TOO_LARGE rather than cloning.
+ */
+export const MAX_WALK_TREES = 500;
+
+/** `readTree` calls kept in flight at once by the walk. */
+const WALK_CONCURRENCY = 16;
+
+/** Error code for a tree over {@link MAX_TREE_ENTRIES} entries (or the walk's folder cap). */
+export const TREE_TOO_LARGE = "ARTIFACTS_TREE_TOO_LARGE";
+
+/** The error a reader answers for a tree too large to read; nothing clones it instead. */
+export function treeTooLargeError(): AppError {
+  return new AppError(
+    `This repository is too large for Stratum to read at once: over ${MAX_TREE_ENTRIES.toLocaleString("en-US")} files and folders, or over ${MAX_WALK_TREES} folders where it has to be read folder by folder.`,
+    TREE_TOO_LARGE,
+    413,
+  );
+}
+
+/** One entry of {@link listTreeNative}: `path` is relative to the folder listed. */
+export interface ListedTreeEntry {
+  path: string;
+  mode: string;
+  hash: string;
+  type: ArtifactsTreeEntry["type"];
+  /** Uncompressed bytes, when the listing gave it (never from the walk). */
+  size?: number;
+}
+
+/**
+ * A tree past a cap of {@link listTreeNative}. `partial` holds what was listed
+ * before the cap, so a caller that only looks for something (the submodule
+ * scan) can still act on what it saw. The message names no path.
+ */
+export class TreeTooLargeError extends Error {
+  readonly code = TREE_TOO_LARGE;
+  constructor(
+    readonly reason: "entries" | "folders" | "pages",
+    readonly partial: readonly ListedTreeEntry[],
+  ) {
+    super(`tree too large to read: over the ${reason} cap`);
+    this.name = "TreeTooLargeError";
+  }
+}
+
+/**
+ * Whether `name` is usable as one segment of a path from a tree: not empty, not
+ * `.` or `..`, no slash or NUL, and not `.git` (folded the way Git refuses it on
+ * checkout: any case, trailing dots and spaces, or its 8.3 short name).
+ */
+export function isSafeTreeName(name: string): boolean {
+  if (name === "" || name === "." || name === ".." || name.includes("/") || name.includes("\0")) {
+    return false;
+  }
+  const folded = name.toLowerCase().replace(/[. ]+$/, "");
+  return folded !== ".git" && folded !== "git~1";
+}
+
+/** Whether every segment of the relative `path` is {@link isSafeTreeName}, and none leads with `/`. */
+export function isSafeTreePath(path: string): boolean {
+  if (path === "" || path.length > 4096 || path.startsWith("/")) return false;
+  return path.split("/").every(isSafeTreeName);
+}
+
+/** A tree path the listing or the walk refused (see {@link isSafeTreePath}); names no path. */
+export class UnsafeTreePathError extends Error {
+  constructor() {
+    super("the tree holds an unsafe path");
+    this.name = "UnsafeTreePathError";
+  }
+}
+
+/** Options for {@link listTreeNative}. */
+export interface ListTreeOptions {
+  /** The full 40-character commit hash to list at: the listing is pinned to it. */
+  commitHash: string;
+  /** The folder to list, relative to the root; "" (the default) for the root. */
+  path?: string;
+  /** The commit's root tree when the caller already has it, so the walk needs no `readCommit`. */
+  rootTree?: string;
+  /** Entries past which the tree is {@link TreeTooLargeError}; at most {@link MAX_TREE_ENTRIES}. */
+  maxEntries?: number;
+  /** Folders past which the walk is {@link TreeTooLargeError}; {@link MAX_WALK_TREES} by default. */
+  maxWalkTrees?: number;
+  /** Where to say, once per isolate, which listing method the runtime has. */
+  logger?: Logger;
+}
+
+/** What {@link listTreeNative} answers: every entry under the folder, sorted by path. */
+export interface TreeListing {
+  entries: ListedTreeEntry[];
+  /** `listing` when the recursive listing served it, `walk` when the folder walk did. */
+  via: "listing" | "walk";
+}
+
+/** Which listing method the runtime was found to have, logged once per isolate. */
+let listingMethodLogged = false;
+
+/** Lets a test see the once-per-isolate method log again. */
+export function resetTreeListingMethodLog(): void {
+  listingMethodLogged = false;
+}
+
+function logListingMethod(
+  logger: Logger | undefined,
+  method: "readTreeAtPath" | "readTree" | "none",
+): void {
+  if (listingMethodLogged || !logger) return;
+  listingMethodLogged = true;
+  // The method's name only: nothing about the repository.
+  logger.info("Artifacts tree listing method", { method });
+}
+
+const FULL_COMMIT_HASH = /^[0-9a-f]{40}$/;
+
+type ListingAttempt =
+  | { kind: "listed"; entries: ListedTreeEntry[] }
+  | { kind: "walk"; why: "unsupported" | "incomplete" | "depth" | "missing" };
+
+function isListingPage(value: unknown): value is {
+  entries: unknown[];
+  truncated?: unknown;
+  incomplete?: unknown;
+  cursor?: unknown;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Array.isArray((value as { entries?: unknown }).entries)
+  );
+}
+
+const ENTRY_TYPES = new Set<string>(["tree", "blob", "symlink", "gitlink", "exec"]);
+
+/**
+ * An entry's type, with mode 160000 always a submodule (`gitlink`), whatever
+ * type it came with: every reader skips or refuses submodules by type, so the
+ * mode must not be able to slip one past them.
+ */
+function entryType(mode: string, type: ListedTreeEntry["type"]): ListedTreeEntry["type"] {
+  return mode === "160000" ? "gitlink" : type;
+}
+
+/** One listed entry, checked: a malformed or unsafe one fails the whole listing. */
+function checkedEntry(raw: unknown): ListedTreeEntry {
+  const entry = raw as Partial<Record<"name" | "path" | "mode" | "hash" | "type", unknown>> & {
+    size?: unknown;
+  };
+  if (
+    typeof entry?.path !== "string" ||
+    typeof entry.mode !== "string" ||
+    typeof entry.hash !== "string" ||
+    typeof entry.type !== "string" ||
+    !ENTRY_TYPES.has(entry.type)
+  ) {
+    throw new Error("the tree listing answered a malformed entry");
+  }
+  if (!isSafeTreePath(entry.path)) throw new UnsafeTreePathError();
+  // The name is the path's last segment; one that is not is a corrupt listing.
+  if (typeof entry.name === "string" && !entry.path.endsWith(entry.name)) {
+    throw new UnsafeTreePathError();
+  }
+  const listed: ListedTreeEntry = {
+    path: entry.path,
+    mode: entry.mode,
+    hash: entry.hash,
+    type: entryType(entry.mode, entry.type as ListedTreeEntry["type"]),
+  };
+  if (typeof entry.size === "number" && Number.isFinite(entry.size) && entry.size >= 0) {
+    listed.size = entry.size;
+  }
+  return listed;
+}
+
+/** The listing through whichever method the runtime has, paged to the end. */
+async function listByListing(
+  repo: ArtifactsRepo,
+  commitHash: string,
+  path: string,
+  maxEntries: number,
+  logger: Logger | undefined,
+): Promise<ListingAttempt> {
+  let method: "readTreeAtPath" | "readTree";
+  let call: ArtifactsReadTreeListing;
+  if (typeof repo.readTreeAtPath === "function") {
+    method = "readTreeAtPath";
+    call = (opts) => (repo.readTreeAtPath as ArtifactsReadTreeListing).call(repo, opts);
+  } else if (typeof repo.readTree === "function") {
+    // The overload: an older runtime answers it some other way (a throw, an
+    // array, null), which the checks below tell apart from a listing.
+    method = "readTree";
+    call = (opts) => (repo as unknown as { readTree: ArtifactsReadTreeListing }).readTree(opts);
+  } else {
+    logListingMethod(logger, "none");
+    return { kind: "walk", why: "unsupported" };
+  }
+
+  const entries: ListedTreeEntry[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; ; page++) {
+    if (page >= MAX_LIST_TREE_PAGES) throw new TreeTooLargeError("pages", entries);
+    const opts: ArtifactsTreeListingOptions = {
+      ref: commitHash,
+      path,
+      recursive: true,
+      limit: LIST_TREE_PAGE_SIZE,
+      maxDepth: LIST_TREE_MAX_DEPTH,
+      ...(cursor !== undefined ? { cursor } : {}),
+    };
+    let result: unknown;
+    try {
+      result = await Promise.resolve().then(() => call(opts));
+    } catch (error) {
+      // A first page that throws is a runtime without the overload (or one
+      // that cannot serve it just now): the walk reads it instead. A later
+      // page that throws is a listing that failed partway.
+      if (page === 0) {
+        logListingMethod(logger, "none");
+        return { kind: "walk", why: "unsupported" };
+      }
+      throw error;
+    }
+    if (result === null || result === undefined) {
+      if (page > 0) throw new Error("the tree listing lost its tree between pages");
+      // Null is a missing ref or folder, or a file path. An older runtime that
+      // read the options as a hash answers null too, so the walk confirms it.
+      return { kind: "walk", why: "missing" };
+    }
+    if (!isListingPage(result)) {
+      if (page > 0) throw new Error("the tree listing answered a malformed page");
+      logListingMethod(logger, "none");
+      return { kind: "walk", why: "unsupported" };
+    }
+    if (page === 0) logListingMethod(logger, method);
+    // A page that skipped a subtree or left out sizes: walk instead.
+    if (result.incomplete === true) return { kind: "walk", why: "incomplete" };
+    for (const raw of result.entries) {
+      entries.push(checkedEntry(raw));
+      if (entries.length > maxEntries) throw new TreeTooLargeError("entries", entries);
+    }
+    const next = result.cursor;
+    if (typeof next !== "string" || next === "") {
+      // On the last page, truncated means a folder was deeper than maxDepth.
+      if (result.truncated === true) return { kind: "walk", why: "depth" };
+      return { kind: "listed", entries };
+    }
+    if (seen.has(next)) throw new Error("the tree listing repeated a cursor");
+    seen.add(next);
+    cursor = next;
+  }
+}
+
+/**
+ * The folder-by-folder walk: one `readTree(hash)` per folder, as every reader
+ * did before SI-349. Null when the commit is missing or `path` is not a folder
+ * there, as the listing answers.
+ */
+async function walkTree(
+  repo: ArtifactsRepo,
+  commitHash: string,
+  path: string,
+  rootTree: string | undefined,
+  maxEntries: number,
+  maxTrees: number,
+): Promise<ListedTreeEntry[] | null> {
+  let tree = rootTree;
+  if (tree === undefined) {
+    const commit = await repo.readCommit(commitHash);
+    if (!commit || commit.hash !== commitHash) return null;
+    tree = commit.treeHash;
+  }
+  for (const segment of path === "" ? [] : path.split("/")) {
+    const entries = await repo.readTree(tree);
+    if (!entries) throw new Error("a tree the walk reached is missing");
+    const next = entries.find(
+      (entry) => entry.name === segment && entryType(entry.mode, entry.type) === "tree",
+    );
+    if (!next) return null;
+    tree = next.hash;
+  }
+
+  const listed: ListedTreeEntry[] = [];
+  let level: { hash: string; prefix: string }[] = [{ hash: tree, prefix: "" }];
+  // Folders found so far, the listed one included: counted as each is found,
+  // so a wide folder is refused before its subfolders are queued.
+  let found = 1;
+  while (level.length > 0) {
+    const next: { hash: string; prefix: string }[] = [];
+    for (let start = 0; start < level.length; start += WALK_CONCURRENCY) {
+      const batch = level.slice(start, start + WALK_CONCURRENCY);
+      const listings = await Promise.all(batch.map((item) => repo.readTree(item.hash)));
+      for (const [index, entries] of listings.entries()) {
+        const prefix = batch[index]?.prefix ?? "";
+        // A tree its parent names but the store lacks is a corrupt read, not
+        // an empty folder: fail rather than answer a listing with a hole.
+        if (!entries) throw new Error("a tree the walk reached is missing");
+        for (const entry of entries) {
+          if (!isSafeTreeName(entry.name)) throw new UnsafeTreePathError();
+          const entryPath = `${prefix}${entry.name}`;
+          listed.push({
+            path: entryPath,
+            mode: entry.mode,
+            hash: entry.hash,
+            type: entryType(entry.mode, entry.type),
+          });
+          if (listed.length > maxEntries) throw new TreeTooLargeError("entries", listed);
+          // The normalized type: a mode-160000 entry listed as a tree is a
+          // submodule, and the walk must not read into it.
+          if (entryType(entry.mode, entry.type) === "tree") {
+            if (++found > maxTrees) throw new TreeTooLargeError("folders", listed);
+            next.push({ hash: entry.hash, prefix: `${entryPath}/` });
+          }
+        }
+      }
+    }
+    level = next;
+  }
+  return listed;
+}
+
+function byPath(a: ListedTreeEntry, b: ListedTreeEntry): number {
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+/**
+ * Every entry under `path` at the commit `commitHash`, folders included,
+ * sorted by path (SI-349).
+ *
+ * Read with the binding's recursive tree listing, pinned to the commit and
+ * paged with its cursor: about one read per 1,000 entries instead of one per
+ * folder. The folder-by-folder walk reads it instead when the runtime has no
+ * listing (an older runtime, the local simulator), when a page is
+ * `incomplete`, and when a folder is deeper than the listing goes. Both are
+ * held to {@link MAX_TREE_ENTRIES} entries (or `maxEntries`), and the walk to
+ * {@link MAX_WALK_TREES} folders (or `maxWalkTrees`); past either it throws
+ * {@link TreeTooLargeError}, and nothing clones the repository instead.
+ *
+ * Null when the commit is missing or `path` is not a folder at it. Every path
+ * is checked with {@link isSafeTreePath}; one that fails throws
+ * {@link UnsafeTreePathError}. Submodules (`gitlink`) are entries like any other,
+ * so a scan for them sees every one.
+ */
+export async function listTreeNative(
+  repo: ArtifactsRepo,
+  options: ListTreeOptions,
+): Promise<TreeListing | null> {
+  const { commitHash, rootTree, logger } = options;
+  const path = (options.path ?? "").replace(/\/+$/, "");
+  if (!FULL_COMMIT_HASH.test(commitHash)) {
+    // A branch, HEAD or a tree hash would not pin the listing to one commit.
+    throw new Error("listTreeNative needs a full commit hash");
+  }
+  if (path !== "" && !isSafeTreePath(path)) throw new UnsafeTreePathError();
+  const maxEntries = Math.min(options.maxEntries ?? MAX_TREE_ENTRIES, MAX_TREE_ENTRIES);
+  const maxTrees = options.maxWalkTrees ?? MAX_WALK_TREES;
+
+  const attempt = await listByListing(repo, commitHash, path, maxEntries, logger);
+  if (attempt.kind === "listed") return { entries: attempt.entries.sort(byPath), via: "listing" };
+  logger?.debug("Walking the tree folder by folder", { why: attempt.why });
+  const walked = await walkTree(repo, commitHash, path, rootTree, maxEntries, maxTrees);
+  return walked === null ? null : { entries: walked.sort(byPath), via: "walk" };
 }

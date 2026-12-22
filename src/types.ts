@@ -32,6 +32,63 @@ export interface ArtifactsTreeEntry {
   type: "tree" | "blob" | "symlink" | "gitlink" | "exec";
 }
 
+/**
+ * One entry of a path-and-ref tree listing (SI-349): `path` is relative to the
+ * folder listed. File entries (`blob`, `exec`, `symlink`) carry their
+ * uncompressed byte `size` when Artifacts has it.
+ */
+export interface ArtifactsTreePathEntry {
+  name: string;
+  path: string;
+  mode: string;
+  hash: string;
+  type: ArtifactsTreeEntry["type"];
+  size?: number;
+}
+
+/** One page of a path-and-ref tree listing (SI-349). */
+export interface ArtifactsTreeListing {
+  /** The tree the listing resolved to; a cursor is pinned to it. */
+  treeHash: string;
+  path: string;
+  /**
+   * True on every page that has a cursor; on the last page, true means a folder
+   * was deeper than `maxDepth` and its contents were left out.
+   */
+  truncated: boolean;
+  /** A subtree was skipped or sizes were left out: read this part another way. */
+  incomplete?: boolean;
+  entries: ArtifactsTreePathEntry[];
+  /** Set while more entries remain; pass it back for the next page. */
+  cursor?: string | null;
+}
+
+/** Options of a path-and-ref tree listing (SI-349). */
+export interface ArtifactsTreeListingOptions {
+  /** A short branch or tag name or a full commit hash; not `HEAD`, not `refs/...`, not a tree hash. */
+  ref?: string;
+  /** Repository-relative folder; "" for the root. */
+  path?: string;
+  recursive?: boolean;
+  /** 1 to 1,000. */
+  limit?: number;
+  /** 1 to 64. */
+  maxDepth?: number;
+  cursor?: string;
+}
+
+/**
+ * The path-and-ref tree listing (SI-349). Null when the ref or folder does not
+ * exist, or `path` names a file. The binding docs give it as an overload of
+ * `readTree`; the SDK's notes call it `readTreeAtPath`. Neither is in the pinned
+ * `@cloudflare/workers-types`, and an older runtime or the local simulator has
+ * neither, so callers feature-detect it and check the answer's shape
+ * (`listTreeNative` in `storage/native-reads.ts`).
+ */
+export type ArtifactsReadTreeListing = (
+  opts: ArtifactsTreeListingOptions,
+) => Promise<ArtifactsTreeListing | null>;
+
 /** Decoded commit, as returned by {@link ArtifactsRepo.log} and `readCommit`. */
 export interface ArtifactsCommitMetadata {
   hash: string;
@@ -85,8 +142,18 @@ export interface ArtifactsRepo {
   info(): Promise<{ name: string; remote: string; defaultBranch: string }>;
   /** Commits along the first-parent chain, newest first; `[]` if `ref` does not resolve. */
   log(opts?: { ref?: string; limit?: number; offset?: number }): Promise<ArtifactsCommitMetadata[]>;
-  /** Immediate children of a tree, or `null` if the object is missing. */
+  /**
+   * Immediate children of a tree, or `null` if the object is missing. A newer
+   * runtime also takes an {@link ArtifactsTreeListingOptions} here (SI-349); that
+   * overload is reached through {@link ArtifactsReadTreeListing} after feature
+   * detection, not declared on this member.
+   */
   readTree(hash: string): Promise<ArtifactsTreeEntry[] | null>;
+  /**
+   * The path-and-ref tree listing under the name the SDK's notes give it
+   * (SI-349). Optional: see {@link ArtifactsReadTreeListing}.
+   */
+  readTreeAtPath?: ArtifactsReadTreeListing;
   /** Raw bytes of a blob, or `null` if missing or not a blob. */
   readBlob(hash: string): Promise<Blob | null>;
   /** A decoded commit, or `null` if missing. */

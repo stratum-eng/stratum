@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FILE_TOO_LARGE,
-  MAX_TREE_READS,
   TREE_LISTING_MAX_BYTES,
   TREE_TOO_LARGE,
   getCommitLogPreferNative,
@@ -20,6 +19,7 @@ import {
   loadRepoView,
   readFileFromRepo,
 } from "../src/storage/git-ops";
+import { MAX_TREE_ENTRIES, MAX_WALK_TREES } from "../src/storage/native-reads";
 import type {
   ArtifactsCommitMetadata,
   ArtifactsNamespace,
@@ -204,8 +204,10 @@ describe("readRepoViewNative", () => {
     expect(repo.disposed).toBe(1);
   });
 
-  it("gives up with TREE_TOO_LARGE past the directory cap, so the caller clones", async () => {
-    const dirs = Array.from({ length: MAX_TREE_READS }, (_, i) =>
+  it("is TREE_TOO_LARGE past the walk's folder cap (SI-349)", async () => {
+    // No recursive listing on this fake, so the walk reads it and stops at
+    // its folder cap: the root plus MAX_WALK_TREES folders is one too many.
+    const dirs = Array.from({ length: MAX_WALK_TREES }, (_, i) =>
       entry(`d${i}`, "tree", hash(1000 + i)),
     );
     const trees: Record<string, ArtifactsTreeEntry[]> = { [ROOT]: dirs };
@@ -215,7 +217,10 @@ describe("readRepoViewNative", () => {
     const result = await readRepoViewNative(artifacts, REMOTE, logger);
 
     expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.code).toBe(TREE_TOO_LARGE);
+    if (!result.success) {
+      expect(result.error.code).toBe(TREE_TOO_LARGE);
+      expect(result.error.statusCode).toBe(413);
+    }
   });
 
   it("refuses a repo from another namespace that shares the remote's repo name", async () => {
@@ -262,12 +267,13 @@ describe("readRepoViewNative with a tree listing cache", () => {
     [DOCS]: [entry("guide.md", "blob")],
   });
 
-  it("re-reads no directories for a tree it has already walked", async () => {
+  it("reads no tree for a root tree it has already listed", async () => {
     const { kv } = memoryKV();
     const treeCache = kvTreeListingCache(kv, "proj_1", logger);
     const first = fakeArtifacts(baseTrees());
     await readRepoViewNative(first.artifacts, REMOTE, logger, "main", { treeCache });
-    expect(first.repo.readTree).toHaveBeenCalledTimes(3);
+    // One listing attempt (this fake has none), then the walk's three folders.
+    expect(first.repo.readTree).toHaveBeenCalledTimes(4);
 
     const second = fakeArtifacts(baseTrees());
     const result = await readRepoViewNative(second.artifacts, REMOTE, logger, "main", {
@@ -282,14 +288,13 @@ describe("readRepoViewNative with a tree listing cache", () => {
     ]);
   });
 
-  it("after a push, reads only the trees on the changed path", async () => {
+  it("lists a new root tree after a push, and stores it under the new root", async () => {
     const { kv } = memoryKV();
     const treeCache = kvTreeListingCache(kv, "proj_1", logger);
     await readRepoViewNative(fakeArtifacts(baseTrees()).artifacts, REMOTE, logger, "main", {
       treeCache,
     });
 
-    // A file added under src/: src and the root get new hashes; docs does not.
     const NEW_ROOT = hash(300);
     const NEW_SRC = hash(301);
     const pushed = fakeArtifacts(
@@ -300,6 +305,7 @@ describe("readRepoViewNative with a tree listing cache", () => {
           entry("a.txt", "blob"),
         ],
         [NEW_SRC]: [entry("index.ts", "blob"), entry("new.ts", "blob")],
+        [DOCS]: [entry("guide.md", "blob")],
       },
       { log: [commit("b".repeat(40), { treeHash: NEW_ROOT })] },
     );
@@ -308,25 +314,34 @@ describe("readRepoViewNative with a tree listing cache", () => {
       treeCache,
     });
 
-    expect(pushed.repo.readTree.mock.calls.map(([h]) => h).sort()).toEqual(
-      [NEW_ROOT, NEW_SRC].sort(),
-    );
     expect(result.success && result.data.files).toContain("src/new.ts");
     expect(result.success && result.data.files).toContain("docs/guide.md");
+    expect(await treeCache.get(NEW_ROOT)).toContain("src/new.ts");
   });
 
-  it("does not count cached directories against the read cap", async () => {
-    const { kv } = memoryKV();
-    const treeCache = kvTreeListingCache(kv, "proj_1", logger);
-    const dirs = Array.from({ length: MAX_TREE_READS }, (_, i) =>
-      entry(`d${i}`, "tree", hash(1000 + i)),
-    );
-    for (const d of dirs) await treeCache.put(d.hash, ["f.txt"]);
-    const { artifacts } = fakeArtifacts({ [ROOT]: dirs });
+  it("holds a cached listing to the entry cap, as a fresh one is (SI-349)", async () => {
+    const treeCache = {
+      get: async () => new Array<string>(MAX_TREE_ENTRIES + 1).fill("a.txt"),
+      put: vi.fn(async () => undefined),
+    };
+    const { artifacts } = fakeArtifacts(baseTrees());
 
     const result = await readRepoViewNative(artifacts, REMOTE, logger, "main", { treeCache });
 
-    expect(result.success && result.data.files?.length).toBe(MAX_TREE_READS);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.code).toBe(TREE_TOO_LARGE);
+  });
+
+  it("treats a cached listing with an unsafe path as a miss", async () => {
+    const { kv } = memoryKV();
+    const treeCache = kvTreeListingCache(kv, "proj_1", logger);
+    await treeCache.put(ROOT, ["../escape.txt"]);
+    const { artifacts } = fakeArtifacts(baseTrees());
+
+    const result = await readRepoViewNative(artifacts, REMOTE, logger, "main", { treeCache });
+
+    expect(result.success && result.data.files).not.toContain("../escape.txt");
+    expect(result.success && result.data.files).toContain("src/index.ts");
   });
 
   it("defers listing writes to waitUntil when given one", async () => {
@@ -341,7 +356,8 @@ describe("readRepoViewNative with a tree listing cache", () => {
 
     expect(deferred).toHaveLength(1);
     await Promise.all(deferred);
-    expect(store.size).toBe(3);
+    // The root tree's listing only (SI-349).
+    expect(store.size).toBe(1);
   });
 
   it("reads a README whose name is not the usual spelling", async () => {
@@ -491,6 +507,21 @@ describe("loadRepoViewPreferNative", () => {
     expect(vi.mocked(loadRepoView)).not.toHaveBeenCalled();
   });
 
+  it("answers TREE_TOO_LARGE without cloning (SI-349)", async () => {
+    const dirs = Array.from({ length: MAX_WALK_TREES }, (_, i) =>
+      entry(`d${i}`, "tree", hash(1000 + i)),
+    );
+    const trees: Record<string, ArtifactsTreeEntry[]> = { [ROOT]: dirs };
+    for (const d of dirs) trees[d.hash] = [];
+    const { artifacts } = fakeArtifacts(trees);
+
+    const result = await loadRepoViewPreferNative(artifacts, REMOTE, "tok", logger, "main");
+
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.code).toBe(TREE_TOO_LARGE);
+    expect(vi.mocked(loadRepoView)).not.toHaveBeenCalled();
+  });
+
   it("falls back to a clone when the native read fails", async () => {
     const { artifacts, repo } = fakeArtifacts({});
     repo.log.mockRejectedValue(new Error("INTERNAL_ERROR"));
@@ -621,6 +652,21 @@ describe("single-purpose native readers", () => {
     await getCommitLogPreferNative(artifacts, REMOTE, "tok", logger, 1, "gone");
 
     expect(vi.mocked(getCommitLog)).toHaveBeenCalledWith(REMOTE, "tok", logger, 1, "gone");
+  });
+
+  it("answers TREE_TOO_LARGE for a file list without cloning (SI-349)", async () => {
+    const dirs = Array.from({ length: MAX_WALK_TREES }, (_, i) =>
+      entry(`d${i}`, "tree", hash(1000 + i)),
+    );
+    const trees: Record<string, ArtifactsTreeEntry[]> = { [ROOT]: dirs };
+    for (const d of dirs) trees[d.hash] = [];
+    const { artifacts } = fakeArtifacts(trees);
+
+    const result = await listFilesInRepoPreferNative(artifacts, REMOTE, "tok", logger);
+
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.code).toBe(TREE_TOO_LARGE);
+    expect(vi.mocked(listFilesInRepo)).not.toHaveBeenCalled();
   });
 
   it("lists files natively", async () => {

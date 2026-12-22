@@ -10,12 +10,20 @@
  * all, however small the directory it publishes.
  *
  * This reads those three things through the Artifacts binding at the pinned
- * commit. Each `dir` is read under the deploy limits (`src/deploy/limits.ts`):
- * the walk stops as soon as a limit is crossed, and the failure is recorded on
+ * commit. Each `dir` is listed with the binding's recursive tree listing
+ * (SI-349), or walked folder by folder where the listing cannot serve, and
+ * read under the deploy limits (`src/deploy/limits.ts`): the read stops as soon
+ * as a limit is crossed, and the failure is recorded on
  * the tree for that `dir`, so a large repository never reaches memory and the
  * deploy that would have published it fails with a reason, as it did before.
  */
-import { readNatively } from "../storage/native-reads";
+import {
+  type ListedTreeEntry,
+  TreeTooLargeError,
+  isSafeTreePath,
+  listTreeNative,
+  readNatively,
+} from "../storage/native-reads";
 import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -81,58 +89,81 @@ const tooManyDirs = (dir: string) =>
   `too many directories: more than ${MAX_DIRS} under ${where(dir)}, over the ${MAX_DIRS}-directory deploy limit`;
 const where = (dir: string) => (dir === "" ? "the repository" : `"${dir}"`);
 
-/** Reads kept in flight at once. */
+/** Blob reads kept in flight at once. */
 const READ_CONCURRENCY = 8;
 
-type Leaf = { path: string; hash: string };
+type Leaf = { path: string; hash: string; size?: number };
 
 /**
- * The files under `dir` at `rootTree`, as repo-relative paths. A `dir` that does
- * not resolve to a directory has no files, and the deploy's own `dir` check then
- * says so. Stops at {@link MAX_FILES} + 1, which is enough to know the limit is
- * crossed.
+ * The listing's cap for one `dir`: one more entry than {@link MAX_FILES} files
+ * and {@link MAX_DIRS} folders could hold, so a listing that reaches it has
+ * crossed one of the two and is not read further.
+ */
+const MAX_DIR_ENTRIES = MAX_FILES + MAX_DIRS;
+
+/** Which deploy limit a listing cut short by {@link TreeTooLargeError} crossed. */
+function overLimitOf(error: TreeTooLargeError, dir: string): string {
+  if (error.reason === "folders") return tooManyDirs(dir);
+  let files = 0;
+  let folders = 1;
+  for (const entry of error.partial) {
+    if (entry.type === "tree") folders++;
+    else if (entry.type !== "gitlink") files++;
+  }
+  if (files <= MAX_FILES && folders > MAX_DIRS) return tooManyDirs(dir);
+  return tooManyFiles(dir);
+}
+
+/**
+ * The files under `dir` at commit `commitSha`, as repo-relative paths, listed
+ * with `listTreeNative` (SI-349): the recursive listing, or the folder walk
+ * where the listing cannot serve. A `dir` that does not resolve to a folder has
+ * no files, and the deploy's own `dir` check then says so. A `dir` over
+ * {@link MAX_FILES} files or {@link MAX_DIRS} folders is answered with the
+ * limit it crossed, as soon as the listing shows it.
  */
 async function listDir(
   repo: ArtifactsRepo,
+  commitSha: string,
   rootTree: string,
   dir: string,
 ): Promise<{ leaves: Leaf[]; overLimit: string | null }> {
-  let tree = rootTree;
-  for (const segment of dir === "" ? [] : dir.split("/")) {
-    const entries = await repo.readTree(tree);
-    if (!entries) throw new Error(`tree ${tree} is missing`);
-    const next = entries.find((entry) => entry.name === segment && entry.type === "tree");
-    if (!next) return { leaves: [], overLimit: null };
-    tree = next.hash;
+  // A `dir` no tree path can spell ("./x", "a//b", ".git") names no folder:
+  // no files, as a walk of it found none.
+  if (dir !== "" && !isSafeTreePath(dir)) return { leaves: [], overLimit: null };
+  let entries: ListedTreeEntry[];
+  try {
+    const listing = await listTreeNative(repo, {
+      commitHash: commitSha,
+      rootTree,
+      path: dir,
+      maxEntries: MAX_DIR_ENTRIES,
+      maxWalkTrees: MAX_DIRS,
+    });
+    if (listing === null) return { leaves: [], overLimit: null };
+    entries = listing.entries;
+  } catch (error) {
+    if (error instanceof TreeTooLargeError)
+      return { leaves: [], overLimit: overLimitOf(error, dir) };
+    throw error;
   }
 
   const prefix = dir === "" ? "" : `${dir}/`;
   const leaves: Leaf[] = [];
-  let level: { hash: string; prefix: string }[] = [{ hash: tree, prefix }];
-  // Directories found so far, `dir` itself included. Counted as each is found,
-  // not as each is read, so a wide listing is refused before it is queued.
+  // `dir` itself counts, as it always has.
   let dirsFound = 1;
-  while (level.length > 0) {
-    const next: { hash: string; prefix: string }[] = [];
-    for (let start = 0; start < level.length; start += READ_CONCURRENCY) {
-      const batch = level.slice(start, start + READ_CONCURRENCY);
-      const listings = await Promise.all(batch.map((item) => repo.readTree(item.hash)));
-      for (const [index, entries] of listings.entries()) {
-        const at = batch[index]?.prefix ?? "";
-        if (!entries) throw new Error(`tree under ${at || "/"} is missing`);
-        for (const entry of entries) {
-          if (entry.type === "tree") {
-            if (++dirsFound > MAX_DIRS) return { leaves: [], overLimit: tooManyDirs(dir) };
-            next.push({ hash: entry.hash, prefix: `${at}${entry.name}/` });
-          } else if (entry.type !== "gitlink") {
-            // A submodule (gitlink) has no content here, as in a clone's checkout.
-            leaves.push({ path: `${at}${entry.name}`, hash: entry.hash });
-            if (leaves.length > MAX_FILES) return { leaves: [], overLimit: tooManyFiles(dir) };
-          }
-        }
-      }
+  for (const entry of entries) {
+    if (entry.type === "tree") {
+      if (++dirsFound > MAX_DIRS) return { leaves: [], overLimit: tooManyDirs(dir) };
+    } else if (entry.type !== "gitlink") {
+      // A submodule (gitlink) has no content here, as in a clone's checkout.
+      leaves.push({
+        path: `${prefix}${entry.path}`,
+        hash: entry.hash,
+        ...(entry.size !== undefined ? { size: entry.size } : {}),
+      });
+      if (leaves.length > MAX_FILES) return { leaves: [], overLimit: tooManyFiles(dir) };
     }
-    level = next;
   }
   return { leaves, overLimit: null };
 }
@@ -152,13 +183,21 @@ const TREE_TOO_BIG = `the deploys at this commit publish more than ${MAX_TREE_BY
  */
 async function readDir(
   repo: ArtifactsRepo,
+  commitSha: string,
   rootTree: string,
   dir: string,
   tree: DeployTree,
 ): Promise<string | null> {
-  const { leaves, overLimit } = await listDir(repo, rootTree, dir);
+  const { leaves, overLimit } = await listDir(repo, commitSha, rootTree, dir);
   if (overLimit !== null) return overLimit;
   const prefix = dir === "" ? "" : `${dir}/`;
+  // A file the listing sized over the per-file limit is refused before any
+  // blob is read (SI-349). That includes every file over Artifacts' own 32 MiB
+  // per-file limit, which a blob read would fail on rather than answer.
+  const oversized = leaves.find((leaf) => leaf.size !== undefined && leaf.size > MAX_FILE_BYTES);
+  if (oversized?.size !== undefined) {
+    return fileTooBig(oversized.path.slice(prefix.length), oversized.size);
+  }
   let totalBytes = 0;
   for (let start = 0; start < leaves.length; start += READ_CONCURRENCY) {
     const batch = leaves.slice(start, start + READ_CONCURRENCY);
@@ -222,7 +261,7 @@ export async function readDeployTreeNative(
 
     const dirs = [...new Set(dirsFor(tree).map(deployDirKey))];
     for (const dir of dirs) {
-      const failure = await readDir(repo, commit.treeHash, dir, tree);
+      const failure = await readDir(repo, commitSha, commit.treeHash, dir, tree);
       if (failure !== null) tree.limitFailures.set(dir, failure);
     }
     logger.info("Read the deploy tree natively", {

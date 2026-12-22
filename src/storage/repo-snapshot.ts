@@ -4,7 +4,7 @@ import type { ArtifactsNamespace } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
-import { readRepoViewNative } from "./artifacts-reads";
+import { TREE_TOO_LARGE, readRepoViewNative } from "./artifacts-reads";
 import { cloneRepo, freshRepoToken } from "./git-ops";
 
 export const SNAPSHOT_COMMIT_LIMIT = 20;
@@ -157,19 +157,27 @@ type SnapshotContent = Omit<RepoSnapshot, "snapshotAt" | "v">;
 
 /**
  * The snapshot's content read natively (SI-42): the same `readRepoViewNative`
- * the repo overview uses, so one `log`, a `readTree` per directory and one
- * README read, with no clone. Null when the native read fails, so the caller
- * clones instead.
+ * the repo overview uses, so one `log`, a tree listing (SI-349) and one README
+ * read, with no clone. Null when the native read fails, so the caller clones
+ * instead; `too-large` when the tree is past the listing's entry cap, for
+ * which nothing clones.
  */
 async function snapshotContentNative(
   artifacts: ArtifactsNamespace,
   project: { remote: string; namespace: string; slug: string },
   branch: string,
   logger: Logger,
-): Promise<SnapshotContent | null> {
+): Promise<SnapshotContent | "too-large" | null> {
   const view = await readRepoViewNative(artifacts, project.remote, logger, branch, {
     commitDepth: SNAPSHOT_COMMIT_LIMIT,
   });
+  if (!view.success && view.error.code === TREE_TOO_LARGE) {
+    logger.warn("writeSnapshotFromRepo: tree too large to list, skipping snapshot", {
+      namespace: project.namespace,
+      slug: project.slug,
+    });
+    return "too-large";
+  }
   if (!view.success) {
     logger.warn("writeSnapshotFromRepo: native read failed, falling back to a clone", {
       namespace: project.namespace,
@@ -294,8 +302,12 @@ export async function writeSnapshotFromRepo(
     // `cloneFallback: false` is for callers that run on every push (SI-43): a
     // clone holds the whole repository in the Worker, so they leave the
     // snapshot as it was when the native read fails, for the next sync.
+    // A tree too large to list (SI-349) is not cloned either: the snapshot
+    // stays as it was.
+    const native = await snapshotContentNative(artifacts, project, branch, logger);
+    if (native === "too-large") return null;
     const content =
-      (await snapshotContentNative(artifacts, project, branch, logger)) ??
+      native ??
       (opts.cloneFallback === false
         ? null
         : await snapshotContentFromClone(artifacts, project, branch, logger));

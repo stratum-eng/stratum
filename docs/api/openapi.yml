@@ -714,6 +714,14 @@ paths:
                     items: { type: string }
         "404":
           $ref: "#/components/responses/NotFound"
+        "413":
+          description: >-
+            The repository is too large to list at once: it has more than
+            200,000 files and folders, or more than 500 folders where the tree
+            has to be read folder by folder (code ARTIFACTS_TREE_TOO_LARGE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
 

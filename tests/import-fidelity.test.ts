@@ -1324,6 +1324,35 @@ describe("import queue consumer", () => {
     expect(cloneRepo).not.toHaveBeenCalled();
   });
 
+  it("does not clone for a tree too large to scan, and imports it unscanned (SI-349)", async () => {
+    const { handleImportQueue } = await import("../src/queue/import-queue");
+    const { importFromGitHub, cloneRepo, freshRepoToken } = await import("../src/storage/git-ops");
+    const { scanForSubmoduleContentNative } = await import("../src/storage/native-repo-checks");
+    const { treeTooLargeError } = await import("../src/storage/native-reads");
+    vi.mocked(importFromGitHub).mockResolvedValue({
+      success: true,
+      data: {
+        name: "usera__repo",
+        remote: "https://artifacts.example.com/repos/usera__repo",
+        token: "tok_x",
+      },
+    });
+    vi.mocked(scanForSubmoduleContentNative).mockResolvedValueOnce({
+      success: false,
+      error: treeTooLargeError(),
+    });
+
+    const env = makeEnv();
+    await seedProject(env, { namespace: "@usera", slug: "repo", projectId: "proj_1" });
+    await seedImportJob({ namespace: "@usera", slug: "repo", projectId: "proj_1" });
+    await handleImportQueue(createMockBatch([createMockMessage(importMessage())]), env);
+
+    expect(scanForSubmoduleContentNative).toHaveBeenCalled();
+    expect(freshRepoToken).not.toHaveBeenCalled();
+    expect(cloneRepo).not.toHaveBeenCalled();
+    expect(mockImportJobs.get("@usera:repo")?.status).not.toBe("failed");
+  });
+
   it("still sends the admin copy when the message carries no initiator", async () => {
     const { handleImportQueue } = await import("../src/queue/import-queue");
     const { importFromGitHub } = await import("../src/storage/git-ops");
