@@ -193,7 +193,9 @@ export async function runChecks(input: CheckInput): Promise<CheckResult[]> {
           detail: `no price for ${input.model}; the run's cost would read "no price", so add it to MODEL_PRICES or pick a priced --model`,
         },
   );
-  return results;
+  // Every line is scrubbed, not only errors: a gateway id or model name set to
+  // the token by mistake must not print it either.
+  return results.map((result) => ({ ...result, detail: scrub(result.detail) }));
 }
 
 /** One line per check, then the verdict, for the console. */

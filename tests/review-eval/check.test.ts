@@ -224,6 +224,13 @@ describe("eval --check (SI-378)", () => {
     ]);
   });
 
+  it("never prints the token, even when the gateway id or model is set to it by mistake", async () => {
+    // check() asserts that no printed line carries the token.
+    const { results } = await check([healthy], { gatewayId: TOKEN, model: TOKEN });
+    expect(byName(results, "gateway")?.detail).toContain("no gateway named [token]");
+    expect(byName(results, "price")?.detail).toContain("no price for [token]");
+  });
+
   it("reads an answer that is not JSON as a failure with its status", async () => {
     const fetchStub = vi.fn(
       async () => new Response("<html>bad gateway</html>", { status: 502 }),
