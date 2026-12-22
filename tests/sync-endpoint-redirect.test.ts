@@ -283,6 +283,15 @@ describe("POST /api/projects/:namespace/:slug/sync — content-type redirect beh
       expect(body.status).toBe("queued");
     });
 
+    it("names the queued job in the in-progress claim, so the job can release it as its own", async () => {
+      const { queueSyncJob } = await import("../src/queue/import-queue");
+      vi.mocked(queueSyncJob).mockClear();
+      await app.fetch(makeSyncRequest("@owner", "my-repo", "application/json"), env);
+      const queuedId = vi.mocked(queueSyncJob).mock.calls[0]?.[1].importId;
+      expect(queuedId).toBeTruthy();
+      expect(mockSetSyncInProgress.mock.calls.at(-1)?.[4]).toBe(queuedId);
+    });
+
     it("form POST returns 302 redirect to project page with ?sync=queued", async () => {
       const res = await app.fetch(
         makeSyncRequest("@owner", "my-repo", "application/x-www-form-urlencoded"),

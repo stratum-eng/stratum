@@ -563,6 +563,10 @@ describe("push", () => {
     );
     expect(setSyncInProgress).toHaveBeenCalled();
     expect(createImportJob).toHaveBeenCalled();
+    // The claim names the queued job, so the job can release it as its own.
+    const queuedId = vi.mocked(queueSyncJob).mock.calls[0]?.[1].importId;
+    expect(queuedId).toBeTruthy();
+    expect(vi.mocked(setSyncInProgress).mock.calls[0]?.[4]).toBe(queuedId);
   });
 
   it.each([

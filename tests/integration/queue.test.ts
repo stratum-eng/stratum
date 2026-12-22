@@ -111,6 +111,8 @@ vi.mock("../../src/storage/imports", () => ({
     return { success: true, data: updated };
   }),
 
+  // The job a message names is never gone here (SI-370).
+  isImportJobGone: vi.fn(async () => false),
   isImportCancelled: vi.fn(async (_db, namespace, slug) => {
     const key = `${namespace}:${slug}`;
     const job = mockImportJobs.get(key);

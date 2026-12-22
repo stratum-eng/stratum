@@ -31,6 +31,8 @@ vi.mock("../src/storage/deletion", () => ({
 }));
 
 vi.mock("../src/storage/imports", () => ({
+  // The job a message names is never gone here (SI-370).
+  isImportJobGone: vi.fn(async () => false),
   isImportCancelled: vi.fn(async () => false),
   updateImportStatus: vi.fn(async () => ({ success: true, data: undefined })),
   deleteImportJob: vi.fn(async () => ({ success: true, data: undefined })),
@@ -323,7 +325,13 @@ describe("queue consumer sync jobs (webhook + manual sync)", () => {
     });
     const env = makeEnv();
     await handleImportQueue(makeBatch([makeSyncMessage()]), env);
-    expect(setSyncInProgress).toHaveBeenCalledWith(env.STATE, "@test", "repo", expect.anything());
+    expect(setSyncInProgress).toHaveBeenCalledWith(
+      env.STATE,
+      "@test",
+      "repo",
+      expect.anything(),
+      "sync_1",
+    );
     expect(vi.mocked(setSyncInProgress).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(syncFromGitHub).mock.invocationCallOrder[0] ?? 0,
     );
@@ -413,6 +421,16 @@ describe("queue consumer sync jobs (webhook + manual sync)", () => {
         { status: "abandoned" },
         expect.anything(),
       );
+    // A cancelled job releases only its own claim, or one that names no job,
+    // never a newer sync's (SI-370).
+    const cancelled = (env: ReturnType<typeof makeEnv>) =>
+      expect(settleSyncStatus).toHaveBeenCalledWith(
+        env.STATE,
+        "@test",
+        "repo",
+        { status: "abandoned", claimedBy: "sync_1", releaseUnnamed: true },
+        expect.anything(),
+      );
 
     it("releases its claim when it was cancelled before it started", async () => {
       projects.set("@test/repo", makeProject());
@@ -422,7 +440,7 @@ describe("queue consumer sync jobs (webhook + manual sync)", () => {
       await handleImportQueue(makeBatch([msg]), env);
       expect(syncFromGitHub).not.toHaveBeenCalled();
       expect(msg.ack).toHaveBeenCalled();
-      abandoned(env);
+      cancelled(env);
     });
 
     it("releases its claim when it was cancelled while the sync was failing", async () => {
@@ -437,7 +455,7 @@ describe("queue consumer sync jobs (webhook + manual sync)", () => {
       const msg = makeSyncMessage();
       await handleImportQueue(makeBatch([msg]), env);
       expect(msg.ack).toHaveBeenCalled();
-      abandoned(env);
+      cancelled(env);
       expect(settleSyncStatus).not.toHaveBeenCalledWith(
         env.STATE,
         "@test",

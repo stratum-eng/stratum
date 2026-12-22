@@ -132,6 +132,59 @@ describe("settleSyncStatus", () => {
     });
   });
 
+  it("releases a claim made for the job that abandons it, and drops the job's name", async () => {
+    const kv = makeFakeKV();
+    await setSyncInProgress(kv, "@acme", "api", logger, "imp_1");
+    expect(await statusOf(kv)).toMatchObject({ lastSyncStatus: "in_progress", claimedBy: "imp_1" });
+
+    await settleSyncStatus(kv, "@acme", "api", { status: "abandoned", claimedBy: "imp_1" }, logger);
+
+    const status = await statusOf(kv);
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("leaves a claim made for another job, or for no job, when the abandoning job names itself", async () => {
+    const kv = makeFakeKV();
+    await setSyncInProgress(kv, "@acme", "api", logger, "imp_2");
+    const newer = await statusOf(kv);
+    await settleSyncStatus(kv, "@acme", "api", { status: "abandoned", claimedBy: "imp_1" }, logger);
+    expect(await statusOf(kv)).toEqual(newer);
+
+    await setSyncInProgress(kv, "@acme", "api", logger);
+    const unnamed = await statusOf(kv);
+    expect(unnamed?.claimedBy).toBeUndefined();
+    await settleSyncStatus(kv, "@acme", "api", { status: "abandoned", claimedBy: "imp_1" }, logger);
+    expect(await statusOf(kv)).toEqual(unnamed);
+  });
+
+  it("releases a claim that names no job, but never another job's, with releaseUnnamed", async () => {
+    const kv = makeFakeKV();
+    const cancelled = { status: "abandoned", claimedBy: "imp_1", releaseUnnamed: true } as const;
+
+    await setSyncInProgress(kv, "@acme", "api", logger, "imp_2");
+    const newer = await statusOf(kv);
+    await settleSyncStatus(kv, "@acme", "api", cancelled, logger);
+    expect(await statusOf(kv)).toEqual(newer);
+
+    await setSyncInProgress(kv, "@acme", "api", logger);
+    await settleSyncStatus(kv, "@acme", "api", cancelled, logger);
+    expect((await statusOf(kv))?.lastSyncStatus).toBe("idle");
+
+    await setSyncInProgress(kv, "@acme", "api", logger, "imp_1");
+    await settleSyncStatus(kv, "@acme", "api", cancelled, logger);
+    const own = await statusOf(kv);
+    expect(own?.lastSyncStatus).toBe("idle");
+    expect(own?.claimedBy).toBeUndefined();
+  });
+
+  it("clears the claim's job name when a sync finishes", async () => {
+    const kv = makeFakeKV();
+    await setSyncInProgress(kv, "@acme", "api", logger, "imp_1");
+    await settleSyncStatus(kv, "@acme", "api", { status: "success", commit: "abc123" }, logger);
+    expect((await statusOf(kv))?.claimedBy).toBeUndefined();
+  });
+
   it("keeps the project's sync settings", async () => {
     const kv = makeFakeKV();
     await kv.put(

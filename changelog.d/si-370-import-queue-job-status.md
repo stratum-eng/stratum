@@ -1,0 +1,5 @@
+### Fixed
+- A late or retried import or sync message now records its status on its own import job. Before, it wrote to the newest job for the project, so a failed retry of an older import could mark a newer import failed and leave the older one showing as queued, and an older message could act on (and delete) a newer import's cancel.
+- A late or repeated import or sync message whose own import job is gone (cancelled and cleared away, or deleted), or names a job of another project, is now dropped without cloning, syncing or updating the project. Before, only its status writes failed and the work itself still ran.
+- A sync message dropped because its import job is gone now clears its own "sync in progress" mark, so later pushes and manual syncs are not held back until the mark expires. A mark left by a newer sync is not touched.
+- A cancelled sync now clears the "sync in progress" mark only when the mark is its own, or names no sync. Before, an older sync cancelled while it waited could clear the mark of a newer sync that was still running, so another sync could start beside it.

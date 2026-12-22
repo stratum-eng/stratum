@@ -153,6 +153,8 @@ vi.mock("../src/storage/imports", () => ({
   }),
 
   cancelImportJob: vi.fn(),
+  // The job a message names is never gone here (SI-370).
+  isImportJobGone: vi.fn(async () => false),
   isImportCancelled: vi.fn(async (_db, namespace, slug) => {
     const job = mockImportJobs.get(`${namespace}:${slug}`);
     return job?.status === "cancelling" || job?.status === "cancelled";

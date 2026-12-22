@@ -10,6 +10,7 @@ import {
   getImportProgress,
   getLatestImportDepth,
   isImportCancelled,
+  isImportJobGone,
   listActiveImports,
   recoverStalledImport,
   STALLED_THRESHOLD_MS,
@@ -753,6 +754,34 @@ describe("isImportCancelled", () => {
 
   it("is false when the read fails", async () => {
     expect(await isImportCancelled(makeThrowingD1(), "@acme", "widgets", logger)).toBe(false);
+  });
+});
+
+describe("isImportJobGone", () => {
+  it("is false for a job of the path, whatever its status", async () => {
+    const { db, raw } = freshDb();
+    await seed(db, "imp_1");
+    setColumns(raw, "imp_1", { status: "cancelled" });
+    expect(await isImportJobGone(db, "@acme", "widgets", "imp_1", logger)).toBe(false);
+  });
+
+  it("is true when no row has the id", async () => {
+    const { db } = freshDb();
+    await seed(db, "imp_1");
+    expect(await isImportJobGone(db, "@acme", "widgets", "imp_deleted", logger)).toBe(true);
+  });
+
+  it("is true when the row is for another path", async () => {
+    const { db } = freshDb();
+    await seed(db, "imp_1");
+    expect(await isImportJobGone(db, "@acme", "gadgets", "imp_1", logger)).toBe(true);
+    expect(await isImportJobGone(db, "@other", "widgets", "imp_1", logger)).toBe(true);
+  });
+
+  it("is false when the read fails, as a cancel check is", async () => {
+    expect(await isImportJobGone(makeThrowingD1(), "@acme", "widgets", "imp_1", logger)).toBe(
+      false,
+    );
   });
 });
 

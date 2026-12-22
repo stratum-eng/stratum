@@ -27,6 +27,12 @@ interface SyncStatus {
   latestCommit?: string;
   autoSyncEnabled: boolean;
   syncFrequency?: number; // Minutes between auto-syncs
+  /**
+   * The import job id of the sync an `in_progress` record was written for,
+   * when whoever wrote it named one. Lets a job release its own claim without
+   * releasing a newer sync's (SI-370).
+   */
+  claimedBy?: string;
 }
 
 /**
@@ -346,7 +352,12 @@ export async function settleSyncStatus(
     | { status: "failed"; error: string }
     // The job was dropped without syncing: cancelled, or the project stopped
     // following its source. Nothing ran, so nothing is recorded but the release.
-    | { status: "abandoned" },
+    // With `claimedBy`, a claim written for another job (a newer sync's) is
+    // always left alone (SI-370). A claim that names no job (one written before
+    // claims named their job) is released only with `releaseUnnamed`: a
+    // cancelled job releases it as it always did, a dropped one leaves it to
+    // lapse.
+    | { status: "abandoned"; claimedBy?: string; releaseUnnamed?: boolean },
   logger: Logger,
 ): Promise<void> {
   try {
@@ -358,9 +369,14 @@ export async function settleSyncStatus(
       // Only release a claim that is there: an abandoned job has no result to
       // put over whatever the last real sync recorded.
       if (existing?.lastSyncStatus !== "in_progress") return;
+      if (outcome.claimedBy !== undefined && existing.claimedBy !== outcome.claimedBy) {
+        const unnamed = existing.claimedBy === undefined;
+        if (!(unnamed && outcome.releaseUnnamed)) return;
+      }
+      const { claimedBy: _released, ...rest } = existing;
       await kv.put(
         statusKey,
-        JSON.stringify({ ...existing, lastCheckedAt: now, lastSyncStatus: "idle" }),
+        JSON.stringify({ ...rest, lastCheckedAt: now, lastSyncStatus: "idle" }),
       );
       return;
     }
@@ -391,13 +407,15 @@ export async function settleSyncStatus(
 
 /**
  * Set sync in progress status
- * Marks the project as currently syncing
+ * Marks the project as currently syncing. `claimedBy` names the import job the
+ * claim is for, so that job can later release it as its own (SI-370).
  */
 export async function setSyncInProgress(
   kv: KVNamespace,
   namespace: string,
   slug: string,
   logger: Logger,
+  claimedBy?: string,
 ): Promise<Result<void, AppError>> {
   logger.debug("Setting sync in progress", { namespace, slug });
 
@@ -416,6 +434,7 @@ export async function setSyncInProgress(
       commitsBehind: existingStatus?.commitsBehind,
       autoSyncEnabled: existingStatus?.autoSyncEnabled || false,
       syncFrequency: existingStatus?.syncFrequency,
+      ...(claimedBy !== undefined ? { claimedBy } : {}),
     };
 
     await kv.put(statusKey, JSON.stringify(status));

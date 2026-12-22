@@ -180,6 +180,12 @@ A failed import can be retried with
 `POST …/import/retry` (rate limited like the initial import), and an ongoing
 one cancelled with `POST …/import/cancel`.
 
+Each queued import or sync works on its own job and writes its status to that
+job alone, never to a newer import of the same project. A late or repeated
+delivery whose job is gone (cancelled and cleared away, or deleted) is dropped:
+it does not clone, sync or update the project, and writes no status. A job
+that goes away while it runs stops at its next step.
+
 **A large import that timed out can still finish on its own.** Stratum waits
 two minutes for the repository to be copied, then marks the import `failed`
 (and a queued import sends its failure email). The copy carries on, though, and

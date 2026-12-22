@@ -225,7 +225,8 @@ async function handlePush(
   });
 
   // State flags written only after successful enqueue.
-  await setSyncInProgress(env.STATE, project.namespace, project.slug, logger);
+  // Named for this sync's job, so the job can tell this claim from a newer one.
+  await setSyncInProgress(env.STATE, project.namespace, project.slug, logger, importId);
   await createImportJob(
     env.DB,
     {

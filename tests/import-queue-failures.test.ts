@@ -3,7 +3,8 @@
  * harness so every status write, failure record and sync-history row lands in
  * the real schema: a sync retried after a transient failure, a permanent
  * failure marking the job failed with its reason, the SI-308 pin keeping one
- * job's writes off its siblings, and the submodule scan skipped for a tree too
+ * job's writes off its siblings, a late message for an older job writing that
+ * job and not the newest one (SI-370), and the submodule scan skipped for a tree too
  * large to list (TREE_TOO_LARGE). The Artifacts import itself, the tree reads
  * and the snapshot are stubbed; nothing here touches the network.
  */
@@ -762,6 +763,504 @@ describe("a project with an older job beside the running one", () => {
     expect(syncOrImportProject).not.toHaveBeenCalled();
     expect(await job("imp_new")).toEqual(newer);
     expect((await syncStatus())?.lastSyncStatus).toBe("idle");
+  });
+});
+
+// ============================================================================
+// A late message for an older job (SI-370)
+// ============================================================================
+
+describe("a late message for an older job of the same path", () => {
+  /** imp_old, then imp_new, both still queued: imp_new is the newest. */
+  async function seedOlderAndNewer() {
+    await seedProject();
+    await seedJob("imp_old", "2020-01-01T00:00:00.000Z");
+    await seedJob("imp_new");
+    return job("imp_new");
+  }
+
+  it("marks the older job failed and leaves the newer job as it was when its import fails", async () => {
+    const newer = await seedOlderAndNewer();
+    vi.mocked(importProjectSource).mockResolvedValue({
+      success: false,
+      error: new Error("clone failed"),
+    } as Awaited<ReturnType<typeof importProjectSource>>);
+
+    const msg = message(importMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(await job("imp_new")).toEqual(newer);
+    const older = await job("imp_old");
+    expect(older.status).toBe("failed");
+    expect(older.completedAt).toBeTruthy();
+    expect(older.logs.at(-1)).toMatchObject({
+      level: "error",
+      message: "Import failed: clone failed",
+    });
+    expect(failedImports()).toEqual([expect.objectContaining({ import_id: "imp_old" })]);
+  });
+
+  it("marks the older job failed and leaves the newer job as it was when its import throws", async () => {
+    const newer = await seedOlderAndNewer();
+    vi.mocked(importProjectSource).mockRejectedValue(new Error("artifacts unreachable"));
+
+    await deliver(message(importMessage({ importId: "imp_old" })));
+
+    expect(await job("imp_new")).toEqual(newer);
+    expect((await job("imp_old")).status).toBe("failed");
+  });
+
+  it("writes a retried sync's failure to the older job only", async () => {
+    const newer = await seedOlderAndNewer();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger);
+    vi.mocked(syncOrImportProject).mockRejectedValue(new Error("connection reset"));
+
+    const retried = message(syncMessage({ importId: "imp_old" }), 2);
+    await deliver(retried);
+
+    expect(retried.retry).toHaveBeenCalledOnce();
+    expect(await job("imp_new")).toEqual(newer);
+    const older = await job("imp_old");
+    expect(older.status).toBe("failed");
+    expect(older.logs.at(-1)?.message).toBe("Sync failed: connection reset");
+    expect(failedImports()).toEqual([expect.objectContaining({ import_id: "imp_old" })]);
+  });
+
+  it("writes a sync that fails for good to the older job only", async () => {
+    const newer = await seedOlderAndNewer();
+    vi.mocked(syncOrImportProject).mockResolvedValue({
+      remote: REMOTE,
+      error: new Error("Branch not found on the source"),
+    } as Awaited<ReturnType<typeof syncOrImportProject>>);
+
+    await deliver(message(syncMessage({ importId: "imp_old" })));
+
+    expect(await job("imp_new")).toEqual(newer);
+    expect((await job("imp_old")).status).toBe("failed");
+  });
+
+  it("writes a completed import to the older job only", async () => {
+    const newer = await seedOlderAndNewer();
+
+    await deliver(message(importMessage({ importId: "imp_old" })));
+
+    expect(await job("imp_new")).toEqual(newer);
+    expect((await job("imp_old")).status).toBe("completed");
+  });
+
+  it("does not act on a cancel of the newer job, or delete it", async () => {
+    await seedOlderAndNewer();
+    raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_new'").run();
+    const newer = await job("imp_new");
+    vi.mocked(importProjectSource).mockResolvedValue({
+      success: false,
+      error: new Error("clone failed"),
+    } as Awaited<ReturnType<typeof importProjectSource>>);
+
+    await deliver(message(importMessage({ importId: "imp_old" })));
+
+    expect(importProjectSource).toHaveBeenCalledOnce();
+    expect(await job("imp_new")).toEqual(newer);
+    expect((await job("imp_old")).status).toBe("failed");
+  });
+
+  it("clears only its own row when its older job was cancelled", async () => {
+    const newer = await seedOlderAndNewer();
+    raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_old'").run();
+
+    const msg = message(importMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(importProjectSource).not.toHaveBeenCalled();
+    expect(raw.prepare("SELECT id FROM import_jobs WHERE id = 'imp_old'").get()).toBeUndefined();
+    expect(await job("imp_new")).toEqual(newer);
+  });
+
+  it("writes nothing when its job is gone, rather than writing the newest job", async () => {
+    const newer = await seedOlderAndNewer();
+    raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_old'").run();
+    vi.mocked(importProjectSource).mockResolvedValue({
+      success: false,
+      error: new Error("clone failed"),
+    } as Awaited<ReturnType<typeof importProjectSource>>);
+
+    await deliver(message(importMessage({ importId: "imp_old" })));
+
+    expect(await job("imp_new")).toEqual(newer);
+  });
+});
+
+// ============================================================================
+// A message whose own job is gone (SI-370 review)
+// ============================================================================
+
+describe("a message whose own job is gone", () => {
+  /** Every row of the tables a run of the queue writes. */
+  function written() {
+    return {
+      jobs: raw.prepare("SELECT * FROM import_jobs ORDER BY id").all(),
+      metrics: raw.prepare("SELECT * FROM import_metrics").all(),
+      failed: failedImports(),
+      history: syncHistory(),
+    };
+  }
+
+  /** The project and its newer job; the message's own job, imp_old, is deleted. */
+  async function seedDeletedJob() {
+    const entry = await seedProject();
+    await seedJob("imp_old", "2020-01-01T00:00:00.000Z");
+    await seedJob("imp_new");
+    raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_old'").run();
+    return entry;
+  }
+
+  /** The project and a job of the same id, but at another path. */
+  async function seedJobOnAnotherPath() {
+    const entry = await seedProject();
+    const created = await createImportJob(
+      env.DB,
+      {
+        id: "imp_other",
+        projectId: "prj_other",
+        namespace: "@someone-else",
+        slug: "gadgets",
+        sourceUrl: "https://github.com/someone-else/gadgets",
+        branch: "main",
+      },
+      logger,
+    );
+    if (!created.success) throw created.error;
+    return entry;
+  }
+
+  async function expectNothingDone(
+    msg: TestMessage,
+    before: ReturnType<typeof written>,
+    entry: ProjectEntry,
+  ) {
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(importProjectSource).not.toHaveBeenCalled();
+    expect(syncOrImportProject).not.toHaveBeenCalled();
+    expect(written()).toEqual(before);
+    const stored = await getProjectByPath(env.STATE, NAMESPACE, SLUG, logger);
+    expect(stored.success && stored.data).toEqual(entry);
+  }
+
+  it("does no import and writes nothing when its job was deleted", async () => {
+    const entry = await seedDeletedJob();
+    const before = written();
+
+    const msg = message(importMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+  });
+
+  it("does no sync and writes nothing when its job was deleted, leaving the claim", async () => {
+    const entry = await seedDeletedJob();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger);
+    const claim = await syncStatus();
+    const before = written();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+    expect(await syncStatus()).toEqual(claim);
+  });
+
+  it("releases its own claim, made when it was queued, when its job was deleted", async () => {
+    const entry = await seedDeletedJob();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_old");
+    const before = written();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("leaves a newer sync's claim when its job was deleted", async () => {
+    const entry = await seedDeletedJob();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_new");
+    const claim = await syncStatus();
+    const before = written();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+    expect(await syncStatus()).toEqual(claim);
+  });
+
+  it("does no import and writes nothing when its job is on another path", async () => {
+    const entry = await seedJobOnAnotherPath();
+    const before = written();
+
+    const msg = message(importMessage({ importId: "imp_other" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+  });
+
+  it("does no sync and writes nothing when its job is on another path", async () => {
+    const entry = await seedJobOnAnotherPath();
+    const before = written();
+
+    const msg = message(syncMessage({ importId: "imp_other" }));
+    await deliver(msg);
+
+    await expectNothingDone(msg, before, entry);
+  });
+
+  it("stops without completing when its job is deleted during the import", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(importProjectSource).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      return { success: true, data: { remote: REMOTE } } as Awaited<
+        ReturnType<typeof importProjectSource>
+      >;
+    });
+
+    const msg = message(importMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const entry = await getProjectByPath(env.STATE, NAMESPACE, SLUG, logger);
+    expect(entry.success && entry.data?.importCompleted).toBeUndefined();
+    expect(failedImports()).toEqual([]);
+    expect(raw.prepare("SELECT id FROM import_jobs").all()).toEqual([]);
+  });
+
+  it("acks rather than retries a sync that threw after its job was deleted, releasing its claim", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger);
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      throw new Error("connection reset");
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(failedImports()).toEqual([]);
+    expect(syncHistory()).toEqual([]);
+    // The claim the job made when it started is its own, so it goes.
+    expect((await syncStatus())?.lastSyncStatus).toBe("idle");
+  });
+
+  it("releases its own claim when its job is deleted while the sync fails", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      return {
+        remote: REMOTE,
+        error: new AppError("clone interrupted", "GIT_ERROR", 500),
+      } as Awaited<ReturnType<typeof syncOrImportProject>>;
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(failedImports()).toEqual([]);
+    expect(syncHistory()).toEqual([]);
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("leaves a newer sync's claim when its job is deleted while the sync fails", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_2");
+      return {
+        remote: REMOTE,
+        error: new AppError("clone interrupted", "GIT_ERROR", 500),
+      } as Awaited<ReturnType<typeof syncOrImportProject>>;
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("in_progress");
+    expect(status?.claimedBy).toBe("imp_2");
+  });
+
+  it("leaves a newer sync's claim when its job is deleted and the sync throws", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("DELETE FROM import_jobs WHERE id = 'imp_1'").run();
+      await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_2");
+      throw new Error("connection reset");
+    });
+
+    const msg = message(syncMessage());
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("in_progress");
+    expect(status?.claimedBy).toBe("imp_2");
+  });
+});
+
+describe("a cancelled sync beside a newer sync's claim", () => {
+  /** imp_old, cancelled, and the newer imp_new at the same path. */
+  async function seedCancelledOlder() {
+    await seedProject();
+    await seedJob("imp_old", "2020-01-01T00:00:00.000Z");
+    await seedJob("imp_new");
+    raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_old'").run();
+    return job("imp_new");
+  }
+
+  /**
+   * The sync cancels part-way: imp_old is marked cancelled and the claim is
+   * written over, for `claimant` or for no job, before the sync fails or throws.
+   */
+  function cancelMidSync(how: "fails" | "throws", claimant?: string) {
+    vi.mocked(syncOrImportProject).mockImplementation(async () => {
+      raw.prepare("UPDATE import_jobs SET status = 'cancelling' WHERE id = 'imp_old'").run();
+      await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, claimant);
+      if (how === "throws") throw new Error("aborted mid-fetch");
+      return { remote: REMOTE, error: new Error("aborted") } as Awaited<
+        ReturnType<typeof syncOrImportProject>
+      >;
+    });
+  }
+
+  it("leaves a newer sync's claim in progress when cancelled before it started", async () => {
+    const newer = await seedCancelledOlder();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_new");
+    const claim = await syncStatus();
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(syncOrImportProject).not.toHaveBeenCalled();
+    expect(await syncStatus()).toEqual(claim);
+    expect(await job("imp_new")).toEqual(newer);
+  });
+
+  it("releases its own claim when cancelled before it started", async () => {
+    await seedCancelledOlder();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger, "imp_old");
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const status = await syncStatus();
+    expect(status?.lastSyncStatus).toBe("idle");
+    expect(status?.claimedBy).toBeUndefined();
+  });
+
+  it("releases a claim that names no job when cancelled before it started", async () => {
+    await seedCancelledOlder();
+    await setSyncInProgress(env.STATE, NAMESPACE, SLUG, logger);
+
+    const msg = message(syncMessage({ importId: "imp_old" }));
+    await deliver(msg);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect((await syncStatus())?.lastSyncStatus).toBe("idle");
+  });
+
+  it.each(["fails", "throws"] as const)(
+    "leaves a newer sync's claim in progress when cancelled while the sync %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      cancelMidSync(how, "imp_new");
+
+      const msg = message(syncMessage({ importId: "imp_old" }));
+      await deliver(msg);
+
+      expect(failedImports()).toEqual([]);
+      const status = await syncStatus();
+      expect(status?.lastSyncStatus).toBe("in_progress");
+      expect(status?.claimedBy).toBe("imp_new");
+    },
+  );
+
+  it.each(["fails", "throws"] as const)(
+    "releases its own claim when cancelled while the sync %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      cancelMidSync(how, "imp_old");
+
+      const msg = message(syncMessage({ importId: "imp_old" }));
+      await deliver(msg);
+
+      const status = await syncStatus();
+      expect(status?.lastSyncStatus).toBe("idle");
+      expect(status?.claimedBy).toBeUndefined();
+    },
+  );
+
+  it.each(["fails", "throws"] as const)(
+    "releases a claim that names no job when cancelled while the sync %s",
+    async (how) => {
+      await seedProject();
+      await seedJob("imp_old");
+      cancelMidSync(how);
+
+      const msg = message(syncMessage({ importId: "imp_old" }));
+      await deliver(msg);
+
+      expect((await syncStatus())?.lastSyncStatus).toBe("idle");
+    },
+  );
+});
+
+describe("updateImportStatus with a job id", () => {
+  it("refuses a job on another path and writes nothing", async () => {
+    await seedJob("imp_1");
+    const before = await job("imp_1");
+
+    const result = await updateImportStatus(
+      env.DB,
+      "@someone-else",
+      SLUG,
+      "failed",
+      logger,
+      "Import failed: nope",
+      "imp_1",
+    );
+
+    expect(result.success).toBe(false);
+    expect(await job("imp_1")).toEqual(before);
+  });
+
+  it("writes the newest job for the path when no id is given", async () => {
+    await seedJob("imp_old", "2020-01-01T00:00:00.000Z");
+    await seedJob("imp_new");
+
+    const result = await updateImportStatus(env.DB, NAMESPACE, SLUG, "failed", logger, "x");
+
+    expect(result.success && result.data.id).toBe("imp_new");
+    expect((await job("imp_old")).status).toBe("queued");
   });
 });
 
