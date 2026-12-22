@@ -58,6 +58,7 @@ import {
   updateImportProgressById,
   updateImportStatus,
 } from "../storage/imports";
+import { toArtifactsRef } from "../storage/native-reads";
 import { artifactsRepoOwner } from "../storage/project-repo";
 import { readRepoSnapshot, writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectById, getProjectByPath, getWorkspace } from "../storage/state";
@@ -370,8 +371,8 @@ export async function readLiveTip(
   branch: string,
   logger: Logger,
 ): Promise<string | null> {
-  const log = await withArtifactsRepo(env.ARTIFACTS, remote, logger, (repo) =>
-    repo.log({ ref: branch, limit: 1 }),
+  const log = await withArtifactsRepo(env.ARTIFACTS, remote, logger, async (repo) =>
+    repo.log({ ref: await toArtifactsRef(repo, branch), limit: 1 }),
   );
   return log.success ? (log.data[0]?.hash ?? null) : null;
 }

@@ -22,6 +22,7 @@ import {
   listTreeNative,
   readNatively,
   TreeTooLargeError,
+  toArtifactsRef,
 } from "./native-reads";
 
 /** What {@link rootEntryDiffersNative} reports, the same shape as `rootEntryDiffers`. */
@@ -45,7 +46,7 @@ async function rootEntryAt(
   logger: Logger,
 ): Promise<Result<{ tip: string; entry: string | null; oid: string | null }, AppError>> {
   return readNatively("root-entry", artifacts, remote, logger, async (repo) => {
-    const [head] = await repo.log({ ref: branch, limit: 1 });
+    const [head] = await repo.log({ ref: await toArtifactsRef(repo, branch), limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
     const tree = await repo.readTree(head.treeHash);
     if (!tree) throw new Error(`root tree ${head.treeHash} is missing`);
@@ -135,7 +136,7 @@ export async function scanForSubmoduleContentNative(
   logger: Logger,
 ): Promise<Result<SubmoduleContentReport, AppError>> {
   return readNatively("submodule-scan", artifacts, remote, logger, async (repo) => {
-    const [head] = await repo.log({ ref: branch, limit: 1 });
+    const [head] = await repo.log({ ref: await toArtifactsRef(repo, branch), limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
     try {
       const listing = await listTreeNative(repo, {
@@ -364,8 +365,9 @@ export async function startPointOnBranchNative(
   return readNatively("start-point", artifacts, remote, logger, async (repo) => {
     const commit = await repo.readCommit(sha);
     if (commit === null || commit.hash !== sha) return "missing" as const;
+    const ref = await toArtifactsRef(repo, branch);
     for (let offset = 0; offset < MAX_START_POINT_COMMITS; offset += START_POINT_LOG_PAGE) {
-      const page = await repo.log({ ref: branch, limit: START_POINT_LOG_PAGE, offset });
+      const page = await repo.log({ ref, limit: START_POINT_LOG_PAGE, offset });
       if (page.some((entry) => entry.hash === sha)) return "found" as const;
       if (page.length < START_POINT_LOG_PAGE) break;
     }

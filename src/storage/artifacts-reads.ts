@@ -38,6 +38,7 @@ import {
   MAX_TREE_ENTRIES,
   TREE_TOO_LARGE,
   TreeTooLargeError,
+  toArtifactsRef,
   treeTooLargeError,
 } from "./native-reads";
 
@@ -345,7 +346,10 @@ export async function readRepoViewNative(
 ): Promise<Result<RepoView, AppError>> {
   const writes: Promise<void>[] = [];
   const result = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const log = await repo.log({ ref: branch, limit: options.commitDepth ?? 20 });
+    const log = await repo.log({
+      ref: await toArtifactsRef(repo, branch),
+      limit: options.commitDepth ?? 20,
+    });
     const head = log[0];
     // No commits: an empty repository or a branch that does not resolve. The
     // clone path fails here, and the page relies on that — a failed read shows
@@ -450,7 +454,7 @@ export async function readFileFromRepoPreferNative(
   branch = "main",
 ): Promise<Result<string, AppError>> {
   const native = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const blob = await repo.readFile({ ref: branch, path });
+    const blob = await repo.readFile({ ref: await toArtifactsRef(repo, branch), path });
     return blob === null ? null : blob.text();
   });
   if (native.success) {
@@ -491,7 +495,7 @@ export async function readFileBytesNative(
   >
 > {
   return withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const blob = await repo.readFile({ ref: branch, path });
+    const blob = await repo.readFile({ ref: await toArtifactsRef(repo, branch), path });
     if (blob === null) return { kind: "not-found" as const };
     if (blob.size > maxBytes) return { kind: "oversize" as const, size: blob.size };
     return { kind: "bytes" as const, data: new Uint8Array(await blob.arrayBuffer()) };
@@ -515,7 +519,10 @@ export async function getCommitLogPreferNative(
   branch = "main",
 ): Promise<Result<CommitLogEntry[], AppError>> {
   const native = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const log = await repo.log({ ref: branch, limit: Math.min(depth, MAX_NATIVE_LOG_DEPTH) });
+    const log = await repo.log({
+      ref: await toArtifactsRef(repo, branch),
+      limit: Math.min(depth, MAX_NATIVE_LOG_DEPTH),
+    });
     return log.map((c) => ({
       sha: c.hash,
       message: c.message.trim(),
@@ -546,7 +553,7 @@ export async function listFilesInRepoPreferNative(
 ): Promise<Result<string[], AppError>> {
   const writes: Promise<void>[] = [];
   const native = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const [head] = await repo.log({ ref: branch, limit: 1 });
+    const [head] = await repo.log({ ref: await toArtifactsRef(repo, branch), limit: 1 });
     if (!head) return null;
     return listTreeFiles(repo, head, options.treeCache, writes, logger);
   });

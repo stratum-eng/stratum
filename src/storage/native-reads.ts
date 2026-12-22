@@ -129,7 +129,7 @@ export async function readFilesAtBranchNative(
   branch = "main",
 ): Promise<Result<{ commit: string; files: Map<string, string | null> }, AppError>> {
   return readNatively("files-at-branch", artifacts, remote, logger, async (repo) => {
-    const [head] = await repo.log({ ref: branch, limit: 1 });
+    const [head] = await repo.log({ ref: await toArtifactsRef(repo, branch), limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
     const texts = await Promise.all(
       paths.map(async (path) => {
@@ -292,6 +292,65 @@ export async function listRefsNative(
     cursor = next;
   }
   return { branches, tags, peeledTags, native: true };
+}
+
+/** A full commit hash (SHA-1 or SHA-256), which every read accepts as it is. */
+const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/**
+ * The ref the Artifacts binding's `log`, `readFile` and `readTree` accept for
+ * one a caller gave (SI-356). The binding takes a short branch name or a full
+ * commit hash, and reads `HEAD`, `refs/heads/<name>` and `refs/tags/<name>`
+ * as not found. So:
+ *
+ * - `refs/heads/x` becomes `x`;
+ * - `refs/tags/x` becomes the tag's commit (its peeled hash for an annotated
+ *   tag, its target otherwise), read with `listRefs`, which isn't a counted
+ *   operation;
+ * - `HEAD` becomes `defaultBranch` when given, else the repository's own
+ *   default branch from `info()`, else `main`;
+ * - a full hash, and anything else, passes through unchanged.
+ *
+ * A tag the binding doesn't list, or a `listRefs` that fails or is missing,
+ * leaves the ref as given, so the read reports it not found as before.
+ */
+export async function toArtifactsRef(
+  repo: Partial<Pick<ArtifactsRepo, "listRefs" | "info">>,
+  input: string,
+  opts: { defaultBranch?: string } = {},
+): Promise<string> {
+  const ref = input.trim();
+  if (FULL_HASH.test(ref)) return ref;
+  if (ref === "HEAD") {
+    const given = opts.defaultBranch?.trim();
+    if (given) return given;
+    try {
+      const info = typeof repo.info === "function" ? await repo.info() : null;
+      const own = typeof info?.defaultBranch === "string" ? info.defaultBranch.trim() : "";
+      if (own) return own.startsWith("refs/heads/") ? own.slice("refs/heads/".length) : own;
+    } catch {
+      // Fall through to main, as the reads' own default does.
+    }
+    return "main";
+  }
+  if (ref.startsWith("refs/heads/")) return ref.slice("refs/heads/".length);
+  if (ref.startsWith("refs/tags/") && ref.length > "refs/tags/".length) {
+    if (typeof repo.listRefs !== "function") return ref;
+    try {
+      // Sorted by name, so the exact tag comes first among those it prefixes.
+      const result = await repo.listRefs({ prefix: ref, limit: LIST_REFS_PAGE_SIZE });
+      const tag = Array.isArray(result?.refs)
+        ? result.refs.find((entry) => entry?.name === ref)
+        : undefined;
+      const commit =
+        typeof tag?.peeledHash === "string" && tag.peeledHash !== "" ? tag.peeledHash : tag?.hash;
+      if (typeof commit === "string" && FULL_HASH.test(commit)) return commit;
+    } catch {
+      // Leave it as given: the read then reports it not found.
+    }
+    return ref;
+  }
+  return ref;
 }
 
 /**
