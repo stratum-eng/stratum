@@ -200,8 +200,10 @@ describe("readDeployTreeNative", () => {
     );
     if (!result.success) throw result.error;
     expect(deployLimitFailure(result.data, "dist")).toContain("too many directories");
-    // The root, then "dist" itself: none of its 2,000 children is read.
-    expect(readTree).toHaveBeenCalledTimes(2);
+    // This fake has no recursive listing (SI-349), so one listing attempt
+    // answers null and the walk reads the root, then "dist" itself: none of
+    // its 2,000 children is read.
+    expect(readTree).toHaveBeenCalledTimes(3);
   });
 
   it("records a config file over its limit and reads no dir", async () => {

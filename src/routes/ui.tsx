@@ -2863,8 +2863,13 @@ async function loadRepoPageData(
       : {},
   );
   if (!viewResult.success) {
-    // Repo may be empty or unreachable — render with empty data
-    logger.warn("Error loading repo data", { error: viewResult.error.message });
+    // Repo may be empty or unreachable — render with empty data. A tree too
+    // large to list (SI-349, code TREE_TOO_LARGE) renders the same way: it is
+    // not cloned, and the file list shows as unavailable.
+    logger.warn("Error loading repo data", {
+      error: viewResult.error.message,
+      code: viewResult.error.code,
+    });
     return { files: [], filesUnavailable: true, log: [], readme: null };
   }
   const view = viewResult.data;

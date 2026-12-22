@@ -25,6 +25,7 @@ import {
   recordImportFailed,
   recordImportStarted,
 } from "../storage/metrics";
+import { TREE_TOO_LARGE } from "../storage/native-reads";
 import { scanForSubmoduleContentNative } from "../storage/native-repo-checks";
 import { projectRepoName } from "../storage/project-repo";
 import { pushMirrorMode } from "../storage/push-mirrors";
@@ -220,11 +221,21 @@ async function readSubmoduleReport(
   // hiccup, which is the opposite of the best-effort contract documented at the
   // call site.
   try {
-    // Native first (SI-42): a `readTree` walk of the imported tip, no clone.
-    // The clone below runs only when the read API fails, the tree is too large
-    // to walk call by call, or the remote is not an Artifacts repo.
+    // Native first (SI-42): a listing of the imported tip, no clone. The clone
+    // below runs only when the read API fails or the remote is not an
+    // Artifacts repo.
     const native = await scanForSubmoduleContentNative(env.ARTIFACTS, remote, branch, logger);
     if (native.success) return native.data;
+    if (native.error.code === TREE_TOO_LARGE) {
+      // Past the listing's entry cap (SI-349), with no submodule content in what
+      // was listed. A clone of a tree that size would not fit in the Worker
+      // either, so none is tried: the scan did not run, which the caller says.
+      logger.warn("Submodule scan skipped: the imported tree is too large to list", {
+        remote,
+        branch,
+      });
+      return null;
+    }
     logger.warn("Falling back to a clone for the submodule scan", {
       remote,
       branch,

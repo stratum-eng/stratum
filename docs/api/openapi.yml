@@ -714,6 +714,13 @@ paths:
                     items: { type: string }
         "404":
           $ref: "#/components/responses/NotFound"
+        "413":
+          description: >-
+            The repository has more than 200,000 files and folders, more than
+            Stratum lists at once (code ARTIFACTS_TREE_TOO_LARGE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
 

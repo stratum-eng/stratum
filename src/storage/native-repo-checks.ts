@@ -2,8 +2,9 @@
  * Native-read replacements for the clones that only read (SI-42): the
  * promotion guard's root-entry compare, the import's submodule scan and the
  * tag listing's per-tag details. Each answers from the Artifacts binding's
- * `log`, `readTree`, `readCommit` and `readBlob` instead of a packfile
- * unpacked in the Worker.
+ * `log`, `readTree`, `readCommit` and `readBlob` (and, for the submodule scan,
+ * its recursive tree listing, SI-349) instead of a packfile unpacked in the
+ * Worker.
  *
  * Every function here reports failure as a Result and never throws, and every
  * caller falls back to its clone on failure: the read API is part of the
@@ -16,7 +17,12 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, ok } from "../utils/result";
 import type { SubmoduleContentReport, TagDetails } from "./git-ops";
-import { readNatively } from "./native-reads";
+import {
+  type ListedTreeEntry,
+  TreeTooLargeError,
+  listTreeNative,
+  readNatively,
+} from "./native-reads";
 
 /** What {@link rootEntryDiffersNative} reports, the same shape as `rootEntryDiffers`. */
 export interface RootEntryComparison {
@@ -83,28 +89,44 @@ export async function rootEntryDiffersNative(
 }
 
 /**
- * Most `readTree` calls a native submodule scan makes. Each is about 1/100 of
+ * Most folders a native submodule scan reads one by one, when it has to walk
+ * the tree rather than list it (see `listTreeNative`). Each is about 1/100 of
  * an Artifacts operation, so the cap costs at most 20 operations; a repository
- * with more directories is scanned by the clone instead.
+ * with more folders, or more than `MAX_TREE_ENTRIES` entries, is
+ * `TREE_TOO_LARGE` and is not cloned (SI-349).
  */
 export const MAX_SUBMODULE_SCAN_TREES = 2_000;
 
-/** `readTree` calls kept in flight at once during a scan. */
-const SCAN_CONCURRENCY = 16;
+/** The scan's report on `entries`: every gitlink (sorted), and a root `.gitmodules`. */
+function submoduleReport(entries: readonly ListedTreeEntry[]): SubmoduleContentReport {
+  const gitlinkPaths: string[] = [];
+  let hasGitmodules = false;
+  for (const entry of entries) {
+    if (entry.type === "gitlink") gitlinkPaths.push(entry.path);
+    else if (entry.type !== "tree" && entry.path === ".gitmodules") hasGitmodules = true;
+  }
+  // The clone's walk visits paths in sorted order; sort so the report (and
+  // the first paths an error names) does not depend on read order.
+  gitlinkPaths.sort();
+  return { gitlinkPaths, hasGitmodules };
+}
 
 /**
- * The submodule scan of #258 (`scanForSubmoduleContent`), read natively: every
- * tree under `branch`'s tip is listed with `readTree`, and a `gitlink` entry
- * (mode 160000) anywhere, or a `.gitmodules` file at the root, is reported.
+ * The submodule scan of #258 (`scanForSubmoduleContent`), read natively: the
+ * whole tree at `branch`'s tip is listed (`listTreeNative`, SI-349), and a
+ * `gitlink` entry (mode 160000) anywhere, or a `.gitmodules` file at the root,
+ * is reported.
  *
  * Reads the tree objects, as the clone-based scan does, so a gitlink is seen
  * even though a checkout would drop it. The tree-listing cache cannot shortcut
- * this walk: its listings leave gitlinks out, so a cached subtree says nothing
+ * this scan: its listings leave gitlinks out, so a cached tree says nothing
  * about whether one is in it.
  *
- * Fails, so the caller clones, when the branch has no commits, a tree is
- * missing, or the repository has more than {@link MAX_SUBMODULE_SCAN_TREES}
- * directories.
+ * A tree too large to list in full is still reported when what was listed
+ * before the cap holds submodule content; otherwise it is an error with code
+ * `TREE_TOO_LARGE`, for which the caller does not clone. Any other failure (no
+ * commits on the branch, a missing tree, an unsafe path) is an error the
+ * caller may clone for.
  */
 export async function scanForSubmoduleContentNative(
   artifacts: ArtifactsNamespace,
@@ -115,38 +137,23 @@ export async function scanForSubmoduleContentNative(
   return readNatively("submodule-scan", artifacts, remote, logger, async (repo) => {
     const [head] = await repo.log({ ref: branch, limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
-    const gitlinkPaths: string[] = [];
-    let hasGitmodules = false;
-    let trees = 0;
-    let level: { hash: string; prefix: string }[] = [{ hash: head.treeHash, prefix: "" }];
-    while (level.length > 0) {
-      const next: { hash: string; prefix: string }[] = [];
-      for (let start = 0; start < level.length; start += SCAN_CONCURRENCY) {
-        const batch = level.slice(start, start + SCAN_CONCURRENCY);
-        trees += batch.length;
-        if (trees > MAX_SUBMODULE_SCAN_TREES) {
-          throw new Error(`more than ${MAX_SUBMODULE_SCAN_TREES} directories`);
-        }
-        const listings = await Promise.all(batch.map((tree) => repo.readTree(tree.hash)));
-        listings.forEach((entries, index) => {
-          const prefix = batch[index]?.prefix ?? "";
-          // A tree its parent names but the store lacks is a corrupt read:
-          // fail rather than report a scan with a hole in it.
-          if (!entries) throw new Error(`tree under ${prefix || "/"} is missing`);
-          for (const entry of entries) {
-            const path = `${prefix}${entry.name}`;
-            if (entry.type === "tree") next.push({ hash: entry.hash, prefix: `${path}/` });
-            else if (entry.type === "gitlink") gitlinkPaths.push(path);
-            else if (prefix === "" && entry.name === ".gitmodules") hasGitmodules = true;
-          }
-        });
+    try {
+      const listing = await listTreeNative(repo, {
+        commitHash: head.hash,
+        rootTree: head.treeHash,
+        maxWalkTrees: MAX_SUBMODULE_SCAN_TREES,
+        logger,
+      });
+      if (listing === null) throw new Error("the head commit's root tree is missing");
+      return submoduleReport(listing.entries);
+    } catch (error) {
+      if (error instanceof TreeTooLargeError) {
+        // Refuse on what was seen: a gitlink before the cap is one either way.
+        const seen = submoduleReport(error.partial);
+        if (seen.gitlinkPaths.length > 0 || seen.hasGitmodules) return seen;
       }
-      level = next;
+      throw error;
     }
-    // The clone's walk visits paths in sorted order; sort so the report (and
-    // the first paths an error names) does not depend on read order.
-    gitlinkPaths.sort();
-    return { gitlinkPaths, hasGitmodules };
   });
 }
 

@@ -486,3 +486,6 @@ to the project's default branch. Branch names only: an unknown ref is a `404`
 (never a silent fall back to the default), and a name that is both a branch and
 a tag is a `409 AMBIGUOUS_REF` rather than a guess at which was meant. The
 response echoes the `ref` actually read.
+
+`GET .../files` lists at most 200,000 files and folders. A repository with more
+is answered with `413 ARTIFACTS_TREE_TOO_LARGE` rather than a partial list.

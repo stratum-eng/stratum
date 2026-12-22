@@ -2,6 +2,7 @@ import git from "isomorphic-git";
 import { describe, expect, it, vi } from "vitest";
 import { type NodeFS, collectRepoTags, scanForSubmoduleContent } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
+import { TREE_TOO_LARGE } from "../src/storage/native-reads";
 import {
   MAX_SUBMODULE_SCAN_TREES,
   parseTagObject,
@@ -255,7 +256,7 @@ describe("scanForSubmoduleContentNative", () => {
     expect(native).toEqual({ success: true, data: { gitlinkPaths: [], hasGitmodules: false } });
   });
 
-  it("fails, so the import clones, past the directory cap", async () => {
+  it("is TREE_TOO_LARGE past the folder cap, which the import does not clone for", async () => {
     const tree = (depth: number): ArtifactsTreeEntry[] => [
       { name: `d${depth}`, mode: "40000", hash: `t${depth + 1}`, type: "tree" },
     ];
@@ -269,7 +270,8 @@ describe("scanForSubmoduleContentNative", () => {
     const native = await scanForSubmoduleContentNative(artifacts, remoteFor("r"), "main", logger);
     expect(native.success).toBe(false);
     if (native.success) return;
-    expect(native.error.message).toContain(String(MAX_SUBMODULE_SCAN_TREES));
+    expect(native.error.code).toBe(TREE_TOO_LARGE);
+    expect(MAX_SUBMODULE_SCAN_TREES).toBe(2_000);
   });
 
   it("fails rather than reporting a scan with a hole in it when a tree is missing", async () => {

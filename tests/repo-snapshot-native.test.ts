@@ -134,6 +134,25 @@ describe("writeSnapshotFromRepo native read (SI-42)", () => {
     expect(puts.size).toBe(0);
   });
 
+  it("does not clone, and leaves the snapshot alone, for a tree too large to list (SI-349)", async () => {
+    vi.resetModules();
+    vi.doMock("../src/storage/artifacts-reads", () => ({
+      TREE_TOO_LARGE: "ARTIFACTS_TREE_TOO_LARGE",
+      readRepoViewNative: async () => ({
+        success: false,
+        error: Object.assign(new Error("too large"), { code: "ARTIFACTS_TREE_TOO_LARGE" }),
+      }),
+    }));
+    const fresh = await import("../src/storage/repo-snapshot");
+    const { store, puts } = kv();
+    const result = await fresh.writeSnapshotFromRepo(store, binding("").artifacts, project, logger);
+    vi.doUnmock("../src/storage/artifacts-reads");
+    expect(result).toBeNull();
+    expect(mockClone).not.toHaveBeenCalled();
+    expect(mockToken).not.toHaveBeenCalled();
+    expect(puts.size).toBe(0);
+  });
+
   it("falls back to the clone when the native read fails", async () => {
     const { artifacts } = binding("# Hello\n", { failLog: true });
     const { store } = kv();

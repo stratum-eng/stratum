@@ -458,6 +458,19 @@ describe("repository read routes", () => {
   });
 });
 
+describe("GET .../files for a tree too large to list (SI-349)", () => {
+  it("answers 413 with the TREE_TOO_LARGE code, not a 500", async () => {
+    const { treeTooLargeError, TREE_TOO_LARGE } = await import("../src/storage/native-reads");
+    vi.mocked(listFilesInRepoPreferNative).mockResolvedValue({
+      success: false,
+      error: treeTooLargeError(),
+    });
+    const res = await call("GET", pathFor("personal", "files"), "owner");
+    expect(res.status).toBe(413);
+    expect(((await res.json()) as { code: string }).code).toBe(TREE_TOO_LARGE);
+  });
+});
+
 describe("GET .../content", () => {
   it("asks for a path", async () => {
     const res = await call("GET", pathFor("personal", "content"), "owner");
