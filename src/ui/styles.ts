@@ -21,7 +21,6 @@ import {
   REPO_BEHIND_CSS,
   REPO_PAGE_CSS,
   REPO_SYNC_LINE_CSS,
-  REPO_TOO_LARGE_CSS,
 } from "./css/repo";
 import { INVITE_CODES_CSS, PROJECT_SETTINGS_CSS, SETTINGS_FORMS_CSS } from "./css/settings";
 import { SYNC_CSS } from "./css/sync";
@@ -62,7 +61,6 @@ export const STYLE_PARTS = [
   FOOTER_CSS,
   USAGE_BANNER_CSS,
   REPO_BEHIND_CSS,
-  REPO_TOO_LARGE_CSS,
   USAGE_METERS_CSS,
   MENUS_CSS,
   CHANGES_LIST_CSS,

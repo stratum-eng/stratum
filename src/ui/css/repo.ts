@@ -240,12 +240,6 @@ export const REPO_SYNC_LINE_CSS = `/* Repo sync line: where the project syncs fr
 
 `;
 
-/** The repo page's too-large notice: the clone command scrolls rather than overflowing a phone. */
-export const REPO_TOO_LARGE_CSS = `.repo-too-large-notice pre {
-  margin: var(--space-3) 0 0; overflow-x: auto; font-size: var(--text-sm);
-}
-`;
-
 /** The repo page's refresh notice. */
 export const REPO_BEHIND_CSS = `/* Repo page: the cached view is of an earlier commit and a refresh is running.
    Informational, not a warning — nothing is wrong, the page is catching up. */

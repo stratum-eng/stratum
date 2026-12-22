@@ -321,9 +321,9 @@ export const RepoPage: FC<RepoProps> = ({
           file list and README are not shown here. Changes, reviews and merges still work. To browse
           it, clone it and open it locally.
           {cloneUrl && (
-            <pre>
-              <code>git clone {cloneUrl}</code>
-            </pre>
+            <p>
+              <code class="file-path">git clone {cloneUrl}</code>
+            </p>
           )}
         </div>
       )}
