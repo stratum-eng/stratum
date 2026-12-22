@@ -303,8 +303,9 @@ export async function deleteSessionByStoredId(
  * one (NotFoundError), so the caller learns nothing about whether it exists or
  * has expired (SI-375).
  *
- * With `kv` (the STATE namespace), an org owner's break-glass session (SI-411)
- * is never extended, whatever `rememberMe` says: it keeps its 12-hour expiry
+ * `kv` is the STATE namespace, and is required so that no caller can skip the
+ * break-glass check: an org owner's break-glass session (SI-411) is never
+ * extended, whatever `rememberMe` says: it keeps its 12-hour expiry
  * and the refresh answers `SESSION_NOT_EXTENDABLE` (403). A marker that can't
  * be read answers `SESSION_CHECK_UNAVAILABLE` (503) and extends nothing.
  */
@@ -314,7 +315,7 @@ export async function refreshSession(
   userId: string,
   rememberMe: boolean,
   logger: Logger,
-  kv?: KVNamespace,
+  kv: KVNamespace,
 ): Promise<Result<Session, AppError | NotFoundError>> {
   // Never log the raw id (the bearer cookie).
   logger.debug("Refreshing session", { rememberMe });
@@ -345,23 +346,21 @@ export async function refreshSession(
     );
   }
 
-  if (kv !== undefined) {
-    const marker = await getBreakGlassSession(kv, await hashToken(id), logger);
-    if (marker.kind === "unreadable") {
-      return err(
-        new AppError("Session could not be checked", "SESSION_CHECK_UNAVAILABLE", 503, {
-          userId: session.userId,
-        }),
-      );
-    }
-    if (marker.kind === "marked") {
-      logger.warn("Refused to extend a break-glass session", { userId: session.userId });
-      return err(
-        new AppError("Session can't be extended", "SESSION_NOT_EXTENDABLE", 403, {
-          userId: session.userId,
-        }),
-      );
-    }
+  const marker = await getBreakGlassSession(kv, await hashToken(id), logger);
+  if (marker.kind === "unreadable") {
+    return err(
+      new AppError("Session could not be checked", "SESSION_CHECK_UNAVAILABLE", 503, {
+        userId: session.userId,
+      }),
+    );
+  }
+  if (marker.kind === "marked") {
+    logger.warn("Refused to extend a break-glass session", { userId: session.userId });
+    return err(
+      new AppError("Session can't be extended", "SESSION_NOT_EXTENDABLE", 403, {
+        userId: session.userId,
+      }),
+    );
   }
 
   try {
