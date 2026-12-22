@@ -1,6 +1,8 @@
 import type { FC } from "hono/jsx";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { EventRecord } from "../../storage/events";
+import { ActorName } from "../components/actor-name";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 import { ACTIVITY_EVENT_TYPES, type ActivityContext, ActivityList } from "./activity";
 
@@ -12,6 +14,20 @@ export interface OrgActivityProject {
   /** The project's path, "/@acme/api". */
   path: string;
 }
+
+/** One set, change or removal of the org's default policy (SI-388), from the audit log. */
+export interface OrgPolicyChange {
+  change: "set" | "changed" | "removed";
+  /** The org admin who made it. */
+  actorId: string;
+  at: string;
+}
+
+const POLICY_CHANGE_TEXT: Record<OrgPolicyChange["change"], string> = {
+  set: "set the default policy",
+  changed: "changed the default policy",
+  removed: "removed the default policy",
+};
 
 /** The feed's filters, already checked against the org's projects and the known types. */
 export interface OrgActivityFilters {
@@ -38,6 +54,8 @@ interface OrgActivityPageProps {
   older?: string;
   /** This page is not the newest. */
   paged: boolean;
+  /** The latest changes to the org's default policy, newest first (SI-388). */
+  policyChanges?: OrgPolicyChange[];
 }
 
 /** The page's address with these filters and cursor, leaving out what is unset. */
@@ -73,6 +91,7 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
   changeTitles = {},
   older,
   paged,
+  policyChanges = [],
 }) => {
   const byId = new Map(projects.map((project) => [project.id, project]));
   const contextFor = (event: EventRecord): ActivityContext => {
@@ -94,11 +113,35 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
       <div class="page-header">
         <h1>Activity in {org.name}</h1>
         {isAdmin && (
-          <a class="btn" href={`/orgs/${org.slug}/members`}>
-            Members
-          </a>
+          <div class="page-header-actions">
+            <a class="btn" href={`/orgs/${org.slug}/members`}>
+              Members
+            </a>
+            <a class="btn" href={`/orgs/${org.slug}/settings`}>
+              Settings
+            </a>
+          </div>
         )}
       </div>
+
+      {policyChanges.length > 0 && (
+        <div class="card" id="default-policy-changes">
+          <h2>Default policy</h2>
+          <ul class="org-policy-changes">
+            {policyChanges.map((entry) => (
+              <li key={`${entry.at}-${entry.actorId}`}>
+                <ActorName type="user" id={entry.actorId} names={actors} />{" "}
+                {POLICY_CHANGE_TEXT[entry.change]} <Timestamp iso={entry.at} />
+              </li>
+            ))}
+          </ul>
+          {isAdmin && (
+            <p class="settings-help">
+              <a href={`/orgs/${org.slug}/settings#default-policy`}>See the default policy</a>
+            </p>
+          )}
+        </div>
+      )}
 
       {projects.length === 0 ? (
         <div class="empty-state">

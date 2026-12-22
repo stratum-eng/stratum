@@ -263,8 +263,9 @@ doesn't offer or a `webhook` entry with no `url`. Each problem comes back with
 its line and column, and the command exits non-zero, so it fits a pre-commit
 hook or a CI step. Agents use the MCP tool `stratum_check_policy`, and anything
 else can `POST /api/projects/{namespace}/{slug}/policy/check` with
-`{"content": "..."}`. Nothing is read from the project or written, and files
-over 64 KB are refused.
+`{"content": "..."}`. Nothing is written, and files over 64 KB are refused.
+The API's and the MCP tool's answer also says which policy the project's
+changes meet now (see below).
 
 The same fail-closed instinct is why the Sandboxes-dependent entries above are
 commented out. `merge.requiredEvaluators` is enforced against the *latest run*
@@ -275,6 +276,47 @@ means editing `.stratum/policy.yaml`, which is itself a protected config file
 requiring a human approval and refusing force-merge. A change counts as editing a
 protected config file only when the diff's own file headers name it: a test
 fixture or a doc that merely shows a policy file's diff is not one.
+
+### An organization's default policy
+
+A team that imports many repositories doesn't need to commit the same policy
+file to each one. An org admin can set one **default policy** for the
+organization, and every project of the org whose default branch has no
+`.stratum/policy.yaml` (or `stratum.config.json`) of its own is evaluated with
+it. A repository's own policy file always wins entirely: the two are never
+merged, so a project that commits a file gets exactly that file. Projects in a
+personal namespace are not affected, and a default applies only to its own
+org's projects.
+
+Set it in one of three places:
+
+- In the browser, the org's **Settings** page (`/orgs/{slug}/settings`, linked
+  from the members and activity pages): paste the YAML under **Default policy**
+  and choose **Save default policy**, or **Remove default policy**.
+- Over the API, `PUT /api/orgs/{slug}/default-policy` with
+  `{"content": "..."}`, and `DELETE` to remove it
+  ([Organizations API](/reference/endpoints/#default-policy-org-adminsowner)).
+- Over MCP, the tool `stratum_set_org_default_policy`, from a connection
+  signed in as you that isn't bound to an agent: an agent credential is
+  refused, since a person sets the default.
+
+Only org admins can set it, and only as themselves: an agent token, or a
+connection bound to an agent, is refused. The YAML is checked with the same
+rules and limits as a repository's policy file before it is saved, and an
+invalid one is refused with the same message `stratum policy check` would give,
+so nothing broken is stored. A default can't declare `deploys`, which belong to
+one repository. Everything else a repository file can say, it can say, and the
+instance's limits apply to it exactly as they do to a file: it can't do anything
+a repository file can't. If it later stops loading (say the instance no longer
+offers a provider it names), it blocks merges on those projects until an admin
+fixes it, as a broken file would. Every set, change and removal is written to
+the org's audit log and listed on the org's activity page.
+
+Three places say which policy applies, in the same words: **This repository's
+policy file**, **Your organization's default policy** or **No policy**. They
+are the **Policy** line under a change's verdict, the **Gates on this project**
+card in project settings, and the answer of the policy check API and
+`stratum_check_policy` (`policySource` and `policySourceLabel`).
 
 ### The evaluators
 

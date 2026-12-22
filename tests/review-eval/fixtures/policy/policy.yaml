@@ -1,0 +1,22 @@
+# A policy file for the review eval's +policy tests (settings.test.ts): the same
+# llm settings as this repository's .stratum/policy.yaml, under another model,
+# with one review check. review.md beside it is its review guidance.
+evaluators:
+  - type: diff
+    maxLines: 5000
+  - type: llm
+    model: openai/gpt-5.6-terra
+    reasoningEffort: high
+    timeoutMs: 120000
+    maxOutputTokens: 16000
+    advisory: true
+    threshold: 0.6
+    maxDiffChars: 48000
+review:
+  checks:
+    - name: docs
+      mode: warning
+      instructions: |
+        FIXTURE CHECK: fail when a user-facing behaviour changes and no docs page does.
+requireAll: true
+minScore: 0.6

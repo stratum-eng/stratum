@@ -13,6 +13,7 @@
 import { diffTouchesProtectedConfig } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
 import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
+import { policySourceOf } from "../evaluation/policy-source";
 import type { EvalPolicy, EvalResult } from "../evaluation/types";
 import { type FlagEnv, type FlagScope, flags, projectFlagScope } from "../flags";
 import { reportStandingVerdict } from "../github/report-standing";
@@ -331,6 +332,7 @@ export async function runEvaluationJob(
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
     touchesGitHubConfig: diffTouchesGitHubConfig(diff),
     policyAbsent: policy.absent === true,
+    policySource: policySourceOf(policy),
   };
 
   if (reviewDeferred === "blocking") {
@@ -805,10 +807,11 @@ async function recordRunVerdict(
   );
 
   // The flag as this run stored it, not the previous run's (SI-228).
-  const { policyAbsent: _priorPolicyAbsent, ...unflagged } = change;
+  const { policyAbsent: _priorPolicyAbsent, policySource: _priorSource, ...unflagged } = change;
   const updatedChange: Change = {
     ...unflagged,
     ...(policy.absent === true ? { policyAbsent: true } : {}),
+    policySource: policySourceOf(policy),
     // What the row landed on: a request for changes made while the run was
     // pending turns a pass into needs_changes.
     status: finalized.data.status ?? newStatus,

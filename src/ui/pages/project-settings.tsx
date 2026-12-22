@@ -5,6 +5,7 @@ import {
   POLICY_DOCS_URL,
   STARTER_POLICY,
 } from "../../evaluation/policy-notice";
+import { POLICY_SOURCE_LABELS } from "../../evaluation/policy-source";
 import type { PushMirrorView } from "../../routes/mirror";
 import type { ResyncNotice } from "../../routes/resync";
 import type { CiMinutesView } from "../../services/ci-executor";
@@ -457,6 +458,9 @@ const GatesCard: FC<{ gates: ProjectGatesView; importedFromGitHub: boolean }> = 
   return (
     <div class={gates.error !== undefined ? "card card-error" : "card"} id="gates">
       <h3 class="settings-card-title">Gates on this project</h3>
+      <p class="settings-help gates-source">
+        Policy: <strong>{POLICY_SOURCE_LABELS[gates.source]}</strong>
+      </p>
       {gates.error !== undefined ? (
         <>
           <p class="settings-help settings-notice" role="alert">
@@ -470,6 +474,12 @@ const GatesCard: FC<{ gates: ProjectGatesView; importedFromGitHub: boolean }> = 
       ) : gates.absent ? (
         <p class="settings-help">
           There is no policy file on the default branch, so changes get only the defaults:
+        </p>
+      ) : gates.source === "org_default" ? (
+        <p class="settings-help">
+          There is no policy file on the default branch, so every change meets your organization's
+          default policy, in this order. A <code>.stratum/policy.yaml</code> committed here would
+          replace it entirely:
         </p>
       ) : (
         <p class="settings-help">Every change meets these gates, in this order:</p>

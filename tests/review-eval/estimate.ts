@@ -412,6 +412,8 @@ type StoredResults = {
   ranAt?: string;
   model: string;
   reasoningEffort?: string;
+  /** The policy file the run reviewed under (`+policy`), if any. */
+  policy?: string;
   summary: { dollarsPerReview?: number; dollarsPerReviewMedian?: number };
   /** Each case's output tokens, where the case gives a finite number. */
   outputTokens: number[];
@@ -429,8 +431,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  */
 export function storedResults(value: unknown): StoredResults | undefined {
   if (!isRecord(value) || typeof value.model !== "string") return undefined;
-  const { ranAt, reasoningEffort, summary, cases } = value;
+  const { ranAt, reasoningEffort, policy, summary, cases } = value;
   if (ranAt !== undefined && typeof ranAt !== "string") return undefined;
+  if (policy !== undefined && policy !== null && typeof policy !== "string") return undefined;
   if (reasoningEffort !== undefined && reasoningEffort !== null) {
     if (typeof reasoningEffort !== "string") return undefined;
   }
@@ -443,6 +446,7 @@ export function storedResults(value: unknown): StoredResults | undefined {
     ...(ranAt !== undefined ? { ranAt } : {}),
     model: value.model,
     ...(typeof reasoningEffort === "string" ? { reasoningEffort } : {}),
+    ...(typeof policy === "string" ? { policy } : {}),
     summary: {
       ...(finite(mean) ? { dollarsPerReview: mean } : {}),
       ...(finite(median) ? { dollarsPerReviewMedian: median } : {}),
@@ -454,13 +458,15 @@ export function storedResults(value: unknown): StoredResults | undefined {
 }
 
 /**
- * The newest results file in `files` for this model and effort, read as a
- * {@link PriorRun}. Files that can't be read or parsed are skipped.
+ * The newest results file in `files` for this model, effort and policy file
+ * (none for a run without `+policy`), read as a {@link PriorRun}. Files that
+ * can't be read or parsed are skipped.
  */
 export function priorFromResults(
   files: readonly string[],
   model: string,
   reasoningEffort: string | undefined,
+  policy?: string,
 ): PriorRun | undefined {
   let best: { ranAt: string; path: string; stored: StoredResults } | undefined;
   for (const path of files) {
@@ -473,6 +479,7 @@ export function priorFromResults(
     const stored = storedResults(parsed);
     if (stored === undefined) continue;
     if (stored.model !== model || stored.reasoningEffort !== reasoningEffort) continue;
+    if (stored.policy !== policy) continue;
     const ranAt = stored.ranAt ?? "";
     if (!best || ranAt > best.ranAt) best = { ranAt, path, stored };
   }
@@ -530,6 +537,8 @@ export function resultsFiles(dir: string): string[] {
 export function priorRuns(options: {
   model: string;
   reasoningEffort: string | undefined;
+  /** The policy file the run reviews under (`+policy`), if any. */
+  policyLabel?: string | undefined;
   reviewer: string;
   resultsFiles: readonly string[];
   historyPath: string;
@@ -539,6 +548,7 @@ export function priorRuns(options: {
     options.resultsFiles,
     options.model,
     options.reasoningEffort,
+    options.policyLabel,
   );
   if (fromResults) prior.push(fromResults);
   let history: string | undefined;
@@ -593,6 +603,8 @@ export type EstimateCommand = {
   judgePrice: Price | undefined;
   model: string;
   reasoningEffort: string | undefined;
+  /** The policy file the run reviews under (`+policy`), if any. */
+  policyLabel?: string;
   /** The reviewer as the launch-bar history names it. */
   reviewer: string;
   resultsFiles: readonly string[];

@@ -56,7 +56,12 @@ Checks a policy file's text with the merge gate's own rules before you commit
 it. Send `{"content": "<the file's text>"}`, and `"format": "json"` for a
 `stratum.config.json` (the default is YAML, as for `.stratum/policy.yaml`). The
 answer is `valid`, `errors` (each with `line`, `column` and `message`) and the
-`evaluators` the gate would run. Nothing is read from the project or stored.
+`evaluators` the gate would run. It also says which policy the project's
+changes meet now: `policySource` is `repository`, `org_default` or `none`, and
+`policySourceLabel` gives it in the words the pages use ("This repository's
+policy file", "Your organization's default policy" or "No policy"). Those two
+are read the way the gates read the policy, and left out when it can't be read
+just now. Nothing is stored.
 Anyone who can read the project may call it, but it's a `POST`, so a read-only
 API token is refused. Text over 64 KB is refused with `413`. The CLI's
 `stratum policy check` and the MCP tool `stratum_check_policy` use it; see
@@ -2452,6 +2457,32 @@ Organizations. See the
 
 Every add, removal, and role change of a member, and every team created,
 deleted, joined, or left, is recorded in the org's audit log below.
+
+### Default policy (org admins/owner)
+
+- `GET /api/orgs/:slug/default-policy` — the org's default policy (`content`,
+  `setBy`, `setAt`), or `null` when none is set
+- `PUT /api/orgs/:slug/default-policy` — `{ "content": "<yaml>" }` sets or changes it
+- `DELETE /api/orgs/:slug/default-policy` — removes it
+
+Every project of the org whose repository has no `.stratum/policy.yaml` (or
+`stratum.config.json`) on its default branch is evaluated with the org's default
+policy. A repository's own file always wins entirely; the two are never merged.
+Projects in a personal namespace are not affected, and a default applies only
+to its own org's projects. The YAML is checked with the same loader and limits
+as a repository's policy file before it is stored (at most 64 KB): an invalid
+one is refused with `400 POLICY_INVALID` and the loader's message, and so is one
+that declares `deploys`, which belong to one repository. Nothing is stored then.
+
+Org admins only, as people: a plain member gets `403 NOT_ORG_ADMIN`, a
+non-member the same `404` as a missing org, and an agent token or an OAuth
+connection bound to an agent `403 AGENT_CANNOT_SET_POLICY`. Reading is
+admin-only too, because a policy can hold a webhook's literal signing key. In
+the browser it is the org's **Settings** page (`/orgs/{slug}/settings`), and
+agents connected as a person use the MCP tool `stratum_set_org_default_policy`.
+Each set, change and removal is recorded in the audit log below as
+`org.default_policy_changed`, with a hash, the size and the evaluator types but
+never the policy text, and shows on the org's activity page.
 
 ### Audit log (org admins/owner)
 

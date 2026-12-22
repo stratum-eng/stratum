@@ -576,6 +576,31 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
     expect(priorFromResults([undated], "z", undefined)?.source).toBe(undated);
   });
 
+  it("keeps runs under a policy file apart from runs under the bare defaults (+policy)", () => {
+    const files = [
+      write("bare.json", {
+        ranAt: "2026-12-22T00:00:00Z",
+        model: "m",
+        reasoningEffort: "high",
+        policy: null,
+        cases: [{ outputTokens: 100 }],
+      }),
+      write("policy.json", {
+        ranAt: "2026-12-21T00:00:00Z",
+        model: "m",
+        reasoningEffort: "high",
+        policy: ".stratum/policy.yaml",
+        cases: [{ outputTokens: 900 }],
+      }),
+      write("bad-policy.json", { model: "m", reasoningEffort: "high", policy: 4 }),
+    ];
+    expect(priorFromResults(files, "m", "high")?.medianOutputTokens).toBe(100);
+    expect(priorFromResults(files, "m", "high", ".stratum/policy.yaml")?.medianOutputTokens).toBe(
+      900,
+    );
+    expect(priorFromResults(files, "m", "high", "other.yaml")).toBeUndefined();
+  });
+
   it("skips a results file that parses but can't be used, and keeps older valid ones (SI-325)", () => {
     const files = [
       write("null.json", "null"),

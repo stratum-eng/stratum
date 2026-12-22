@@ -88,8 +88,26 @@ Stratum. Pushes to other branches don't.
 
 ## 3. Add a policy
 
-Stratum reads the merge policy from `.stratum/policy.yaml` on the default
-branch. Commit this on GitHub's default branch:
+With the organization from step 2 in place, set one **default policy** for it,
+and every project you import into it uses that policy until a repository
+commits its own. Open the org's **Settings** page (`/orgs/{slug}/settings`,
+linked from its members page), paste the policy below under **Default policy**
+and choose **Save default policy**. Or ask your agent, connected as **Me**:
+
+```text
+Set the acme organization's default policy to the starter policy from the quick start.
+```
+
+That calls `stratum_set_org_default_policy`. Over the API it is
+`PUT /api/orgs/{slug}/default-policy` with `{ "content": "<the YAML>" }`. Only
+org admins can set it, the policy is checked before it is saved, and every
+change is in the org's audit log and on its activity page. See
+[An organization's default policy](/guides/getting-started/#an-organizations-default-policy).
+
+A repository that needs its own gates commits `.stratum/policy.yaml` on its
+default branch instead, and that file then replaces the default entirely for
+that repository; the two are never merged. For one repository on its own, or a
+project in your personal namespace, commit this on GitHub's default branch:
 
 ```yaml
 # .stratum/policy.yaml
@@ -99,16 +117,20 @@ evaluators:
     advisory: true    # it posts findings but never blocks the change
 ```
 
-The secret scan always runs, with or without a policy. Without one, the
-default size limits are the only other evaluator (checks from
-`.stratum/ci.yaml` still run): the project page says **No policy file** and
+The secret scan always runs, with or without a policy. Without a policy file
+or an organization default, the default size limits are the only other
+evaluator (checks from `.stratum/ci.yaml` still run): the project page says
+**No policy file** and
 offers this starter to copy, and every verdict says which evaluators ran. For a
 project imported from GitHub, the notice adds that in layer mode the file goes
 on the GitHub repository's default branch and syncs into Stratum.
 
 To see which gates a change will meet before you open one, open the project's
 **Settings**: the **Gates on this project** card lists them in order, from the
-same policy the evaluator loads. It starts with the secret scan, then each
+same policy the evaluator loads, and its **Policy** line says where that
+policy comes from: **This repository's policy file**, **Your organization's
+default policy** or **No policy**. Each change's verdict says the same. It
+starts with the secret scan, then each
 evaluator in the policy, each marked **Blocking** or **Advisory**, with the AI
 review's model (or the default model, by name) and its named review checks. A
 secret the policy uses is shown by its name, never its value. With no policy

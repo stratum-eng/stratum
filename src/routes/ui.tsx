@@ -22,6 +22,7 @@ import {
 } from "../services/change-notifications";
 import { CI_DEADLINE_ALLOWANCE_MS, ciMinutesView } from "../services/ci-executor";
 import { userConnectionConfig } from "../services/github-pr-author";
+import { orgDefaultPolicyCovers } from "../services/org-default-policy";
 import {
   credentialMintRefusalMessage,
   mintFactorsOf,
@@ -1872,7 +1873,10 @@ app.get("/p/:name", async (c) => {
       canWrite={canWrite}
       nonce={c.get("cspNonce") ?? ""}
       githubAppMissing={githubAppMissing}
-      policyAbsent={policyFileMissing(files, filesUnavailable, true, canWrite)}
+      policyAbsent={
+        policyFileMissing(files, filesUnavailable, true, canWrite) &&
+        !(await orgDefaultPolicyCovers(c.env, project, logger))
+      }
       importedFromGitHub={githubRepoKey(project) !== null}
     />,
   );
@@ -2344,6 +2348,7 @@ app.get("/changes/:id", async (c) => {
             }
           : {}),
         ...(change.policyAbsent === true ? { policyAbsent: true } : {}),
+        ...(change.policySource !== undefined ? { policySource: change.policySource } : {}),
         createdAt: change.createdAt,
         ...(change.mergedAt !== undefined ? { mergedAt: change.mergedAt } : {}),
         ...(change.githubPrUrl !== undefined ? { githubPrUrl: change.githubPrUrl } : {}),
@@ -4221,7 +4226,10 @@ app.get("/:namespace/:slug", async (c) => {
       branchNames={branchNames}
       behindAt={behindAt}
       githubAppMissing={githubAppMissing}
-      policyAbsent={policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite)}
+      policyAbsent={
+        policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite) &&
+        !(await orgDefaultPolicyCovers(c.env, project, logger))
+      }
       importedFromGitHub={githubRepoKey(project) !== null}
     />,
   );
