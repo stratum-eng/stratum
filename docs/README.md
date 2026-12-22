@@ -142,6 +142,7 @@ docs/
 - [ADR 011: Check Runs](adr/011-check-runs.md)
 - [ADR 012: Runtime for the First-Party CI Executor](adr/012-ci-executor-runtime.md)
 - [ADR 013: `@cloudflare/ci` and Workers Builds Against Stratum's CI Executor](adr/013-cloudflare-ci-and-workers-builds.md)
+- [ADR 014: Clone-Free Commits and Squash Merges](adr/014-clone-free-commit.md)
 
 **Historical Reference:**
 - [Archived Documents](archive/README.md) - Code reviews, audits, etc.
