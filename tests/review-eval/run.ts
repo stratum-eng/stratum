@@ -7,7 +7,7 @@
  * numbers mean, and the recorded results.
  *
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
- *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
+ *     [--judge-model M | --judge location] [--case NAME]... [--repeat N] [--policy FILE]
  *     [--budget job|inline] [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
  *     [--context-chars N] [--explore] [--launch-bar [--record]] [--out FILE] [--estimate]
@@ -75,6 +75,15 @@
  * lets the reviewer read files, search and list directories at the case's commit
  * itself before its verdict, within the gate's limits (`DEFAULT_EXPLORE_LIMITS`).
  *
+ * `--model ID+policy`, or `--policy FILE`, reviews as production reviews this
+ * repository: under `.stratum/policy.yaml` (or FILE), loaded with production's
+ * parser, its `llm` entry's settings, the whole policy as policy context, the
+ * `review.md` beside it as review guidance and its `review.checks`. The model
+ * stays the run's, and `#EFFORT` or a flag still wins (settings.ts).
+ *
+ * Every case's description loses the `## Stratum review` block that promotion
+ * put at the top of its GitHub pull request: production's gate never sees it.
+ *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
  *               that is not `@cf/` (`openai/gpt-5.6-luna`) goes to Cloudflare's
@@ -87,12 +96,7 @@
 /// <reference types="vite/client" />
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import {
-  llmMaxOutputTokens,
-  llmTimeoutMs,
-  MAX_ASYNC_REVIEW_TIMEOUT_MS,
-  MAX_LLM_TIMEOUT_MS,
-} from "../../src/evaluation/limits";
+import { llmTimeoutMs, MAX_ASYNC_REVIEW_TIMEOUT_MS } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import {
   AnthropicProvider,
@@ -100,11 +104,7 @@ import {
   OpenAiCompatibleProvider,
   WorkersAiProvider,
 } from "../../src/evaluation/llm-provider";
-import {
-  type ReviewFileSource,
-  reviewContextChars,
-  SUGGESTED_REVIEW_CONTEXT_CHARS,
-} from "../../src/evaluation/review-context";
+import { type ReviewFileSource, reviewContextChars } from "../../src/evaluation/review-context";
 import {
   type CaseScore,
   dollars,
@@ -126,15 +126,9 @@ import {
   validateCase,
 } from "../../src/evaluation/review-eval";
 import { DEFAULT_EXPLORE_LIMITS } from "../../src/evaluation/review-explore";
-import {
-  type EvalPolicy,
-  LLM_REASONING_EFFORTS,
-  type LlmReasoningEffort,
-} from "../../src/evaluation/types";
 import type { AiBinding } from "../../src/types";
 import type { Logger } from "../../src/utils/logger";
 import {
-  type AgentOptions,
   type AgentReviewer,
   CODEX_PRICES,
   codexReviewer,
@@ -145,11 +139,10 @@ import {
   OCR_PRICES,
   OCR_VERSION,
   ocrReviewer,
-  parseAgentOption,
   probeCodexRoute,
   replayReviewer,
 } from "./agents";
-import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
+import { budgetMode, describeBudget } from "./budget";
 import { checkLines, checkPlan, runChecks } from "./check";
 import {
   AGENTIC_JUDGE_NEEDED,
@@ -166,6 +159,19 @@ import {
   launchBarRow,
   recordLaunchBarRow,
 } from "./launch-bar-record";
+import {
+  applyModelValue,
+  budgetLabel,
+  CANDIDATE_BUDGET,
+  DEFAULT_REPEAT,
+  loadRunPolicy,
+  policyLine,
+  type ReviewerArgs,
+  reasoningEffort,
+  reviewedCase,
+  reviewerLabel,
+  runSettings,
+} from "./settings";
 
 /**
  * Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts).
@@ -178,26 +184,12 @@ const CASE_FILES = import.meta.glob<string>("./cases/*.json", {
   import: "default",
 });
 
-type Args = {
+type Args = ReviewerArgs & {
   provider: "workers-ai" | "anthropic" | "openai";
-  model?: string;
   judgeModel?: string;
   cases: string[];
-  repeat: number;
-  maxDiffChars?: number;
-  timeoutMs?: number;
-  maxOutputTokens?: number;
-  reasoningEffort?: LlmReasoningEffort;
   concurrency?: number;
   explain?: boolean;
-  contextChars?: number;
-  explore?: boolean;
-  /** `+verify`, `+floor=SEV`, `+cap=N` for an agentic reviewer (agents.ts). */
-  agent?: AgentOptions;
-  /** `+cases=bar`: only the bar cases (#495 to #502), for a cheaper agentic run. */
-  barOnly?: boolean;
-  /** `job` (default): the reviewer job's budget; `inline`: 120 s (SI-223). */
-  budget?: BudgetMode;
   /** Exit 1 unless both launch bars pass (SI-217). */
   launchBar?: boolean;
   /** Append the run's row to the launch-bar history (SI-232). */
@@ -227,23 +219,10 @@ function parseArgs(argv: string[]): Args {
       }
       args.provider = p;
     } else if (flag === "--model") {
-      // `ID[#EFFORT][+context[=N]][+explore][+repeat=N]`: the workflow's one
-      // model input carries the effort, the repository context (SI-34),
-      // exploration (SI-89), both off by default, and the rounds too.
-      const [spec = "", ...suffixes] = value().split("+");
-      const [model, effort] = spec.split("#", 2);
-      args.model = model;
-      if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
-      for (const suffix of suffixes) {
-        const rounds = /^repeat=(\d+)$/.exec(suffix);
-        args.agent ??= {};
-        if (suffix === "explore") args.explore = true;
-        else if (rounds) args.repeat = Number(rounds[1]);
-        else if (suffix === "cases=bar") args.barOnly = true;
-        else if (parseAgentOption(suffix, args.agent)) continue;
-        else args.contextChars = contextChars(suffix);
-      }
-    } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
+      // `ID[#EFFORT][+context[=N]][+explore][+policy][+repeat=N]` (settings.ts).
+      applyModelValue(value(), args);
+    } else if (flag === "--policy") args.policyFile = value();
+    else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
     else if (flag === "--max-output-tokens") args.maxOutputTokens = Number(value());
     else if (flag === "--judge-model") args.judgeModel = value();
     else if (flag === "--judge") {
@@ -270,42 +249,6 @@ function parseArgs(argv: string[]): Args {
   }
   return args;
 }
-
-/** Rounds per setting: enough to see the spread, and the mean is what a decision uses. */
-const DEFAULT_REPEAT = 3;
-
-/** `context` (the suggested ceiling) or `context=N` from a `--model` value. */
-function contextChars(value: string): number {
-  if (value === "context") return SUGGESTED_REVIEW_CONTEXT_CHARS;
-  const match = /^context=(\d+)$/.exec(value);
-  if (!match) {
-    throw new Error(
-      `model suffix must be +context, +context=N, +explore or +repeat=N, not +${value}`,
-    );
-  }
-  return Number(match[1]);
-}
-
-function reasoningEffort(value: string): LlmReasoningEffort {
-  if (!LLM_REASONING_EFFORTS.includes(value as LlmReasoningEffort)) {
-    throw new Error(`reasoning effort must be one of ${LLM_REASONING_EFFORTS.join(", ")}`);
-  }
-  return value as LlmReasoningEffort;
-}
-
-/**
- * A candidate reviewer's budget (SI-33): what a policy may ask for. The
- * 120-second timeout is the inline ceiling; under `--budget job` a policy at
- * that ceiling gets the reviewer job's budget instead, as in production. The
- * gate's 3,000-token default is what the baseline measures; holding a
- * reasoning model to it measures the gate's limits, not the model.
- */
-const CANDIDATE_BUDGET = {
-  timeoutMs: MAX_LLM_TIMEOUT_MS,
-  maxDiffChars: 100_000,
-  maxOutputTokens: 16_000,
-  concurrency: 4,
-};
 
 function need(name: string): string {
   const v = process.env[name];
@@ -372,38 +315,10 @@ function modelFor(args: Args): string {
   return need("OPENAI_MODEL");
 }
 
-/**
- * The budget and policy a run gives its reviewer, from its flags: the gate's
- * defaults for the gate's own model, a candidate's budget otherwise (SI-33),
- * and the reviewer job's time unless `--budget inline` (SI-223). The run and
- * `--estimate` both build the policy here, so the estimate counts the policy
- * text the run sends.
- */
-function runSettings(args: Args, model: string) {
-  const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
-  const budget = reviewBudget(args.budget ?? "job");
-  const timeoutMs = args.timeoutMs ?? (candidate ? CANDIDATE_BUDGET.timeoutMs : undefined);
-  const maxDiffChars = args.maxDiffChars ?? (candidate ? CANDIDATE_BUDGET.maxDiffChars : undefined);
-  const maxOutputTokens =
-    args.maxOutputTokens ?? (candidate ? CANDIDATE_BUDGET.maxOutputTokens : undefined);
-  const policy: EvalPolicy = {
-    evaluators: [
-      {
-        type: "llm",
-        model,
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        ...(maxDiffChars !== undefined ? { maxDiffChars } : {}),
-        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-        ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
-        ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
-        ...(args.explore ? { explore: true } : {}),
-        // What `withJobBudget` gives a reviewer job's `llm` entry in production.
-        ...(budget.jobBudgetMs !== undefined ? { jobBudgetMs: budget.jobBudgetMs } : {}),
-      },
-    ],
-  };
-  const repeat = Math.max(1, Math.floor(args.repeat) || 1);
-  return { candidate, budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat };
+/** The run's settings (settings.ts), under the policy file when one was asked for. */
+function settingsFor(args: Args, model: string) {
+  const runPolicy = args.policyFile !== undefined ? loadRunPolicy(args.policyFile) : undefined;
+  return runSettings(args, model, runPolicy !== undefined ? { runPolicy } : {});
 }
 
 function makeProvider(args: Args): { provider: LlmProvider; model: string } {
@@ -452,7 +367,8 @@ function loadCases(filter: string[]): ReviewCase[] {
       const parsed = JSON.parse(CASE_FILES[path] ?? "") as unknown;
       const problems = validateCase(parsed);
       if (problems.length > 0) throw new Error(`${path}: ${problems.join("; ")}`);
-      return parsed as ReviewCase;
+      // Without the promotion header production's gate never sees (settings.ts).
+      return reviewedCase(parsed as ReviewCase);
     });
   const picked = filter.length === 0 ? cases : cases.filter((c) => filter.includes(c.name));
   const unknown = filter.filter((name) => !cases.some((c) => c.name === name));
@@ -723,6 +639,11 @@ async function main(): Promise<void> {
       "+context and +explore apply only to a model call, not a replay: or codex: model",
     );
   }
+  if (agentic && args.policyFile !== undefined) {
+    throw new Error(
+      "+policy and --policy apply only to a model call, not a replay:, codex: or ocr: model",
+    );
+  }
   if (args.model?.startsWith("replay:") && args.reasoningEffort !== undefined) {
     throw new Error("#EFFORT does not apply to a replay: model");
   }
@@ -756,11 +677,11 @@ async function main(): Promise<void> {
     args.judgeModel === "location"
       ? locationJudge
       : llmJudge(judgeProvider, args.judgeModel ?? model);
-  const { candidate, budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat } =
-    runSettings(args, model);
+  const settings = settingsFor(args, model);
+  const { candidate, budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat } = settings;
   const cases = loadCases(args.cases);
-  const withContext = (args.contextChars ?? 0) > 0;
-  const readsFiles = withContext || args.explore === true;
+  const withContext = (settings.contextChars ?? 0) > 0;
+  const readsFiles = withContext || settings.explore;
   if (readsFiles) ensureCommits(cases);
   const price = modelPrice(model);
   // Per round: a candidate's four, the baseline's one. The rounds run side by
@@ -807,7 +728,8 @@ async function main(): Promise<void> {
         ` ${score.inputTokens}+${score.outputTokens} tok ${metered.meter.calls} call${metered.meter.calls === 1 ? "" : "s"}` +
         `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
     ];
-    if (args.explain ?? candidate) lines.push(...explainCase(testCase, score));
+    if (args.explain ?? (candidate || settings.runPolicy !== undefined))
+      lines.push(...explainCase(testCase, score));
     // What the reviewer actually said when the gate could not read it: the
     // results file keeps only the reason, and the cause is in the text.
     if (score.reason?.includes("not valid JSON") && metered.lastText !== undefined) {
@@ -818,12 +740,14 @@ async function main(): Promise<void> {
     return score;
   });
 
+  const reviewer = reviewerLabel(args.provider, model, settings);
   const summary = printSummary(scores, price, [
-    `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
+    `model            ${reviewer}`,
+    policyLine(settings),
     `review budget    ${describeBudget(budget)}`,
     `budget           ${llmTimeoutMs({ timeoutMs, jobBudgetMs: budget.jobBudgetMs })} ms per call, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
-    `context          ${withContext ? `${args.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
-    `explore          ${args.explore ? "on (the reviewer reads, searches and lists at each case's commit)" : "off"}`,
+    `context          ${withContext ? `${settings.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
+    `explore          ${settings.explore ? "on (the reviewer reads, searches and lists at each case's commit)" : "off"}`,
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
   ]);
 
@@ -841,8 +765,8 @@ async function main(): Promise<void> {
   historyRow(args, {
     ranAt: new Date(),
     commit: gitCommit(),
-    reviewer: `${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
-    budget: describeBudget(budget),
+    reviewer,
+    budget: budgetLabel(describeBudget(budget), settings),
     repeats: repeat,
     recallByRound: barRecallByRound(barSet.barCases, scores),
     medianDollars: summary.dollarsPerReviewMedian,
@@ -861,15 +785,16 @@ async function main(): Promise<void> {
     provider: args.provider,
     model,
     judge: args.judgeModel ?? model,
-    reasoningEffort: args.reasoningEffort ?? null,
+    reasoningEffort: settings.reasoningEffort ?? null,
+    policy: settings.runPolicy?.label ?? null,
     maxDiffChars: maxDiffChars ?? null,
     timeoutMs: timeoutMs ?? null,
     budget: budget.mode,
     budgetMs: budget.budgetMs,
     jobBudgetMs: budget.jobBudgetMs ?? null,
     maxOutputTokens: maxOutputTokens ?? null,
-    contextChars: withContext ? args.contextChars : 0,
-    explore: args.explore === true,
+    contextChars: withContext ? settings.contextChars : 0,
+    explore: settings.explore,
     repeat,
     summary,
     bar: {
@@ -893,13 +818,11 @@ async function main(): Promise<void> {
  */
 async function estimateLinesFor(args: Args): Promise<string[]> {
   const model = modelFor(args);
-  const { budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat } = runSettings(
-    args,
-    model,
-  );
-  const withContext = (args.contextChars ?? 0) > 0;
+  const settings = settingsFor(args, model);
+  const { budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat } = settings;
+  const withContext = (settings.contextChars ?? 0) > 0;
   const judgeModel = args.judgeModel === "location" ? undefined : (args.judgeModel ?? model);
-  const effort = args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : "";
+  const reviewer = reviewerLabel(args.provider, model, settings);
   const out = args.out !== undefined && existsSync(args.out) ? [args.out] : [];
   return estimateCommand({
     cases: loadCases(args.cases),
@@ -907,18 +830,18 @@ async function estimateLinesFor(args: Args): Promise<string[]> {
     policy,
     repeat,
     price: modelPrice(model),
-    maxOutputTokens: llmMaxOutputTokens({
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-    }),
-    contextChars: withContext ? reviewContextChars({ contextChars: args.contextChars }) : 0,
-    ...(args.explore
+    // The cap each call gets: the policy's under +policy, else the flags' or the gate's.
+    maxOutputTokens: settings.outputCap,
+    contextChars: withContext ? reviewContextChars({ contextChars: settings.contextChars }) : 0,
+    ...(settings.explore
       ? { explore: { rounds: DEFAULT_EXPLORE_LIMITS.rounds, chars: DEFAULT_EXPLORE_LIMITS.chars } }
       : {}),
     judgeModel,
     judgePrice: modelPrice(judgeModel),
     model,
-    reasoningEffort: args.reasoningEffort,
-    reviewer: `${args.provider} ${model}${effort}`,
+    reasoningEffort: settings.reasoningEffort,
+    ...(settings.runPolicy !== undefined ? { policyLabel: settings.runPolicy.label } : {}),
+    reviewer,
     resultsFiles: [
       ...out,
       ...resultsFiles(decodeURIComponent(new URL("results/", import.meta.url).pathname)),
@@ -928,11 +851,12 @@ async function estimateLinesFor(args: Args): Promise<string[]> {
     ),
     launchBar: args.launchBar === true,
     header: [
-      `model            ${args.provider} ${model}${effort}`,
+      `model            ${reviewer}`,
+      policyLine(settings),
       `review budget    ${describeBudget(budget)}`,
       `budget           ${llmTimeoutMs({ timeoutMs, jobBudgetMs: budget.jobBudgetMs })} ms per call, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens`,
-      `context          ${withContext ? `${args.contextChars} chars per call ceiling` : "off (diff alone)"}`,
-      `explore          ${args.explore ? "on" : "off"}`,
+      `context          ${withContext ? `${settings.contextChars} chars per call ceiling` : "off (diff alone)"}`,
+      `explore          ${settings.explore ? "on" : "off"}`,
     ],
   });
 }
