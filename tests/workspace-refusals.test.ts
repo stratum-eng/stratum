@@ -657,7 +657,7 @@ describe("POST /:name/commit failing part-way leaves the workspace as it was", (
     );
     const res = await commit({ files: { "a.txt": "x" } });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(cloneRepo).not.toHaveBeenCalled();
     expect(commitAndPush).not.toHaveBeenCalled();
     expectWorkspaceKept();
@@ -828,7 +828,7 @@ describe("POST /:name/commit with a diff", () => {
     cloneRepo.mockResolvedValue(ok({ fs: new MemoryFS().toNodeFS(), dir: DIR }));
     const res = await commit({ diff: await edit("two", "TWO"), base: "a".repeat(40) });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(commitAndPush).not.toHaveBeenCalled();
   });
 
@@ -869,7 +869,7 @@ describe("POST /:name/commit with a diff", () => {
     cloneRepo.mockResolvedValue(ok({ fs: { ...repo.fs, promises } as gitOps.NodeFS, dir: DIR }));
     const res = await commit({ diff: await edit("two", "TWO"), base: repo.head });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(commitAndPush).not.toHaveBeenCalled();
   });
 });
@@ -931,7 +931,7 @@ describe("POST /:name/commit-parts", () => {
     faults.sql = (sql) => sql.includes("INSERT OR IGNORE INTO commit_upload_parts");
     const res = await part({});
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
   });
 });
 
@@ -974,7 +974,7 @@ describe("POST /:name/commit finishing an upload", () => {
     faults.sql = (sql) => sql.includes("commit_upload_parts");
     const res = await finish(id, { sha256: "0".repeat(64) });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expectNoGitWork();
   });
 
@@ -1104,7 +1104,8 @@ describe("POST /:name/commit finishing an upload", () => {
     const id = await upload("bundle", bundleText);
     const res = await finish(id, { sha256: sha256(BUNDLE) });
     expect(res.status).toBe(status);
-    if (status === 500) expect(await res.json()).toEqual({ error: "Internal error" });
+    if (status === 500)
+      expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(pushWorkspaceBranch).not.toHaveBeenCalled();
     expect(await uploadRows(id)).toBe(1);
   });
@@ -1133,7 +1134,7 @@ describe("POST /:namespace/:slug/workspaces", () => {
     kvStore.set("project:@owner:mine", "{not json");
     const res = await create({ name: "n" });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(forkedNames.size).toBe(0);
   });
 
@@ -1207,7 +1208,7 @@ describe("POST /:namespace/:slug/workspaces", () => {
     faults.kvPut = /^workspace:/;
     const res = await create({ name: "fresh" });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(kvStore.has(wsKey(PROJECT_ID, "fresh"))).toBe(false);
   });
 
@@ -1243,7 +1244,7 @@ describe("GET /:namespace/:slug/workspaces", () => {
     faults.kvList = /^workspace:/;
     const res = await list();
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
   });
 });
 
@@ -1350,7 +1351,7 @@ describe("POST /:namespace/:slug/workspaces/:name/update refusals and failures",
     );
     const res = await update();
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(updateWorkspace).not.toHaveBeenCalled();
   });
 
@@ -1369,7 +1370,7 @@ describe("POST /:namespace/:slug/workspaces/:name/update refusals and failures",
     );
     const res = await update();
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
   });
 
   it("says so when git cannot name the clashing files", async () => {
@@ -1498,7 +1499,7 @@ describe("DELETE /:namespace/:slug/workspaces/:name refusals and failures", () =
     kvStore.set(wsKey(PROJECT_ID, "ws"), "{not json");
     const res = await remove();
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expect(artifactsDelete).not.toHaveBeenCalled();
   });
 
@@ -1525,7 +1526,7 @@ describe("DELETE /:namespace/:slug/workspaces/:name refusals and failures", () =
     faults.kvDelete = /^workspace:/;
     const res = await remove();
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Internal error" });
+    expect(await res.json()).toEqual({ error: "Internal error", requestId: expect.any(String) });
     expectWorkspaceKept();
     expect(artifactsDelete).not.toHaveBeenCalled();
     const marks = await env.DB.prepare("SELECT COUNT(*) AS n FROM workspace_deletions").first<{

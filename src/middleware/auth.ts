@@ -179,7 +179,9 @@ const BOUND_TOKEN_PREFIXES = [
  * deletion cascade is erasing.
  */
 export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
-  const requestId = crypto.randomUUID();
+  // The workspace routes mint their request id first (SI-372), so a refusal
+  // here is logged under the id its answer carries.
+  const requestId = c.get("requestId") ?? crypto.randomUUID();
   const logger = createLogger({
     requestId,
     path: c.req.path,

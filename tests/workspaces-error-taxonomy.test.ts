@@ -189,7 +189,9 @@ describe("S5 — storage failures do not echo tenant identifiers", () => {
     expect(res.status).toBe(500);
     const text = await res.text();
     expect(text).not.toContain("project:");
-    expect(JSON.parse(text)).toEqual({ error: "Internal error" });
+    // The fixed words, and the request id the failure was logged under (SI-372).
+    expect(JSON.parse(text)).toEqual({ error: "Internal error", requestId: expect.any(String) });
+    expect(JSON.parse(text).requestId).toBe(res.headers.get("X-Request-Id"));
   });
 
   // LIST collapses UNAUTHORIZED to a 404 (it treats project existence as
@@ -231,7 +233,9 @@ describe("S5 — storage failures do not echo tenant identifiers", () => {
     expect(res.status).toBe(500);
     const text = await res.text();
     expect(text).not.toContain(PROJECT_ID);
-    expect(JSON.parse(text)).toEqual({ error: "Internal error" });
+    // The fixed words, and the request id the failure was logged under (SI-372).
+    expect(JSON.parse(text)).toEqual({ error: "Internal error", requestId: expect.any(String) });
+    expect(JSON.parse(text).requestId).toBe(res.headers.get("X-Request-Id"));
   });
 
   it("delete: a stranger's CORRUPT response is byte-identical to the MISSING one", async () => {
