@@ -11,6 +11,7 @@ import {
   checkTokenLifetimeForMint,
   TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT,
   tokenLifetimeMintRefusalMessage,
+  tokenLifetimeRefusalMessage,
 } from "../services/org-token-lifetime";
 import { notifySecurityEvent } from "../services/security-notices";
 import {
@@ -379,7 +380,17 @@ app.post("/me/tokens", async (c) => {
     expiresInDays,
   );
   if (lifetimeCheck.outcome === "unavailable") {
-    return internalError("Could not check the organization's token lifetime limit");
+    // Fail closed: no token is minted while the limit can't be read. Same
+    // answer as a token refused on use for the same reason.
+    return c.json(
+      {
+        error: tokenLifetimeRefusalMessage({ slug: lifetimeCheck.slug, maxDays: null }),
+        code: TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT,
+        org: lifetimeCheck.slug,
+        maxTokenLifetimeDays: null,
+      },
+      503,
+    );
   }
   if (lifetimeCheck.outcome === "refused") {
     return c.json(

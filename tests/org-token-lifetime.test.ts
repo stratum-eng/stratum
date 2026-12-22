@@ -7,14 +7,20 @@
  * an org project over REST, git and MCP, the org's own routes, the audit
  * trail, who may change it, and the affected-token count.
  */
+import { renderToString } from "hono/jsx/dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { createApiToken, revokeApiToken } from "../src/storage/api-tokens";
 import { issueTokens, registerClient } from "../src/storage/oauth";
-import { lifetimeWithin, orgTokenLifetimeKey } from "../src/storage/org-token-lifetime";
+import {
+  countTokenLifetimeImpact,
+  lifetimeWithin,
+  orgTokenLifetimeKey,
+} from "../src/storage/org-token-lifetime";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { createSession } from "../src/storage/sessions";
 import type { Env } from "../src/types";
+import { OrgSettingsPage } from "../src/ui/pages/org-settings";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -322,6 +328,37 @@ describe("creating a token under a 90-day limit", () => {
     expect(res.status).toBe(400);
     expect(await res.text()).toContain("expire within 90 days");
   });
+
+  it("refuses with a 503 and mints nothing while the org's limit can't be read", async () => {
+    const key = orgTokenLifetimeKey(acmeId);
+    const stored = await env.STATE.get(key);
+    const countTokens = () =>
+      (
+        raw.prepare("SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?").get("usr_alice") as {
+          n: number;
+        }
+      ).n;
+    const before = countTokens();
+    await env.STATE.put(key, "not a record this code wrote");
+    try {
+      const res = await create({ org: "acme", expiresInDays: 30 });
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        code: "TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT",
+        org: "acme",
+        maxTokenLifetimeDays: null,
+      });
+      expect(String(body.error)).toContain("could not be checked");
+      expect(body).not.toHaveProperty("plaintext");
+      // A token reaching no org is not held up by the unreadable limit.
+      expect((await create({ project: "@alice/notes", expiresInDays: 30 })).status).toBe(201);
+      expect(countTokens()).toBe(before + 1);
+    } finally {
+      if (stored === null) await env.STATE.delete(key);
+      else await env.STATE.put(key, stored);
+    }
+  });
 });
 
 describe("using a token under a 90-day limit", () => {
@@ -524,5 +561,127 @@ describe("lifetimeWithin", () => {
   it("never admits a token without an expiry, or with a time that does not parse", () => {
     expect(lifetimeWithin({ createdAt: created, expiresAt: null }, 365)).toBe(false);
     expect(lifetimeWithin({ createdAt: created, expiresAt: "soon" }, 365)).toBe(false);
+  });
+});
+
+describe("countTokenLifetimeImpact's row bound", () => {
+  let leanId = "";
+  let seq = 0;
+  async function insertToken(
+    userId: string,
+    createdAt: string,
+    binding: [kind: "org" | "project", id: string] | null,
+    expiresAt: string | null = null,
+  ): Promise<void> {
+    seq += 1;
+    await env.DB.prepare(
+      `INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, scope, expires_at,
+                               created_at, binding_kind, binding_id)
+       VALUES (?, ?, 'bulk', ?, 'stratum_user_x', 'read', ?, ?, ?, ?)`,
+    )
+      .bind(
+        `tok_bulk_${seq}`,
+        userId,
+        `hash-bulk-${seq}`,
+        expiresAt,
+        createdAt,
+        binding?.[0] ?? null,
+        binding?.[1] ?? null,
+      )
+      .run();
+  }
+
+  beforeAll(async () => {
+    await env.DB.prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .bind("usr_erin", "erin@test", "erin", await hashToken("legacy-usr_erin"))
+      .run();
+    const lean = await createOrg(env.DB, logger, "usr_erin", "Lean", "lean");
+    if (!lean.success) throw new Error("org setup");
+    leanId = lean.data.id;
+    // Older than everything that counts, so a bound applied before the binding
+    // filter would be filled by them: tokens bound to another org's project
+    // and to another org.
+    for (let i = 0; i < 8; i++) {
+      await insertToken("usr_erin", `2020-01-0${i + 1}T00:00:00.000Z`, ["project", "proj_tool"]);
+    }
+    await insertToken("usr_erin", "2020-02-01T00:00:00.000Z", ["org", "org_elsewhere"]);
+    // What reaches lean: an account-wide token and one bound to its project,
+    // neither expiring (both break), and one bound to lean within 90 days.
+    await insertToken("usr_erin", "2026-01-01T00:00:00.000Z", null);
+    await insertToken("usr_erin", "2026-01-02T00:00:00.000Z", ["project", "proj_lean"]);
+    await insertToken(
+      "usr_erin",
+      "2026-12-01T00:00:00.000Z",
+      ["org", leanId],
+      "2027-02-01T00:00:00.000Z",
+    );
+  });
+
+  it("counts a breaking token even when more irrelevant tokens than the bound exist", async () => {
+    const impact = await countTokenLifetimeImpact(
+      env.DB,
+      logger,
+      leanId,
+      new Set(["proj_lean"]),
+      90,
+      5,
+    );
+    expect(impact).toEqual({ success: true, data: { apiTokens: 2, members: 1 } });
+  });
+
+  it("says the numbers are a floor when the tokens that reach the org fill the bound", async () => {
+    const impact = await countTokenLifetimeImpact(
+      env.DB,
+      logger,
+      leanId,
+      new Set(["proj_lean"]),
+      90,
+      2,
+    );
+    // Oldest first: the account-wide token and the project-bound one.
+    expect(impact).toEqual({ success: true, data: { apiTokens: 2, members: 1, truncated: true } });
+  });
+
+  it("binds the project ids as data, never as SQL", async () => {
+    const impact = await countTokenLifetimeImpact(
+      env.DB,
+      logger,
+      leanId,
+      new Set(["proj_lean') OR 1=1 --", '"]']),
+      90,
+    );
+    // Only the account-wide token reaches lean once its project is not listed.
+    expect(impact).toEqual({ success: true, data: { apiTokens: 1, members: 1 } });
+  });
+});
+
+describe("the settings page's affected-token wording", () => {
+  function render(impact: { apiTokens: number; members: number; truncated?: true }): string {
+    return renderToString(
+      OrgSettingsPage({
+        user: { id: "usr_alice", email: "alice@test", username: "alice" },
+        org: { slug: "acme", name: "Acme" },
+        defaultPolicy: null,
+        tokenLifetime: { maxDays: 90, impact },
+      }) as Parameters<typeof renderToString>[0],
+    );
+  }
+
+  it("never says no member holds one when the count was cut short", () => {
+    const html = render({ apiTokens: 0, members: 0, truncated: true });
+    expect(html).not.toContain("No member holds a token over the limit");
+    expect(html).toContain("others may be");
+  });
+
+  it("calls a cut-short count a floor", () => {
+    expect(render({ apiTokens: 3, members: 2, truncated: true })).toContain(
+      "At least 3 tokens held by 2 members",
+    );
+  });
+
+  it("says no member holds one when every token was checked", () => {
+    expect(render({ apiTokens: 0, members: 0 })).toContain(
+      "No member holds a token over the limit",
+    );
   });
 });

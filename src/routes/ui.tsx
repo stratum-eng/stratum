@@ -1357,7 +1357,7 @@ app.post("/settings/tokens", async (c) => {
             formValues,
           },
     );
-    return c.html(page, lifetimeCheck.outcome === "refused" ? 400 : 500);
+    return c.html(page, lifetimeCheck.outcome === "refused" ? 400 : 503);
   }
 
   const createResult = await createApiToken(c.env.DB, logger, {

@@ -6583,7 +6583,8 @@ paths:
         requires every API token that can reach this org to expire within that
         many days of its creation. Creating a token bound to the org or one of
         its projects without such an expiry is refused with
-        `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`. An existing API token that breaks
+        `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` (`503` with
+        `maxTokenLifetimeDays: null` while the limit can't be read). An existing API token that breaks
         it (account-wide or bound) gets `403 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`,
         with `org` and `maxTokenLifetimeDays`, on this org's projects (including
         git and MCP) and `/api/orgs/{slug}/*` endpoints, except reading the
@@ -7217,7 +7218,10 @@ paths:
                     Omit for a token that never expires. A token bound to an org
                     (or one of its projects) whose maximum token lifetime is set
                     must expire within it, or the request is
-                    `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`.
+                    `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`. If that limit could
+                    not be read, no token is created and the request is
+                    `503 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT` with
+                    `maxTokenLifetimeDays: null`.
                 project:
                   type: string
                   example: "@alice/web"
@@ -7279,6 +7283,14 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: >
+            The token would reach an org whose maximum token lifetime could not
+            be read (code TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT, with `org` and
+            `maxTokenLifetimeDays: null`). No token is created; try again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/users/me/tokens/{id}:
     delete:
@@ -9894,7 +9906,7 @@ components:
               description: Members holding at least one of them
             truncated:
               type: boolean
-              description: More than 10,000 tokens were read; the real numbers are at least these
+              description: More than 10,000 tokens reach the org and only the oldest 10,000 were checked; the real numbers are at least these, even when they are 0
         ipAllowlist:
           type: array
           maxItems: 100

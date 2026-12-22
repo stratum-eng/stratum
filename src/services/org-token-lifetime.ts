@@ -220,7 +220,8 @@ export function tokenLifetimeMintRefusalMessage(slug: string, maxDays: number): 
 export type TokenLifetimeMintCheck =
   | { outcome: "allowed" }
   | { outcome: "refused"; slug: string; maxDays: TokenLifetimeDays }
-  | { outcome: "unavailable" };
+  /** The org's limit could not be read: refuse (fail closed), naming the org. */
+  | { outcome: "unavailable"; slug: string };
 
 /**
  * Check a token about to be minted against the limit of the org it reaches
@@ -236,14 +237,21 @@ export async function checkTokenLifetimeForMint(
 ): Promise<TokenLifetimeMintCheck> {
   if (reachesOrgId === undefined) return { outcome: "allowed" };
   const limit = await getOrgTokenLifetime(env.STATE, reachesOrgId, logger);
-  if (!limit.success) return { outcome: "unavailable" };
+  if (!limit.success) {
+    return { outcome: "unavailable", slug: await orgSlugOrId(env, logger, reachesOrgId) };
+  }
   if (limit.data === null) return { outcome: "allowed" };
   if (expiresInDays !== undefined && expiresInDays <= limit.data.maxDays) {
     return { outcome: "allowed" };
   }
-  const found = await findOrgSlugById(env.DB, logger, reachesOrgId);
-  const slug = found.success && found.data !== null ? found.data : reachesOrgId;
+  const slug = await orgSlugOrId(env, logger, reachesOrgId);
   return { outcome: "refused", slug, maxDays: limit.data.maxDays };
+}
+
+/** The org's slug for an answer, or its id when the slug can't be read. */
+async function orgSlugOrId(env: Pick<Env, "DB">, logger: Logger, orgId: string): Promise<string> {
+  const found = await findOrgSlugById(env.DB, logger, orgId);
+  return found.success && found.data !== null ? found.data : orgId;
 }
 
 /** What a write of the limit did. */

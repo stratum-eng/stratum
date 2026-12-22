@@ -134,8 +134,16 @@ export interface TokenLifetimeImpact {
  * to the org, and tokens bound to one of its projects.
  *
  * `orgProjectIds` are the ids of the projects the org owns. Projects live in
- * KV, not D1, so the caller supplies them. Expiry and lifetime are compared in
- * JavaScript, never SQL: see `isExpired`.
+ * KV, not D1, so the caller supplies them, bound once as a JSON array
+ * (`json_each`) so the bind count does not grow with the org.
+ *
+ * Which tokens reach the org is decided in SQL, before the row bound, so
+ * tokens bound to other orgs or their projects can never fill it. Expiry and
+ * lifetime are compared in JavaScript, never SQL (see `isExpired`), so rows
+ * the bound admits may still be expired or within the limit; they are read in
+ * a fixed order (oldest first) so the same data always gives the same count.
+ *
+ * @param rowLimit Rows read at most. Tests lower it; production uses the default.
  */
 export async function countTokenLifetimeImpact(
   db: D1Database,
@@ -143,43 +151,41 @@ export async function countTokenLifetimeImpact(
   orgId: string,
   orgProjectIds: ReadonlySet<string>,
   maxDays: number,
+  rowLimit: number = TOKEN_LIFETIME_IMPACT_ROW_LIMIT,
 ): Promise<Result<TokenLifetimeImpact, AppError>> {
   try {
     const rows = await db
       .prepare(
-        `SELECT t.user_id, t.created_at, t.expires_at, t.binding_kind, t.binding_id
+        `SELECT t.user_id, t.created_at, t.expires_at
            FROM api_tokens t JOIN users u ON u.id = t.user_id
           WHERE t.purpose = 'api' AND t.revoked_at IS NULL
             AND u.deleting_at IS NULL AND u.disabled_at IS NULL
             AND (u.id = (SELECT owner_id FROM orgs WHERE id = ?)
                  OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = ? AND m.user_id = u.id))
+            AND (t.binding_kind IS NULL
+                 OR (t.binding_kind = 'org' AND t.binding_id = ?)
+                 OR (t.binding_kind = 'project'
+                     AND t.binding_id IN (SELECT p.value FROM json_each(?) p)))
+          ORDER BY t.created_at, t.id
           LIMIT ?`,
       )
-      .bind(orgId, orgId, TOKEN_LIFETIME_IMPACT_ROW_LIMIT)
+      .bind(orgId, orgId, orgId, JSON.stringify([...orgProjectIds]), rowLimit)
       .all<{
         user_id: string;
         created_at: string;
         expires_at: string | null;
-        binding_kind: string | null;
-        binding_id: string | null;
       }>();
     const results = rows.results ?? [];
-    const breaking = results.filter((row) => {
-      if (isExpired(row.expires_at)) return false;
-      const reaches =
-        row.binding_kind === null
-          ? true
-          : row.binding_kind === "org"
-            ? row.binding_id === orgId
-            : row.binding_id !== null && orgProjectIds.has(row.binding_id);
-      if (!reaches) return false;
-      return !lifetimeWithin({ createdAt: row.created_at, expiresAt: row.expires_at }, maxDays);
-    });
+    const breaking = results.filter(
+      (row) =>
+        !isExpired(row.expires_at) &&
+        !lifetimeWithin({ createdAt: row.created_at, expiresAt: row.expires_at }, maxDays),
+    );
     const impact: TokenLifetimeImpact = {
       apiTokens: breaking.length,
       members: new Set(breaking.map((row) => row.user_id)).size,
     };
-    if (results.length >= TOKEN_LIFETIME_IMPACT_ROW_LIMIT) impact.truncated = true;
+    if (results.length >= rowLimit) impact.truncated = true;
     return ok(impact);
   } catch (error) {
     const appError =

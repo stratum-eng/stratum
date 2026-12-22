@@ -130,7 +130,9 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
           ) : (
             <p class="settings-help org-token-lifetime-impact">
               {tokenLifetime.impact.apiTokens === 0
-                ? "No member holds a token over the limit."
+                ? tokenLifetime.impact.truncated === true
+                  ? "Too many tokens to check them all. None of those checked is over the limit, but others may be."
+                  : "No member holds a token over the limit."
                 : `${tokenLifetime.impact.truncated === true ? "At least " : ""}${plural(
                     tokenLifetime.impact.apiTokens,
                     "token",

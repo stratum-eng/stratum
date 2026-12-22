@@ -2496,7 +2496,9 @@ as `org.ip_access_denied`, at most once per member per org every 10 minutes. See
 
 With a limit set, every API token that can reach the org must expire within
 that many days of its creation. Creating a token bound to the org or one of its
-projects without such an expiry returns `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`.
+projects without such an expiry returns `400 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`,
+or `503` with the same code and `maxTokenLifetimeDays: null` when the limit
+could not be read (no token is created).
 An existing token that breaks the limit, account-wide or bound, is refused on
 the org's projects (including git clone and push and MCP) and
 `/api/orgs/:slug/` endpoints with `403 TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`,
@@ -2506,8 +2508,10 @@ its access everywhere else. OAuth grants, sessions, agent tokens and the legacy
 key are not affected.
 
 `tokenLifetimeImpact` counts the members' live API tokens that reach the org and
-break the limit: `{ apiTokens, members }`, plus `truncated: true` past 10,000
-tokens. Counts only, never names. See
+break the limit: `{ apiTokens, members }`. If more than 10,000 tokens reach the
+org, only the oldest 10,000 are checked and `truncated: true` is added: the real
+numbers are then at least these, even when they are `0`. Counts only, never
+names. See
 [Organization API token lifetime](/guides/org-token-lifetime/).
 
 ### Members and teams

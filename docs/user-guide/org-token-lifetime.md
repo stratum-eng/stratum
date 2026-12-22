@@ -26,8 +26,9 @@ curl -X PUT https://app.usestratum.dev/api/orgs/acme/security \
   held by the org's members that break the limit, and how many members hold
   them. It is a count only. It never names a member or a token. The Settings
   page shows the same count, so admins can ask members to replace their tokens.
-  If the org holds more than 10,000 tokens, the count stops there and carries
-  `truncated: true`.
+  If more than 10,000 tokens reach the org, only the oldest 10,000 are checked
+  and the count carries `truncated: true`: the real numbers are then at least
+  the ones shown, even when they are `0`. The Settings page says so too.
 - The limit is independent of `requireSecondFactor` and `ipAllowlist`. You can
   send any of them alone or together.
 
@@ -50,6 +51,10 @@ error. Through the API, `POST /api/users/me/tokens` returns `400` with code
   "maxTokenLifetimeDays": 90
 }
 ```
+
+If Stratum cannot read the org's limit, no token is created: the request
+returns `503` with the same code, the `org`, and `maxTokenLifetimeDays` of
+`null`. Try again in a moment.
 
 An account-wide token (one not limited to a project or an org) is not refused
 when it is created. It also reaches your personal projects and other
