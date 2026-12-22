@@ -910,6 +910,30 @@ email about it; it names the receiver's host, not its full URL. Fix the
 receiver, then press **Resume**: the webhook is active again and its count
 starts from zero. Events that happened while it was paused are not sent.
 
+#### Send events to Slack or Discord
+
+Paste a Slack or Discord incoming webhook URL as the payload URL and Stratum
+posts a short, readable message there instead of its JSON. The format comes
+from the URL, and the Webhooks page shows it next to each webhook as **Slack
+message**, **Discord message** or **JSON**:
+
+- `https://hooks.slack.com/services/...` gets a Slack message.
+- `https://discord.com/api/webhooks/...` or
+  `https://discordapp.com/api/webhooks/...` gets a Discord message.
+- Any other address, including one that only looks similar, gets JSON.
+
+A chat webhook gets one line, with a link to the change, when a change is
+opened, when its evaluation passes or blocks it, and when it merges (in Stratum
+or on GitHub). Other events are not sent to it, and are not counted as failed
+deliveries. The line names the project, the workspace and, for a GitHub merge,
+who merged it; it never holds code, a diff, review findings or a secret. Names
+are escaped so they can't mention `@channel`, `@everyone` or anyone else. The
+link appears only when the instance's `APP_URL` is set.
+
+Chat messages are not signed and carry none of the `X-Stratum-*` headers, since
+Slack and Discord don't check them; the webhook keeps its signing secret, unused.
+Retries and pausing work as above.
+
 ## Where to go next
 
 - [Code Review](/guides/code-review/) — comment threads, line anchors, and verdicts

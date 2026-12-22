@@ -1,5 +1,7 @@
 import type { AnalyticsTracker } from "../analytics/tracker";
 import { trackerForSystem } from "../analytics/tracker";
+import { publicOrigin } from "../services/change-notifications";
+import { chatBody, webhookFormat } from "../services/webhook-chat";
 import { emailWebhookPaused } from "../services/webhook-paused-email";
 import { type EventRecord, getEvent } from "../storage/events";
 import { getProjectById } from "../storage/state";
@@ -55,12 +57,24 @@ export interface WebhookPayload {
 /** How one attempt ended. */
 type AttemptResult =
   | { delivered: true }
+  /**
+   * Nothing was sent, and nothing is recorded: the event is not one the
+   * webhook's chat format carries (SI-385). Neither a delivery nor a failure.
+   */
+  | { delivered: false; skipped: true }
   | {
       delivered: false;
+      skipped?: false;
       /** Worth another attempt: a network error, a timeout, a 5xx, 408 or 429. */
       retriable: boolean;
       statusCode?: number;
     };
+
+/** What goes out for one attempt: the body and its headers. */
+interface OutgoingRequest {
+  body: string;
+  headers: Record<string, string>;
+}
 
 export async function signPayload(secret: string, body: string): Promise<string> {
   const encoder = new TextEncoder();
@@ -109,6 +123,12 @@ function payloadFor(event: EventRecord): WebhookPayload {
  * is honoured) and never calls an address the URL rules refuse today. The
  * event id goes in `X-Stratum-Delivery-Event` on every attempt, so a receiver
  * that saw an earlier attempt land can drop the repeat.
+ *
+ * A webhook whose URL is a Slack or Discord incoming webhook gets that
+ * service's message body instead, unsigned and without the `X-Stratum-*`
+ * headers, and an event its format has no message for is skipped without a
+ * row (SI-385; see `services/webhook-chat.ts`). Retries and pausing work the
+ * same for both.
  */
 async function attemptDelivery(
   env: Env,
@@ -125,6 +145,13 @@ async function attemptDelivery(
     eventType: event.type,
     attempt,
   };
+
+  // A Slack or Discord incoming webhook gets a readable line, and only for the
+  // events that have one (SI-385). Decided before anything is recorded, so an
+  // event it does not carry leaves no row and counts as no failure.
+  const format = webhookFormat(webhook.url);
+  const chat = format === "json" ? null : chatBody(format, event, publicOrigin(env));
+  if (format !== "json" && chat === null) return { delivered: false, skipped: true };
 
   // Checked at create time too; checked again here because the rules can
   // tighten after a webhook was saved, and a retry runs hours later.
@@ -143,30 +170,34 @@ async function attemptDelivery(
     return { delivered: false, retriable: false };
   }
 
-  const body = JSON.stringify(payloadFor(event));
-  // The secret may be sealed at rest (SI-189); it is opened only here, to sign.
-  const secret = await openWebhookSecret(webhook.secret, webhook.id, env);
-  if (secret === null) {
-    // Sealed under a key this instance no longer has. Nothing unsigned goes
-    // out; the log says why, and regenerating the secret fixes it. Not
-    // retried: no wait makes the key come back.
-    logger.error("Webhook signing secret could not be opened", undefined, {
-      webhookId: webhook.id,
-    });
-    await recordDelivery(db, logger, {
-      ...base,
-      status: "failed",
-      error: "The signing secret could not be decrypted on this instance; regenerate it.",
-    });
-    await trackDelivery(tracker, false);
-    return { delivered: false, retriable: false };
-  }
-  const signature = await signPayload(secret, body);
-  const startedAt = Date.now();
-
-  try {
-    const response = await fetch(url.data, {
-      method: "POST",
+  let request: OutgoingRequest;
+  if (chat !== null) {
+    // Not signed: chat services don't check it, and the secret stays here.
+    request = {
+      body: chat,
+      headers: { "Content-Type": "application/json", "User-Agent": "stratum-webhooks" },
+    };
+  } else {
+    const body = JSON.stringify(payloadFor(event));
+    // The secret may be sealed at rest (SI-189); it is opened only here, to sign.
+    const secret = await openWebhookSecret(webhook.secret, webhook.id, env);
+    if (secret === null) {
+      // Sealed under a key this instance no longer has. Nothing unsigned goes
+      // out; the log says why, and regenerating the secret fixes it. Not
+      // retried: no wait makes the key come back.
+      logger.error("Webhook signing secret could not be opened", undefined, {
+        webhookId: webhook.id,
+      });
+      await recordDelivery(db, logger, {
+        ...base,
+        status: "failed",
+        error: "The signing secret could not be decrypted on this instance; regenerate it.",
+      });
+      await trackDelivery(tracker, false);
+      return { delivered: false, retriable: false };
+    }
+    request = {
+      body,
       headers: {
         "Content-Type": "application/json",
         "User-Agent": "stratum-webhooks",
@@ -174,9 +205,17 @@ async function attemptDelivery(
         // The same on every attempt: the receiver's key for dropping a repeat.
         "X-Stratum-Delivery-Event": event.id,
         "X-Stratum-Delivery-Attempt": String(attempt),
-        "X-Stratum-Signature": signature,
+        "X-Stratum-Signature": await signPayload(secret, body),
       },
-      body,
+    };
+  }
+  const startedAt = Date.now();
+
+  try {
+    const response = await fetch(url.data, {
+      method: "POST",
+      headers: request.headers,
+      body: request.body,
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
       // Don't follow a redirect that could point at an internal address after
       // the URL check; an opaque-redirect response is `ok === false` and
@@ -278,6 +317,7 @@ async function settleAttempt(
     await recordDeliveredEvent(env.STATE, webhook.id);
     return;
   }
+  if (result.skipped === true) return;
   if (result.retriable && attempt < WEBHOOK_MAX_ATTEMPTS) {
     if (await queueRetry(env, webhook.id, event.id, attempt + 1, logger)) return;
   }
