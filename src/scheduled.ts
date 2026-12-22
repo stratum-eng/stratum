@@ -1,4 +1,4 @@
-import { runBackup } from "./backup/run-backup";
+import { runBackupAndDrill } from "./backup/restore-drill";
 import { reportReviewCost } from "./billing/review-cost-report";
 import { reconcileReviewSpend } from "./billing/review-reconcile";
 import { sweepGitHubChecks } from "./github/actions-checks";
@@ -76,6 +76,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * wall-clock budget, and a slow `project-sync` sharing that budget could starve
  * or truncate the DR-critical backup. Keeping them on separate crons gives each
  * the full invocation budget.
+ *
+ * The weekly restore drill (SI-381) is not a job of its own: it runs inside
+ * `backup`, after the run's manifest is written, because jobs on one cron
+ * start together and the drill needs that run. It acts on staging only, on
+ * Mondays (UTC), and drills only the pinned repos.
  *
  * `import-sweep` is safe on the 5-minute tick despite that reasoning: it is one
  * indexed query plus at most `SWEEP_BATCH_LIMIT` small writes, and recovery
@@ -234,7 +239,10 @@ const JOB_RUNNERS: JobRunners = {
   "event-sweep": (env, logger) => sweepStaleEvents(env, logger),
   "deletion-sweep": (env, logger) => sweepDeletionJobs(env, logger),
   "import-sweep": (env, logger) => runImportSweep(env, logger),
-  backup: (env, logger) => runBackup(env, logger, new Date().toISOString()),
+  // On staging, on Mondays, the weekly restore drill (SI-381) follows the
+  // backup in the same job, since it drills the run the backup just wrote.
+  // Anywhere else it returns at once.
+  backup: (env, logger) => runBackupAndDrill(env, logger, new Date()),
   "ttl-sweep": (env, logger) => runTtlSweep(env, logger),
   "webhook-secret-seal": (env, logger) => sealStoredWebhookSecrets(env.DB, logger, env),
   "project-sync": (env) => syncAllProjects(env),

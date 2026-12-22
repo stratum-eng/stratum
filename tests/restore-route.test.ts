@@ -200,3 +200,57 @@ describe("POST /api/admin/restore/:runTs/repos/:projectId", () => {
     expect((await post('{"force":true}')).status).toBe(expected);
   });
 });
+
+describe("GET /api/admin/restore/drill", () => {
+  const drillReq = (headers: Record<string, string> = {}) =>
+    new Request("http://localhost/api/admin/restore/drill", { method: "GET", headers });
+  const pass = {
+    date: "2026-12-21T04:00:00.000Z",
+    runTs: "2026-12-21T04:00:00.000Z",
+    status: "passed",
+    repos: [],
+    pinnedMissing: [],
+  };
+  const drillEnv = (environment?: string) =>
+    ({
+      DB: {},
+      ADMIN_API_KEY: ADMIN_KEY,
+      ...(environment !== undefined ? { STRATUM_ENVIRONMENT: environment } : {}),
+      STATE: {
+        get: vi.fn(async (key: string) =>
+          key === "backup:restore-drill:passes" ? JSON.stringify([pass]) : null,
+        ),
+      },
+    }) as unknown as Env;
+
+  it("403 without admin credentials, and reads nothing", async () => {
+    const env = drillEnv("staging");
+    const res = await makeApp().fetch(drillReq(), env, ctx);
+    expect(res.status).toBe(403);
+    expect(env.STATE.get).not.toHaveBeenCalled();
+  });
+
+  it("200 with the stored drill results for an admin", async () => {
+    const res = await makeApp().fetch(
+      drillReq({ "X-Admin-API-Key": ADMIN_KEY }),
+      drillEnv("staging"),
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      drill: { runsHere: boolean; passes: Array<{ status: string }> };
+    };
+    expect(body.drill.runsHere).toBe(true);
+    expect(body.drill.passes).toEqual([pass]);
+  });
+
+  it("says the drill does not run outside staging", async () => {
+    const res = await makeApp().fetch(
+      drillReq({ "X-Admin-API-Key": ADMIN_KEY }),
+      drillEnv("production"),
+      ctx,
+    );
+    const body = (await res.json()) as { drill: { runsHere: boolean } };
+    expect(body.drill.runsHere).toBe(false);
+  });
+});

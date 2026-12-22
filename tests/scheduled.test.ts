@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { runBackupAndDrill } from "../src/backup/restore-drill";
 import { type JobRunners, jobsForCron, runScheduledJobs } from "../src/scheduled";
 import type { Env } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+
+// Only the default `backup` runner is checked against this stub, so the real
+// backup and drill never run here.
+vi.mock("../src/backup/restore-drill", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/backup/restore-drill")>()),
+  runBackupAndDrill: vi.fn(async () => ({ restoreDrill: { status: "not-drill-day" } })),
+}));
 
 // Stub runners that resolve immediately, so the dispatch is exercised without
 // executing (and failing) the real backup/sync/sweep jobs against a mock env.
@@ -124,5 +132,20 @@ describe("runScheduledJobs", () => {
 
   it("registers nothing for an unknown cron", () => {
     expect(collect("@bogus")).toHaveLength(0);
+  });
+});
+
+describe("the default backup runner", () => {
+  it("runs the backup and the weekly restore drill together (SI-381)", async () => {
+    const env = {} as Env;
+    const logger = {} as Logger;
+    const scheduled: Promise<unknown>[] = [];
+
+    runScheduledJobs("0 4 * * *", env, logger, (p) => scheduled.push(p));
+
+    expect(scheduled).toHaveLength(1);
+    await expect(scheduled[0]).resolves.toEqual({ restoreDrill: { status: "not-drill-day" } });
+    expect(runBackupAndDrill).toHaveBeenCalledTimes(1);
+    expect(runBackupAndDrill).toHaveBeenCalledWith(env, logger, expect.any(Date));
   });
 });

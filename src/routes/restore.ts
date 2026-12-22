@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { applyRepoRestore } from "../backup/apply-repo-restore";
 import { planRestore } from "../backup/plan-restore";
+import { isDrillEnvironment, readDrillPasses } from "../backup/restore-drill";
 import { recordAudit } from "../storage/audit";
 import type { Env } from "../types";
 import { isAdminRequest } from "../utils/admin";
@@ -33,6 +34,22 @@ async function requireAdmin(c: {
   );
   return isAdmin ? { ok: true, logger } : { ok: false };
 }
+
+// GET /api/admin/restore/drill — the weekly restore drill's latest results
+// (SI-381), newest first. Staging runs the drill on Mondays after the backup;
+// elsewhere the list stays empty. Read-only.
+app.get("/drill", async (c) => {
+  const auth = await requireAdmin(c);
+  if (!auth.ok) return forbidden("Administrator access required");
+  const passes = await readDrillPasses(c.env.STATE, auth.logger);
+  return ok({
+    drill: {
+      runsHere: isDrillEnvironment(c.env),
+      schedule: "Mondays, after the 04:00 UTC backup",
+      passes,
+    },
+  });
+});
 
 // GET /api/admin/restore/:runTs/plan — dry-run "is this backup restorable?" check.
 // Reads and decrypts every blob in the run and verifies it against the manifest.
