@@ -15,6 +15,10 @@ info:
     discovery documents), which sit outside `/api/*` but are the surface an MCP
     client speaks to.
 
+    `tests/openapi-routes.test.ts` compares this file with the application's
+    route table: a route on these surfaces that is missing here, or a path or
+    method here that nothing serves, fails the test suite.
+
     Not covered here:
     - HTML page routes (`/`, `/p/*`, `/changes/*`, `/auth/*` — including the
       SSO sign-in flow at `/auth/sso/*` — `/dev-login`, `/ui.css`, ...).
@@ -684,6 +688,49 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/projects/{namespace}/{slug}/import/delete:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    post:
+      operationId: deleteImport
+      tags: [imports]
+      summary: Discard a failed or cancelled import
+      description: >-
+        Removes the project's latest import job, so an abandoned failure stops
+        showing on the project page. Only a `failed` or `cancelled` import can
+        be discarded; cancel a running one first. Needs a user who may import
+        into the namespace: their own, or an org they can write to.
+      responses:
+        "200":
+          description: Import discarded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  namespace: { type: string }
+                  slug: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The import is not `failed` or `cancelled`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/projects/{namespace}/{slug}/files:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -1250,6 +1297,67 @@ paths:
           description: GitHub could not be reached (`code` = `github`)
         "503":
           description: The GitHub App is not configured on this instance (`not-configured`), or the mirror could not be saved (`failed`)
+    post:
+      operationId: configurePushMirrorByPost
+      tags: [mirror]
+      summary: Configure the project's push mirror (the same as PUT)
+      description: >-
+        The same as `PUT`, with the same body, rules and answers, for clients
+        that send `POST`. The project settings page's form posts here
+        (`application/x-www-form-urlencoded`; a checkbox is on when present)
+        and is answered with a `302` redirect back to the settings page
+        carrying a fixed notice code, for a refusal as well as a success.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo]
+              properties:
+                repo:
+                  type: string
+                  description: The GitHub repository, as `owner/repository`
+                enabled: { type: boolean, default: true }
+                acceptPullRequests: { type: boolean }
+                requireContributorAgreement: { type: boolean }
+                autoImportDependencyUpdates: { type: boolean }
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [repo]
+              properties:
+                repo: { type: string }
+                enabled: { type: string, description: Present when ticked }
+                acceptPullRequests: { type: string, description: Present when ticked }
+                requireContributorAgreement: { type: string, description: Present when ticked }
+                autoImportDependencyUpdates: { type: string, description: Present when ticked }
+      responses:
+        "200":
+          description: Mirror saved (JSON requests), as for PUT
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mirror]
+                properties:
+                  mirror: { $ref: "#/components/schemas/PushMirror" }
+        "302":
+          description: Form posts are redirected back to the project's settings page
+        "400":
+          description: "`repo` is not `owner/repository` (`code` = `invalid-repo`)"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: As for PUT
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: As for PUT
+        "502":
+          description: GitHub could not be reached (`code` = `github`)
+        "503":
+          description: As for PUT
     delete:
       operationId: deletePushMirror
       tags: [mirror]
@@ -1272,6 +1380,40 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /api/projects/{namespace}/{slug}/mirror/delete:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    post:
+      operationId: deletePushMirrorByPost
+      tags: [mirror]
+      summary: Remove the project's push mirror (the settings form's DELETE)
+      description: >-
+        The same as `DELETE /api/projects/{namespace}/{slug}/mirror`, for an
+        HTML form, which cannot send `DELETE`. Project admins only (user
+        identity). A JSON request (`Content-Type: application/json`) gets the
+        same answers as `DELETE`; any other is redirected to the project
+        settings page with a fixed notice code.
+      responses:
+        "200":
+          description: Mirror removed (JSON requests)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+        "302":
+          description: Form post; redirect to the settings page
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/projects/{namespace}/{slug}/mirror/resume:
     parameters:
@@ -2655,9 +2797,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
-  /api/agent-reviews/{reviewId}:
+  /api/agent-reviews/{id}:
     parameters:
-      - name: reviewId
+      - name: id
         in: path
         required: true
         schema: { type: string, pattern: "^arv_[0-9a-f]{32}$" }
@@ -2740,9 +2882,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
-  /api/deploy-reports/{deploymentId}:
+  /api/deploy-reports/{id}:
     parameters:
-      - name: deploymentId
+      - name: id
         in: path
         required: true
         schema: { type: string }
@@ -3656,6 +3798,56 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/changes/{id}/overlaps:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+    get:
+      operationId: getChangeOverlaps
+      tags: [changes]
+      summary: Other open changes whose last evaluated diff touches the same files
+      description: >-
+        The other open changes in the change's project whose last evaluated
+        diff shares a file with this one's. A change's files are recorded when
+        an evaluation's verdict lands. At most 20 changes, oldest first, each
+        listing at most 10 shared paths; `sharedPathCount` counts them all.
+        `overlaps` is empty for a change that is not open itself. Needs read
+        access to the project; anyone else gets the same `404` as for a change
+        that does not exist.
+      security: [{ bearerAuth: [] }, {}]
+      responses:
+        "200":
+          description: The overlapping changes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changeId, overlaps]
+                properties:
+                  changeId: { type: string }
+                  overlaps:
+                    type: array
+                    items:
+                      type: object
+                      required: [changeId, title, workspace, status, paths, sharedPathCount]
+                      properties:
+                        changeId: { type: string }
+                        title:
+                          type: string
+                          description: The other change's title, else its workspace name
+                        workspace: { type: string }
+                        status: { type: string }
+                        paths:
+                          type: array
+                          items: { type: string }
+                          description: Shared paths, sorted, at most 10
+                        sharedPathCount:
+                          type: integer
+                          description: How many paths the two changes share in all
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/changes/{id}/import:
     parameters:
       - $ref: "#/components/parameters/ChangeId"
@@ -4132,9 +4324,9 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
-  /api/checks/{checkRunId}:
+  /api/checks/{id}:
     parameters:
-      - name: checkRunId
+      - name: id
         in: path
         required: true
         schema: { type: string }
@@ -4484,6 +4676,142 @@ paths:
             is closed on GitHub (`PULL_REQUEST_CLOSED`)
         "502":
           description: GitHub refused or could not be reached (`GITHUB_ERROR`)
+
+  /api/changes/{id}/pr-feedback:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+    get:
+      operationId: getChangePullRequestFeedback
+      tags: [changes]
+      summary: Review feedback on a promoted change's GitHub pull request
+      description: |
+        The reviews, line review comments and conversation comments on the pull
+        request the change was promoted to, read with the instance's GitHub App,
+        so an agent with no GitHub credential of its own can answer the review.
+        Pending reviews are left out. Each list is read up to 10 pages; a longer
+        one is cut to its oldest items and named in `truncated`. Bodies over
+        20,000 characters are cut and carry `bodyTruncated: true`. The bodies are
+        other people's and bots' words.
+
+        Needs read access to the project; agent tokens are accepted. Anyone else
+        gets the same `404` as for a change that does not exist.
+      security: [{ bearerAuth: [] }, {}]
+      responses:
+        "200":
+          description: The pull request's feedback
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changeId, pullRequest, lastPromotedAt, reviews, reviewComments, comments]
+                properties:
+                  changeId: { type: string }
+                  pullRequest:
+                    type: object
+                    required: [number, url, state, headSha]
+                    properties:
+                      number: { type: integer }
+                      url: { type: string }
+                      state: { type: string, enum: [draft, open, merged, closed] }
+                      headSha: { type: string }
+                  lastPromotedAt:
+                    type: [string, "null"]
+                    format: date-time
+                    description: When the change was last promoted; `newSincePromotion` is measured from it.
+                  reviews:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, author, state, body, submittedAt, commitId, url, newSincePromotion]
+                      properties:
+                        id: { type: integer }
+                        author: { $ref: "#/components/schemas/PullRequestFeedbackAuthor" }
+                        state:
+                          type: string
+                          description: As GitHub reports it, e.g. APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
+                        body: { type: string }
+                        bodyTruncated: { type: boolean, enum: [true] }
+                        submittedAt: { type: [string, "null"] }
+                        commitId: { type: [string, "null"] }
+                        url: { type: [string, "null"] }
+                        newSincePromotion: { type: boolean }
+                  reviewComments:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [id, author, path, line, body, inReplyTo, commitId, onCurrentHead, createdAt, url, newSincePromotion]
+                      properties:
+                        id: { type: integer }
+                        author: { $ref: "#/components/schemas/PullRequestFeedbackAuthor" }
+                        path: { type: string }
+                        line: { type: [integer, "null"] }
+                        body: { type: string }
+                        bodyTruncated: { type: boolean, enum: [true] }
+                        inReplyTo: { type: [integer, "null"] }
+                        commitId: { type: [string, "null"] }
+                        onCurrentHead:
+                          type: boolean
+                          description: Whether it was made on the pull request's current head commit
+                        createdAt: { type: [string, "null"] }
+                        url: { type: [string, "null"] }
+                        newSincePromotion: { type: boolean }
+                  comments:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, author, body, createdAt, url, newSincePromotion]
+                      properties:
+                        id: { type: integer }
+                        author: { $ref: "#/components/schemas/PullRequestFeedbackAuthor" }
+                        body: { type: string }
+                        bodyTruncated: { type: boolean, enum: [true] }
+                        createdAt: { type: [string, "null"] }
+                        url: { type: [string, "null"] }
+                        newSincePromotion: { type: boolean }
+                  truncated:
+                    type: array
+                    items: { type: string, enum: [reviews, reviewComments, comments] }
+                    description: Lists that had more than 10 pages, cut to their oldest items
+                  commentsUnavailable:
+                    type: string
+                    description: >-
+                      Set when GitHub would not let the App read the conversation
+                      comments; the reviews and review comments are still returned
+                      and `comments` is empty.
+        "403":
+          description: The GitHub App lacks the Pull requests permission on the repository (`GITHUB_APP_PERMISSION_DENIED`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: >-
+            No such change, or no read access (as for a missing change); the
+            change was never promoted (`NOT_PROMOTED`); or GitHub no longer has
+            its pull request (`PR_NOT_FOUND`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >-
+            The App cannot read the project's repository (`GITHUB_NOT_CONNECTED`),
+            or the pull request is on a repository the project is no longer
+            linked to (`PR_NOT_ON_LINKED_REPO`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: GitHub could not be read (`GITHUB_ERROR`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: GitHub is rate limiting the instance (`GITHUB_RATE_LIMITED`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/changes/{id}/comments:
     parameters:
@@ -5293,6 +5621,96 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/workspaces/{name}/commit-parts:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+        description: Workspace name (scoped by projectId in the body)
+    post:
+      operationId: sendWorkspaceCommitPart
+      tags: [workspaces]
+      summary: Send one part of a large commit's diff or git bundle
+      description: |
+        For a `git diff --binary` or a git bundle too large to send in one
+        request: send it in numbered parts, each with the sha256 of its data,
+        then finish with `POST /api/workspaces/{name}/commit` naming the
+        `upload` and the number of `parts`. Leave `upload` out of the first
+        part; its answer gives the id to send with the rest. Sending a part
+        again with the same sha256 is a no-op, so a retry is safe.
+
+        At most 64 parts of 1 MiB each, 4 unfinished uploads per caller, and
+        the commit's own size limit for all parts together. An upload expires
+        an hour after its first part. It belongs to the caller, project and
+        workspace that started it; to anyone else it does not exist (`404`).
+        Requires project write access and workspace write access, like a
+        commit; a refusal reads as a missing workspace (`404`). Agent tokens
+        are accepted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projectId, kind, part, data, sha256]
+              properties:
+                projectId: { type: string, format: uuid }
+                upload:
+                  type: string
+                  pattern: "^upl_[0-9a-f]{32}$"
+                  description: The id the first part's answer gave. Leave it out to start an upload.
+                kind:
+                  type: string
+                  enum: [diff, bundle]
+                  description: "`diff` is `git diff --binary` text; `bundle` is the base64 of a git bundle."
+                part:
+                  type: integer
+                  minimum: 1
+                  maximum: 64
+                data:
+                  type: string
+                  description: This part's text, at most 1 MiB in UTF-8.
+                sha256:
+                  type: string
+                  pattern: "^[0-9a-fA-F]{64}$"
+                  description: The sha256 of this part's data.
+      responses:
+        "200":
+          description: The part is stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [upload, kind, received, bytes, expiresAt]
+                properties:
+                  upload: { type: string, description: The upload id to send with the next part and the commit }
+                  kind: { type: string, enum: [diff, bundle] }
+                  received:
+                    type: array
+                    items: { type: integer }
+                    description: The part numbers stored so far
+                  bytes: { type: integer, description: The bytes stored so far, all parts together }
+                  expiresAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: >-
+            No such workspace, or no write access to it; or no such upload for
+            this caller and workspace, or it expired (`NOT_FOUND`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The request body is too large (`PAYLOAD_TOO_LARGE`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -6187,6 +6605,53 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/orgs/{slug}/usage:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+    get:
+      operationId: getOrgUsage
+      tags: [orgs]
+      summary: This month's AI review count and cost, for the org and each of its projects
+      description: >-
+        The figures the org usage page shows, for the calendar month so far in
+        UTC. Org admins and the owner only; an agent token counts as its owner.
+        Anyone else, a member included, gets the same `404` as for a missing
+        org. A review that recorded no dollars is counted in `notPriced`, not
+        as free.
+      responses:
+        "200":
+          description: Review counts and cost
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [month, org, projects]
+                properties:
+                  month:
+                    type: object
+                    required: [start, end]
+                    description: The month so far, as `YYYY-MM-DD` days in UTC; `end` is exclusive.
+                    properties:
+                      start: { type: string, format: date }
+                      end: { type: string, format: date }
+                  org: { $ref: "#/components/schemas/ReviewCosts" }
+                  projects:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/ReviewCosts"
+                        - type: object
+                          required: [project, name]
+                          properties:
+                            project:
+                              type: string
+                              description: The project's path, `@org/slug`
+                            name: { type: string }
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
@@ -7996,7 +8461,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
-  /api/github/installations/{installationId}/link:
+  /api/github/installations/{id}/link:
     post:
       operationId: linkGitHubAppInstallation
       tags: [github]
@@ -8031,10 +8496,11 @@ paths:
         `linked_elsewhere`, ...). Accepts JSON, or a form post, which is
         redirected straight to GitHub.
       parameters:
-        - name: installationId
+        - name: id
           in: path
           required: true
           schema: { type: integer }
+          description: The GitHub App installation id
       requestBody:
         content:
           application/json:
@@ -8084,7 +8550,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
-  /api/github/installations/{installationId}/unlink:
+  /api/github/installations/{id}/unlink:
     post:
       operationId: unlinkGitHubAppInstallation
       tags: [github]
@@ -8095,10 +8561,11 @@ paths:
         uses the app on its repositories, unless an operator binding in
         `GITHUB_ALLOWED_OWNERS` covers them.
       parameters:
-        - name: installationId
+        - name: id
           in: path
           required: true
           schema: { type: integer }
+          description: The GitHub App installation id
       responses:
         "200":
           description: Unlinked
@@ -9023,6 +9490,58 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/backfill-project-id/webhooks/apply:
+    post:
+      operationId: adminBackfillWebhookProjectIds
+      tags: [admin]
+      summary: Stamp legacy webhooks with their project id
+      description: >-
+        Sets `project_id` on each legacy webhook row whose project name matches
+        exactly one project across all namespaces. A name shared by more than
+        one project (`ambiguous`) or by none (`unresolved`) is left alone and
+        reported, never guessed. Rows are updated one at a time, so a failure
+        part way can leave earlier rows already stamped. Audited as
+        `webhook.project_id_backfilled`. `remainingNullRows` should read 0
+        after a clean run.
+      security:
+        - bearerAuth: []
+        - adminApiKey: []
+      responses:
+        "200":
+          description: What the run changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report, audited]
+                properties:
+                  report:
+                    type: object
+                    required: [updated, skipped, remainingNullRows]
+                    properties:
+                      updated: { type: integer }
+                      skipped:
+                        type: array
+                        items:
+                          type: object
+                          required: [webhookId, project, reason]
+                          properties:
+                            webhookId: { type: string }
+                            project: { type: string }
+                            reason: { type: string, enum: [ambiguous, unresolved] }
+                      remainingNullRows:
+                        type: integer
+                        description: Webhook rows still without a project id after this run.
+                  audited:
+                    type: boolean
+                    description: >-
+                      False when the rows were stamped but the audit entry could
+                      not be written.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /scim/v2/ServiceProviderConfig:
     get:
       operationId: scimServiceProviderConfig
@@ -9363,15 +9882,24 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  resource: { type: string }
-                  authorization_servers:
-                    type: array
-                    items: { type: string }
-                  scopes_supported:
-                    type: array
-                    items: { type: string }
+                $ref: "#/components/schemas/ProtectedResourceMetadata"
+
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      tags: [mcp]
+      summary: Protected-resource metadata (RFC 9728), at the path derived from `/mcp`
+      description: >-
+        The same document as `/.well-known/oauth-protected-resource`. RFC 9728
+        derives the metadata path from the resource's own path, while several
+        MCP clients ask for the bare document, so both are served.
+      security: []
+      responses:
+        "200":
+          description: Metadata document, built from the request origin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedResourceMetadata"
 
   /.well-known/oauth-authorization-server:
     get:
@@ -9851,6 +10379,54 @@ components:
             message: { type: string }
             data: {}
 
+    ProtectedResourceMetadata:
+      type: object
+      description: >-
+        RFC 9728 protected-resource metadata for the MCP endpoint. Sent with
+        `Cache-Control: no-store`.
+      required: [resource, authorization_servers, scopes_supported, bearer_methods_supported]
+      properties:
+        resource:
+          type: string
+          description: The MCP endpoint's resource identifier, on the request's origin
+        authorization_servers:
+          type: array
+          items: { type: string }
+          description: The request's origin, which is also the authorization server
+        scopes_supported:
+          type: array
+          items: { type: string }
+        bearer_methods_supported:
+          type: array
+          items: { type: string, enum: [header] }
+        resource_documentation:
+          type: string
+          description: The MCP guide on the documentation site
+    PullRequestFeedbackAuthor:
+      type: [object, "null"]
+      description: A GitHub account; null when GitHub reports none (a deleted account)
+      required: [login, bot]
+      properties:
+        login: { type: string }
+        bot: { type: boolean }
+    ReviewCosts:
+      type: object
+      description: AI review runs in a period and what they cost.
+      required: [reviews, totalUsd, medianUsd, notPriced]
+      properties:
+        reviews:
+          type: integer
+          description: Reviews that called a model and recorded a dollar figure.
+        totalUsd: { type: number }
+        medianUsd:
+          type: [number, "null"]
+          description: Null when no priced review ran in the period.
+        notPriced:
+          type: integer
+          description: >-
+            Reviews that called a model and recorded no dollars (the project's
+            own key, or a model with no price), left out of `reviews`, the
+            total and the median.
     OAuthError:
       type: object
       required: [error]
