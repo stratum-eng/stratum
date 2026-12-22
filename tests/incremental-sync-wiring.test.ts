@@ -31,6 +31,8 @@ vi.mock("../src/storage/deletion", () => ({
 }));
 
 vi.mock("../src/storage/imports", () => ({
+  // The job a message names is never gone here (SI-370).
+  isImportJobGone: vi.fn(async () => false),
   isImportCancelled: vi.fn(async () => false),
   updateImportStatus: vi.fn(async () => ({ success: true, data: undefined })),
   deleteImportJob: vi.fn(async () => ({ success: true, data: undefined })),

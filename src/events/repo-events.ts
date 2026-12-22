@@ -97,7 +97,11 @@ export type RepoEventOutcome =
    * An import event: `running` means the import's own job still holds it, so
    * the Workflow looks again later; the others are how finishing it ended.
    */
-  | { kind: "import"; projectId: string; action: "running" | "completed" | "cancelled" | "failed" }
+  | {
+      kind: "import";
+      projectId: string;
+      action: "running" | "completed" | "cancelled" | "failed" | "dropped";
+    }
   | { kind: "project"; projectId: string; snapshot: boolean; mirror: boolean }
   | {
       kind: "workspace";

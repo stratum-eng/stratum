@@ -843,6 +843,29 @@ export async function isImportCancelled(
 }
 
 /**
+ * Whether the job `importId` names is gone: no row has that id, or the row is
+ * for another project path.
+ *
+ * {@link isImportCancelled} answers `false` for such a job, the same as for an
+ * active one, so a queue message must ask this first: a late or duplicate
+ * message whose job was cancelled and deleted, or a message whose id names a
+ * job at another path, would otherwise clone, import or sync into the project
+ * while only its status writes failed (SI-370). A read that fails is not taken
+ * as gone, as {@link isImportCancelled} does not take it as cancelled: the
+ * job runs, and its later checks read again.
+ */
+export async function isImportJobGone(
+  db: D1Database,
+  namespace: string,
+  slug: string,
+  importId: string,
+  logger: Logger,
+): Promise<boolean> {
+  const target = await readTargetJob(db, namespace, slug, importId, logger);
+  return target.success && target.data === null;
+}
+
+/**
  * Remove a cancelled import's rows: every row for the path, which is how a
  * cancel tears down the project's import state.
  *
