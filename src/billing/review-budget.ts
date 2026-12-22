@@ -111,6 +111,10 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object
   // rates on Cloudflare's model page (Dec 6, 2026): the review eval's pick
   // for the reviewer, so the caps count it at its own price, not the fallback.
   "openai/gpt-5.6-luna": { inputPerMTok: 0.2, outputPerMTok: 1.2 },
+  // GPT-6 Luna, the newest Luna, at OpenAI's list price (Dec 22, 2026):
+  // half of 5.6 Luna's input rate and under half its output rate, with a
+  // cached-input rate of its own.
+  "openai/gpt-6-luna": { inputPerMTok: 0.1, outputPerMTok: 0.5, cachedInputPerMTok: 0.01 },
   // The agent reviewer's models (SI-105), through the same Unified Billing.
   ...AGENT_MODEL_PRICES,
 });

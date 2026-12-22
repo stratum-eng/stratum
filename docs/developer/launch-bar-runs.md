@@ -45,3 +45,4 @@ is not in the summary lines under the table.
 
 | Date | Commit | Reviewer | Budget | Repeats | Bar recall placed | Median $/review | Mean $/review | Recall bar | Cost bar |
 |---|---|---|---|---|---|---|---|---|---|
+| 2026-12-22 | 28f4d72596c2 | workers-ai openai/gpt-5.6-luna | reviewer job, 600 s per review (wrangler.toml production) | 3 | 0.12 (3.0 of 25; rounds 0.08 to 0.16) | $0.0044 | $0.0058 | fail | pass |
