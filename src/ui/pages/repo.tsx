@@ -42,6 +42,10 @@ interface RepoProps {
    * only the second means "this project has no content".
    */
   filesUnavailable?: boolean;
+  /** The tree has more files than Stratum lists, so the page shows a notice instead. */
+  treeTooLarge?: boolean;
+  /** The project's git URL, offered in the too-large notice. */
+  cloneUrl?: string;
   log: Array<{ sha: string; message: string; author: string; timestamp: number }>;
   readme?: string | null;
   user?: { id: string; email: string; username: string } | null;
@@ -94,6 +98,13 @@ interface RepoProps {
   importedFromGitHub?: boolean;
 }
 
+/** Drops a trailing "<email>" by string search, not a pattern, so no tag-like text survives. */
+function authorName(author: string): string {
+  const open = author.indexOf("<");
+  const close = open === -1 ? -1 : author.indexOf(">", open);
+  return (close === -1 ? author : author.slice(0, open) + author.slice(close + 1)).trim();
+}
+
 function truncateCommit(sha?: string): string {
   if (!sha) return "Unknown";
   return sha.slice(0, 7);
@@ -113,6 +124,8 @@ export const RepoPage: FC<RepoProps> = ({
   project,
   files,
   filesUnavailable,
+  treeTooLarge,
+  cloneUrl,
   log,
   readme,
   user,
@@ -136,7 +149,7 @@ export const RepoPage: FC<RepoProps> = ({
   // and an in-progress import badge — three claims that could not all be true.
   // A failed listing also yields no files, but that is the one moment a user
   // most needs Sync Now, so it must not be mistaken for an empty repo.
-  const hasContent = files.length > 0 || filesUnavailable === true;
+  const hasContent = files.length > 0 || filesUnavailable === true || treeTooLarge === true;
   const isSyncing = project.lastSyncStatus === "in_progress";
   const hasUpdates = syncStatus?.hasUpdates;
   const syncFailed = project.lastSyncStatus === "failed";
@@ -309,85 +322,101 @@ export const RepoPage: FC<RepoProps> = ({
         </output>
       )}
 
-      <div class="repo-layout">
-        <div class="repo-sidebar">
-          <div class="card">
-            <h2>Files</h2>
-            <FileTree
-              nodes={buildFileTree(files)}
-              namespace={project.namespace}
-              slug={project.slug}
-              nonce={nonce}
-              refName={refName}
-            />
-          </div>
+      {treeTooLarge && (
+        <div class="page-notice repo-too-large-notice" role="status">
+          This repository is too large for Stratum to list in the browser (over 200,000 files and
+          folders, or over 500 folders when it has to be read folder by folder), so the file list
+          and README are not shown here. Changes, reviews and merges still work. To browse it, clone
+          it and open it locally.
+          {cloneUrl && (
+            <p>
+              <code class="file-path">git clone {cloneUrl}</code>
+            </p>
+          )}
         </div>
+      )}
 
-        <div class="repo-main">
-          {readme && (
-            <div class="card readme-card">
-              <h2>README</h2>
-              {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
-              <div
-                class="markdown-body"
-                dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(readme, {
-                    links: {
-                      repo: `/${project.namespace}/${project.slug}`,
-                      ref: refName,
-                      dir: "",
-                      files: new Set(files),
-                    },
-                    anchors: true,
-                    // Under the card's "README" <h2>, below the page's <h1> (SI-25).
-                    headingOffset: 2,
-                  }),
-                }}
+      {!treeTooLarge && (
+        <div class="repo-layout">
+          <div class="repo-sidebar">
+            <div class="card">
+              <h2>Files</h2>
+              <FileTree
+                nodes={buildFileTree(files)}
+                namespace={project.namespace}
+                slug={project.slug}
+                nonce={nonce}
+                refName={refName}
               />
             </div>
-          )}
+          </div>
 
-          <div class="card">
-            <h2>Recent commits</h2>
-            {log.length === 0 ? (
-              <div class="empty-state">
-                <p>No commits yet.</p>
+          <div class="repo-main">
+            {readme && (
+              <div class="card readme-card">
+                <h2>README</h2>
+                {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
+                <div
+                  class="markdown-body"
+                  dangerouslySetInnerHTML={{
+                    __html: renderMarkdown(readme, {
+                      links: {
+                        repo: `/${project.namespace}/${project.slug}`,
+                        ref: refName,
+                        dir: "",
+                        files: new Set(files),
+                      },
+                      anchors: true,
+                      // Under the card's "README" <h2>, below the page's <h1> (SI-25).
+                      headingOffset: 2,
+                    }),
+                  }}
+                />
               </div>
-            ) : (
-              <table class="table table-stack commit-table">
-                <thead>
-                  <tr>
-                    <th scope="col" class="commit-sha">
-                      SHA
-                    </th>
-                    <th scope="col">Message</th>
-                    <th scope="col" class="commit-author">
-                      Author
-                    </th>
-                    <th scope="col" class="commit-date">
-                      Date
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {log.map((commit) => (
-                    <tr key={commit.sha}>
-                      <td class="mono commit-sha">{commit.sha.slice(0, 7)}</td>
-                      <td class="commit-message cell-primary">{commit.message.split("\n")[0]}</td>
-                      <td class="commit-author">{commit.author.replace(/<[^>]+>/, "").trim()}</td>
-                      <td class="commit-date">
-                        {Number.isFinite(commit.timestamp) && (
-                          <Timestamp iso={new Date(commit.timestamp * 1000).toISOString()} />
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
             )}
+
+            <div class="card">
+              <h2>Recent commits</h2>
+              {log.length === 0 ? (
+                <div class="empty-state">
+                  <p>No commits yet.</p>
+                </div>
+              ) : (
+                <table class="table table-stack commit-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="commit-sha">
+                        SHA
+                      </th>
+                      <th scope="col">Message</th>
+                      <th scope="col" class="commit-author">
+                        Author
+                      </th>
+                      <th scope="col" class="commit-date">
+                        Date
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {log.map((commit) => (
+                      <tr key={commit.sha}>
+                        <td class="mono commit-sha">{commit.sha.slice(0, 7)}</td>
+                        <td class="commit-message cell-primary">{commit.message.split("\n")[0]}</td>
+                        <td class="commit-author">{authorName(commit.author)}</td>
+                        <td class="commit-date">
+                          {Number.isFinite(commit.timestamp) && (
+                            <Timestamp iso={new Date(commit.timestamp * 1000).toISOString()} />
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </Layout>
   );
 };

@@ -57,6 +57,7 @@ import {
   kvTreeListingCache,
   loadRepoViewPreferNative,
   readFileBytesNative,
+  TREE_TOO_LARGE,
 } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import {
@@ -1797,6 +1798,7 @@ app.get("/p/:name", async (c) => {
   // Distinguishes "this repo is empty" from "the listing failed": both leave
   // `files` empty, but only the first should hide content-gated actions.
   let filesUnavailable = false;
+  let treeTooLarge = false;
   let log: Array<{ sha: string; message: string; author: string; timestamp: number }> = [];
   let readme: string | null = null;
   let importProgress = null;
@@ -1860,6 +1862,7 @@ app.get("/p/:name", async (c) => {
       );
       files = data.files;
       filesUnavailable = data.filesUnavailable;
+      treeTooLarge = data.treeTooLarge === true;
       log = data.log;
       readme = data.readme;
     } else {
@@ -1900,6 +1903,8 @@ app.get("/p/:name", async (c) => {
       }}
       files={files}
       filesUnavailable={filesUnavailable}
+      treeTooLarge={treeTooLarge}
+      cloneUrl={`${new URL(c.req.url).origin}/${project.namespace}/${project.slug}.git`}
       log={log}
       readme={readme}
       user={userResult}
@@ -2832,6 +2837,8 @@ type RepoPageData = {
   filesUnavailable: boolean;
   log: CommitLogEntry[];
   readme: string | null;
+  /** The tree has more files than Stratum lists (SI-349), so none are shown. */
+  treeTooLarge?: boolean;
   /**
    * Set when the page is a cached view of an earlier commit, served while a
    * background read catches it up: the commit the view was taken at.
@@ -2924,7 +2931,13 @@ async function loadRepoPageData(
       error: viewResult.error.message,
       code: viewResult.error.code,
     });
-    return { files: [], filesUnavailable: true, log: [], readme: null };
+    return {
+      files: [],
+      filesUnavailable: true,
+      log: [],
+      readme: null,
+      ...(viewResult.error.code === TREE_TOO_LARGE ? { treeTooLarge: true } : {}),
+    };
   }
   const view = viewResult.data;
   if (view.files === null) logger.warn("Failed to list files in repo", { branch });
@@ -4145,6 +4158,7 @@ app.get("/:namespace/:slug", async (c) => {
   // Distinguishes "this repo is empty" from "the listing failed": both leave
   // `files` empty, but only the first should hide content-gated actions.
   let filesUnavailable = false;
+  let treeTooLarge = false;
   let log: Array<{ sha: string; message: string; author: string; timestamp: number }> = [];
   let readme: string | null = null;
   let behindAt: string | undefined;
@@ -4229,6 +4243,7 @@ app.get("/:namespace/:slug", async (c) => {
     );
     files = data.files;
     filesUnavailable = data.filesUnavailable;
+    treeTooLarge = data.treeTooLarge === true;
     log = data.log;
     readme = data.readme;
     behindAt = data.behindAt;
@@ -4267,6 +4282,8 @@ app.get("/:namespace/:slug", async (c) => {
       }}
       files={files}
       filesUnavailable={filesUnavailable}
+      treeTooLarge={treeTooLarge}
+      cloneUrl={`${new URL(c.req.url).origin}/${project.namespace}/${project.slug}.git`}
       log={log}
       readme={readme}
       user={userResult}

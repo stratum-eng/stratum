@@ -1288,6 +1288,23 @@ describe("the submodule scan after an import", () => {
     expect(entry.success && entry.data?.importCompleted).toBe(true);
   });
 
+  it("says in the import's result that the scan was skipped for size (SI-358)", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    vi.mocked(scanForSubmoduleContentNative).mockResolvedValue({
+      success: false,
+      error: new AppError("tree too large to list", TREE_TOO_LARGE, 413),
+    });
+
+    await deliver(message(importMessage()));
+
+    const row = raw.prepare("SELECT * FROM import_jobs WHERE id = 'imp_1'").get() as Record<
+      string,
+      unknown
+    >;
+    expect(JSON.stringify(row)).toContain("submodule scan was skipped");
+  });
+
   it.each([
     [
       "the read token cannot be minted",
