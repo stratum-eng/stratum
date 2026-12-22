@@ -150,7 +150,7 @@ A comment is either **floating** — attached to the change as a whole — or
 ```bash
 # A floating comment on the change
 curl -X POST https://app.usestratum.dev/api/changes/chg_123/comments \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"body": "Worth a follow-up issue, not a blocker."}'
 ```
@@ -162,7 +162,7 @@ accepted only alongside a `file`+`line` anchor.
 
 ```bash
 curl -X POST https://app.usestratum.dev/api/changes/chg_123/comments \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
         "body": "This retries on a 4xx — the circuit breaker will trip on client errors.",
@@ -187,7 +187,7 @@ Passing `parentCommentId` posts a reply into an existing thread:
 
 ```bash
 curl -X POST https://app.usestratum.dev/api/changes/chg_123/comments \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"body": "Good catch — fixed in the next commit.", "parentCommentId": "cmt_456"}'
 ```
@@ -196,7 +196,7 @@ curl -X POST https://app.usestratum.dev/api/changes/chg_123/comments \
 
 ```bash
 curl -X POST https://app.usestratum.dev/api/changes/chg_123/comments/cmt_456/resolve \
-  -H "Authorization: Bearer stratum_user_xxxxx"
+  -H "Authorization: Bearer $STRATUM_TOKEN"
 ```
 
 `POST .../unresolve` reopens it. Two rules are worth knowing:
@@ -215,10 +215,15 @@ A review is a verdict on the whole change:
 
 ```bash
 curl -X POST https://app.usestratum.dev/api/changes/chg_123/reviews \
-  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"verdict": "approve", "comment": "Reads well, tests cover the retry path."}'
+  -d '{"verdict": "request_changes", "comment": "Needs a test for the 429 path."}'
 ```
+
+**Approving takes a signed-in person.** A scoped API token or an OAuth grant
+(what MCP clients and the CLI hold) can request changes or comment, but
+`approve` from one is refused with `403 SESSION_REQUIRED` and an `approveUrl`
+(the change page): approve there, signed in.
 
 | Verdict | Effect on the change |
 |---|---|

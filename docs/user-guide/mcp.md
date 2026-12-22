@@ -546,7 +546,8 @@ git -c credential.helper= \
     -c 'credential.helper=!f() { echo username=stratum; echo "password=$STRATUM_GIT_TOKEN"; }; f' \
     push stratum HEAD:main
 
-# URL token: simplest, but the token is then stored in .git/config.
+# URL token: simplest, but the token is then in git's command-line arguments
+# and your shell history, where other local processes can read it until it expires.
 git push https://stratum:stratum_git_…@stratum.example.com/@acme/billing/workspaces/fix-retries.git HEAD:main
 ```
 
