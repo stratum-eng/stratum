@@ -21,9 +21,11 @@
  * dot dropped and converted to its ASCII (punycode) form (`emailDomainOf`),
  * compared EXACTLY: `acme.com` covers neither `evilacme.com` nor
  * `sub.acme.com` (a subdomain must be verified as a domain of its own, exactly
- * as SSO sign-in itself checks). The session check reads the domain in SQL,
- * which can do neither conversion; an account stored with such an address
- * never gets a session to check, since sign-in decides in TypeScript.
+ * as SSO sign-in itself checks). The session check matches the stored
+ * address's domain in SQL, which can do neither conversion, and for an address
+ * those steps change it looks the normalised domain up in TypeScript, so an
+ * account stored as `dev@acme.example.` or with a Unicode domain is covered
+ * on every session use too.
  * Addresses a provider asserted at earlier sign-ins (the `identities` table)
  * do not count: an account whose own address is a personal one, such as a
  * contractor's, keeps its usual sign-in. Stratum has no way to change an
@@ -62,7 +64,8 @@
  * in by magic link, for when the IdP is down. Each such sign-in writes an
  * `org.sso_break_glass_sign_in` audit entry in the org's log and sends a
  * security email (SI-387) every time, outside the rate limit, to the owner and
- * to every other admin of the org (so a stolen mailbox alone is not silent),
+ * to every other admin of the org, however many (so a stolen mailbox alone is
+ * not silent),
  * and the session is marked in KV as the owner's break-glass session for that
  * org. The session lives 12 hours whatever "remember me" said, can't be
  * refreshed, and its marker lives exactly as long. The marker is re-checked
@@ -108,7 +111,9 @@ import {
   getOrgSsoRequired,
   listActiveSsoDomains,
   listOrgAdminIdsExcept,
+  needsDomainNormalising,
   normalizedEmailForSso,
+  ORG_ADMIN_PAGE_SIZE,
   type OrgSsoRequired,
   putBreakGlassSession,
   putOrgSsoRequired,
@@ -172,7 +177,7 @@ export async function findSsoEnforcement(
   if (!active.success) return { kind: "unavailable" };
   const candidates: ActiveSsoDomains[] = [];
   for (const domain of domains) {
-    const covering = active.data.find((connection) => connection.domains.includes(domain));
+    const covering = coveringConnection(active.data, domain);
     if (covering !== undefined && !candidates.includes(covering)) candidates.push(covering);
   }
   if (candidates.length === 0) return { kind: "none" };
@@ -195,6 +200,14 @@ export async function findSsoEnforcement(
     orgs.push(org.data);
   }
   return orgs.length === 0 ? { kind: "none" } : { kind: "required", orgs };
+}
+
+/** The active connection whose verified domains include `domain` exactly, if any. */
+function coveringConnection(
+  active: ReadonlyArray<ActiveSsoDomains>,
+  domain: string,
+): ActiveSsoDomains | undefined {
+  return active.find((connection) => connection.domains.includes(domain));
 }
 
 /** What a browser sign-in is, as the SSO rule judges it. */
@@ -408,27 +421,38 @@ export async function recordBreakGlassSignIn(
 /**
  * Tell every admin of the org other than the owner that the owner signed in
  * by break-glass, naming the owner (by username) and, in the email, the time.
- * Never throws; a failure is logged and the sign-in stands.
+ * Admins are read a page at a time (`pageSize`, {@link ORG_ADMIN_PAGE_SIZE}
+ * unless a test sets it), so every one of them is told however many there
+ * are. Never throws; a failure is logged and the sign-in stands (admins
+ * already told stay told).
  */
-async function notifyOrgAdminsOfBreakGlass(
+export async function notifyOrgAdminsOfBreakGlass(
   c: AppContext,
   logger: Logger,
   org: EnforcingOrg,
   ownerId: string,
+  pageSize: number = ORG_ADMIN_PAGE_SIZE,
 ): Promise<void> {
   try {
-    const [admins, owner] = await Promise.all([
-      listOrgAdminIdsExcept(c.env.DB, logger, org.id, ownerId),
-      getUser(c.env.DB, ownerId, logger),
-    ]);
-    if (!admins.success) return;
+    const owner = await getUser(c.env.DB, ownerId, logger);
     const ownerUsername = owner.success ? owner.data.username : "the owner";
-    for (const adminId of admins.data) {
-      await notifySecurityEvent(c, logger, adminId, {
-        kind: "sso_break_glass_admin",
-        orgSlug: org.slug,
-        ownerUsername,
+    let afterUserId: string | undefined;
+    while (true) {
+      const admins = await listOrgAdminIdsExcept(c.env.DB, logger, org.id, ownerId, {
+        limit: pageSize,
+        ...(afterUserId !== undefined ? { afterUserId } : {}),
       });
+      if (!admins.success) return;
+      for (const adminId of admins.data) {
+        await notifySecurityEvent(c, logger, adminId, {
+          kind: "sso_break_glass_admin",
+          orgSlug: org.slug,
+          ownerUsername,
+        });
+      }
+      const last = admins.data.at(-1);
+      if (last === undefined || admins.data.length < pageSize) return;
+      afterUserId = last;
     }
   } catch (error) {
     logger.error("Could not tell an org's admins of a break-glass sign-in", undefined, {
@@ -446,7 +470,13 @@ export type SessionSsoCheck =
  * Judge an existing browser session (`authMiddleware`). `ssoDomainConnection`
  * is the active connection that covers the account's address, with its org and
  * version, read in the session lookup itself (`getSession`), so a session
- * nobody's domain covers costs nothing more. Allowed when that org does not
+ * nobody's domain covers costs nothing more. That lookup matches the stored
+ * domain as it is; when `accountEmail` (the account's own address, as the
+ * middleware already read it) has a domain that normalising changes (a
+ * trailing dot, a Unicode form), the normalised domain is looked up here with
+ * the sign-in path's own lookup, and a connection found that way is judged
+ * exactly as one the session lookup named. A lookup that fails is
+ * "unavailable". Allowed when that org does not
  * require SSO (or its stored setting was turned on against another version of
  * the connection), when the session signed in through that org's SSO, or when
  * it is the org owner's marked break-glass session and they still own the org.
@@ -461,10 +491,16 @@ export async function checkSessionSso(
     userId: string;
     ssoOrgId?: string;
     ssoDomainConnection?: SsoDomainConnection;
+    accountEmail?: string;
   },
 ): Promise<SessionSsoCheck> {
-  const connection = session.ssoDomainConnection;
-  if (connection === undefined) return { outcome: "allow" };
+  let connection = session.ssoDomainConnection;
+  if (connection === undefined) {
+    const normalised = await connectionForNormalisedDomain(env, logger, session.accountEmail);
+    if (normalised === "unavailable") return { outcome: "unavailable" };
+    if (normalised === undefined) return { outcome: "allow" };
+    connection = normalised;
+  }
   const orgId = connection.orgId;
   if (session.ssoOrgId === orgId) return { outcome: "allow" };
   const setting = await getOrgSsoRequired(env.STATE, orgId, logger, {
@@ -491,6 +527,24 @@ export async function checkSessionSso(
     }
   }
   return { outcome: "end", org: org.data };
+}
+
+/**
+ * The active connection covering the normalised domain of an address whose
+ * domain the session query's SQL could not normalise; undefined when the
+ * address needs no normalising (no query at all) or no connection covers it,
+ * "unavailable" when the connections can't be read.
+ */
+async function connectionForNormalisedDomain(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  email: string | undefined,
+): Promise<SsoDomainConnection | undefined | "unavailable"> {
+  if (email === undefined || !needsDomainNormalising(email)) return undefined;
+  const active = await listActiveSsoDomains(env.DB, logger);
+  if (!active.success) return "unavailable";
+  const covering = coveringConnection(active.data, emailDomainOf(email));
+  return covering === undefined ? undefined : { orgId: covering.orgId, ...covering.version };
 }
 
 /** What a person is told when SSO is required. */

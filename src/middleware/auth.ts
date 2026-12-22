@@ -712,6 +712,7 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
         const sso = await checkSessionSso(c.env, logger, {
           rawId: sessionId,
           userId,
+          accountEmail: userResult.data.email,
           ...(sessionResult.data.ssoOrgId !== undefined
             ? { ssoOrgId: sessionResult.data.ssoOrgId }
             : {}),

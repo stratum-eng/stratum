@@ -12,6 +12,7 @@ import { Hono } from "hono";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
+import { notifyOrgAdminsOfBreakGlass } from "../src/services/org-sso-required";
 import { mintBrowserSession } from "../src/services/second-factor";
 import { createAgentSignup } from "../src/storage/agent-signups";
 import { createApiToken } from "../src/storage/api-tokens";
@@ -20,7 +21,9 @@ import { issueTokens, registerClient } from "../src/storage/oauth";
 import {
   breakGlassSessionKey,
   emailDomainOf,
+  needsDomainNormalising,
   orgSsoRequiredKey,
+  sqlEmailDomainOf,
 } from "../src/storage/org-sso-required";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { createSession } from "../src/storage/sessions";
@@ -341,6 +344,27 @@ describe("emailDomainOf", () => {
     expect(emailDomainOf("x@acme.example/evil")).toBe("acme.example/evil");
     expect(emailDomainOf("x@acme.example:443")).toBe("acme.example:443");
     expect(emailDomainOf("x@[::1]")).toBe("[::1]");
+  });
+});
+
+describe("the session query's reading of a domain", () => {
+  it("reads the domain as SQLite's lower(trim()) does: spaces and ASCII only", () => {
+    expect(sqlEmailDomainOf(" Dev@ACME.example ")).toBe("acme.example");
+    expect(sqlEmailDomainOf("x@acme.example.")).toBe("acme.example.");
+    expect(sqlEmailDomainOf("x@B\u00dcCHER.example")).toBe("b\u00dccher.example");
+    expect(sqlEmailDomainOf("x@acme.example\t")).toBe("acme.example\t");
+    expect(sqlEmailDomainOf("no-at-sign")).toBe("");
+  });
+
+  it("asks for a normalised lookup only when normalising changes the domain", () => {
+    expect(needsDomainNormalising("dev@acme.example")).toBe(false);
+    expect(needsDomainNormalising(" Dev@ACME.example ")).toBe(false);
+    expect(needsDomainNormalising("no-at-sign")).toBe(false);
+    expect(needsDomainNormalising("x@acme.example.")).toBe(true);
+    expect(needsDomainNormalising("x@b\u00fccher.example")).toBe(true);
+    expect(needsDomainNormalising("x@acme.example\t")).toBe(true);
+    // The Kelvin sign lowercases to an ASCII "k" in JavaScript but not in SQLite.
+    expect(needsDomainNormalising("x@\u212Aacme.example")).toBe(true);
   });
 });
 
@@ -1067,5 +1091,178 @@ describe("when the connection stops being active", () => {
     // An off-domain address is unaffected.
     expect(sessionCookie(await magicLinkSignIn("cora@gmail.com"))).toBeDefined();
     await kv.delete(orgSsoRequiredKey(acmeId));
+  });
+});
+
+describe("sessions of addresses whose domain needs normalising", () => {
+  /** Turn on the requirement for `orgId`, bound to `connectionId` as it is now. */
+  async function storeRequired(orgId: string, connectionId: string): Promise<void> {
+    const row = raw
+      .prepare("SELECT domains_verified_at, updated_at FROM org_sso_connections WHERE id = ?")
+      .get(connectionId) as { domains_verified_at: string; updated_at: string };
+    await kv.put(
+      orgSsoRequiredKey(orgId),
+      JSON.stringify({
+        setBy: "usr_olive",
+        setAt: new Date().toISOString(),
+        connection: {
+          connectionId,
+          domainsVerifiedAt: row.domains_verified_at,
+          updatedAt: row.updated_at,
+        },
+      }),
+    );
+  }
+
+  /** Whether any SQL prepared while `run` ran lists the active SSO connections. */
+  async function listsActiveConnections(run: () => Promise<void>): Promise<boolean> {
+    const prepare = vi.spyOn(env.DB, "prepare");
+    try {
+      await run();
+      return prepare.mock.calls.some(([sql]) =>
+        /SELECT id, org_id, email_domains, domains_verified_at/.test(String(sql)),
+      );
+    } finally {
+      prepare.mockRestore();
+    }
+  }
+
+  const PUNY = emailDomainOf("x@m\u00fcnchen.example");
+  let deltaId = "";
+  let deltaConnectionId = "";
+
+  beforeAll(async () => {
+    expect(PUNY).toBe("xn--mnchen-3ya.example");
+    for (const [id, email, username] of [
+      ["usr_trail", "trail@acme.example.", "trail"],
+      ["usr_uni", "uni@M\u00dcNCHEN.example", "uni"],
+      ["usr_plain", "plain@elsewhere.example", "plain"],
+    ] as const) {
+      await env.DB.prepare(
+        "INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)",
+      )
+        .bind(id, email, username, await hashToken(`legacy-${id}`))
+        .run();
+    }
+    const delta = await createOrg(env.DB, logger, "usr_olive", "Delta", "delta");
+    if (!delta.success) throw new Error("org setup");
+    deltaId = delta.data.id;
+    const ciphertext = await encryptToken(CLIENT_SECRET, SSO_SECRET, SSO_SECRET_SALT);
+    const made = await upsertSsoConnection(env.DB, logger, {
+      orgId: deltaId,
+      issuer: "https://idp.delta.example",
+      clientId: CLIENT_ID,
+      clientSecretCiphertext: ciphertext,
+      authorizationEndpoint: "https://idp.delta.example/authorize",
+      tokenEndpoint: "https://idp.delta.example/token",
+      jwksUri: "https://idp.delta.example/jwks",
+      emailDomains: [PUNY],
+    });
+    if (!made.success) throw new Error("connection setup");
+    deltaConnectionId = made.data.connection.id;
+    await setSsoDomainsVerified(env.DB, logger, deltaConnectionId, [PUNY]);
+    await setSsoConnectionEnabled(env.DB, logger, deltaConnectionId, true);
+  });
+
+  it("ends a trailing-dot or Unicode-domain session made before the setting was turned on", async () => {
+    await kv.delete(orgSsoRequiredKey(acmeId));
+    await kv.delete(orgSsoRequiredKey(deltaId));
+    const trail = await sessionFor("usr_trail");
+    const uni = await sessionFor("usr_uni");
+    const plain = await sessionFor("usr_plain");
+    for (const session of [trail, uni, plain]) {
+      expect((await call("/api/users/me", { session })).status).toBe(200);
+    }
+
+    await storeAcmeRequired();
+    await storeRequired(deltaId, deltaConnectionId);
+    const trailBefore = sessionCount("usr_trail");
+    const uniBefore = sessionCount("usr_uni");
+
+    const trailRes = await call("/api/users/me", { session: trail });
+    expect(trailRes.status).toBe(401);
+    expect(await trailRes.json()).toMatchObject({ code: "SSO_REQUIRED", org: "acme" });
+    expect(sessionCount("usr_trail")).toBe(trailBefore - 1);
+
+    const uniPage = await call("/settings", { session: uni, accept: "text/html" });
+    expect(uniPage.status).toBe(302);
+    expect(uniPage.headers.get("Location")).toBe("/auth/sso/delta/required");
+    expect(uniPage.headers.get("Set-Cookie") ?? "").toContain("stratum_session=;");
+    expect(sessionCount("usr_uni")).toBe(uniBefore - 1);
+
+    // A plain off-domain address is untouched, and its check lists no connections.
+    let plainStatus = 0;
+    expect(
+      await listsActiveConnections(async () => {
+        plainStatus = (await call("/api/users/me", { session: plain })).status;
+      }),
+    ).toBe(false);
+    expect(plainStatus).toBe(200);
+  });
+
+  it("keeps a normalised-domain session through its org's SSO", async () => {
+    await storeAcmeRequired();
+    const session = await sessionFor("usr_trail", { ssoOrgId: acmeId });
+    expect((await call("/api/users/me", { session })).status).toBe(200);
+  });
+
+  it("answers 503 and keeps the session when the normalised lookup fails", async () => {
+    await storeAcmeRequired();
+    const session = await sessionFor("usr_trail");
+    const before = sessionCount("usr_trail");
+    const original = env.DB.prepare.bind(env.DB);
+    const prepare = vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+      if (/SELECT id, org_id, email_domains, domains_verified_at/.test(sql)) {
+        throw new Error("D1 down");
+      }
+      return original(sql);
+    });
+    try {
+      const res = await call("/api/users/me", { session });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ code: "SSO_CHECK_UNAVAILABLE" });
+    } finally {
+      prepare.mockRestore();
+    }
+    expect(sessionCount("usr_trail")).toBe(before);
+    await kv.delete(orgSsoRequiredKey(acmeId));
+    await kv.delete(orgSsoRequiredKey(deltaId));
+  });
+});
+
+describe("break-glass notices to many admins", () => {
+  it("tells every other admin, a page at a time", async () => {
+    const many = await createOrg(env.DB, logger, "usr_olive", "Many", "many");
+    if (!many.success) throw new Error("org setup");
+    const admins: string[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const id = `usr_admin${i}`;
+      await env.DB.prepare(
+        "INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)",
+      )
+        .bind(id, `admin${i}@many.example`, `admin${i}`, await hashToken(`legacy-${id}`))
+        .run();
+      await addOrgMember(env.DB, logger, many.data.id, id, "admin");
+      admins.push(`admin${i}@many.example`);
+    }
+    await addOrgMember(env.DB, logger, many.data.id, "usr_cora", "member");
+
+    const org = { id: many.data.id, slug: "many", ownerId: "usr_olive" };
+    const mini = new Hono<{ Bindings: Env }>();
+    mini.get("/notify/:size", async (c) => {
+      await notifyOrgAdminsOfBreakGlass(c, logger, org, "usr_olive", Number(c.req.param("size")));
+      return c.json({ ok: true });
+    });
+
+    // A short last page (5 admins, pages of 2) and an exact one (pages of 5).
+    for (const size of [2, 5]) {
+      const before = sent.length;
+      const res = await mini.fetch(new Request(`${ORIGIN}/notify/${size}`), env);
+      expect(res.status).toBe(200);
+      const to = sent.slice(before).map((mail) => mail.to);
+      expect([...to].sort()).toEqual(admins);
+      expect(to).not.toContain("olive@acme.example");
+      expect(to).not.toContain("cora@gmail.com");
+    }
   });
 });

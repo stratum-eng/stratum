@@ -49,8 +49,7 @@ reversible deactivation enforced at every credential path. See
   sessions end on next use; the owner keeps an audited magic-link
   break-glass, emailed to the owner and every other admin, capped at 12 hours
   and not refreshable. Not covered: tokens already issued are not revoked
-  (use the SI-403 token lifetime), and the session check's SQL can't
-  normalise a Unicode or trailing-dot address (sign-in itself refuses those).
+  (use the SI-403 token lifetime).
   See [api/authentication.md](./api/authentication.md#organization-single-sign-on).
 - **SAML** — only if a customer requires it; OIDC covers the major IdPs.
 - **SCIM Groups** — group push / team mapping; only Users sync today.

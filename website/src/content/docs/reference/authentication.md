@@ -325,7 +325,8 @@ Which addresses count: the account's own address, and the address GitHub,
 Google or the identity provider asserts for that sign-in. The domain is the
 part after the last `@`, with one trailing dot dropped and converted to its
 ASCII (punycode) form, so `dev@acme.com.` and the Unicode spelling of a
-verified punycode domain count too; it is then compared exactly: a verified
+verified punycode domain count too, at sign-in and for existing sessions
+alike; it is then compared exactly: a verified
 `acme.com` covers neither `evilacme.com` nor `sub.acme.com` (verify a subdomain
 as a domain of its own). Accounts whose own address is on another domain, such
 as contractors with a personal address, keep their usual sign-in.

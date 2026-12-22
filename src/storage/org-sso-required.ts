@@ -253,12 +253,12 @@ export async function listActiveSsoDomains(
  * with "@" + the domain). A malformed stored domain list is read as empty
  * rather than failing the session lookup.
  *
- * Limitation: SQL cannot convert a Unicode domain to punycode or drop a
- * trailing dot as {@link emailDomainOf} does, so an account whose own stored
- * address is written that way (`dev@acme.example.`, or a Unicode form of a
- * verified punycode domain) is not matched here. Such an account cannot get a
- * browser session in the first place: every sign-in is decided in TypeScript,
- * with the normalised domain, at the moment the session is minted.
+ * SQL compares the stored address's domain as it is ({@link sqlEmailDomainOf}):
+ * it cannot drop a trailing dot or convert a Unicode domain to punycode as
+ * {@link emailDomainOf} does. The session check covers that in TypeScript: for
+ * an address whose domain those steps change ({@link needsDomainNormalising}),
+ * it looks the normalised domain up itself, so such a session is judged
+ * exactly as one this column matched.
  */
 export function ssoDomainConnectionSql(userIdColumn: string): string {
   return `(SELECT json_object('orgId', c.org_id, 'connectionId', c.id,
@@ -273,6 +273,29 @@ export function ssoDomainConnectionSql(userIdColumn: string): string {
                 WHERE d.type = 'text' AND length(d.value) > 0
                   AND substr(lower(trim(u.email)), -length(d.value) - 1) = '@' || d.value)
             ORDER BY c.created_at, c.id LIMIT 1)`;
+}
+
+/**
+ * The domain of an address as {@link ssoDomainConnectionSql} compares it: the
+ * part after the last "@" once SQLite's `lower(trim(...))` has run, which trims
+ * spaces only and lowercases ASCII letters only. Empty when there is no "@".
+ */
+export function sqlEmailDomainOf(email: string): string {
+  const lowered = email.replace(/^ +| +$/g, "").replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  const at = lowered.lastIndexOf("@");
+  return at < 0 ? "" : lowered.slice(at + 1);
+}
+
+/**
+ * Whether the session query's SQL reads this address's domain differently
+ * from {@link emailDomainOf} (a trailing dot, a Unicode or non-ASCII domain,
+ * other surrounding whitespace), so the session check must look the
+ * normalised domain up itself. False for an ordinary lowercase ASCII address,
+ * which is the common path and costs no extra query.
+ */
+export function needsDomainNormalising(email: string): boolean {
+  const domain = emailDomainOf(email);
+  return domain !== "" && domain !== sqlEmailDomainOf(email);
 }
 
 /** The covering connection a session row names, with its org. */
@@ -365,25 +388,31 @@ export async function getBreakGlassSession(
   }
 }
 
+/** How many admins one page of {@link listOrgAdminIdsExcept} reads. */
+export const ORG_ADMIN_PAGE_SIZE = 50;
+
 /**
- * The org's admins (role `admin`) other than `exceptUserId`, the people told
- * of a break-glass sign-in besides the owner. Bounded: a notice is not a
- * mailing list.
+ * One page of the org's admins (role `admin`) other than `exceptUserId`, the
+ * people told of a break-glass sign-in besides the owner, in user-id order:
+ * at most `limit` ids after `afterUserId` (from the start when omitted). A
+ * page shorter than `limit` is the last.
  */
 export async function listOrgAdminIdsExcept(
   db: D1Database,
   logger: Logger,
   orgId: string,
   exceptUserId: string,
+  page: { afterUserId?: string; limit?: number } = {},
 ): Promise<Result<string[], AppError>> {
+  const limit = Math.max(1, Math.floor(page.limit ?? ORG_ADMIN_PAGE_SIZE));
   try {
     const { results } = await db
       .prepare(
         `SELECT user_id FROM org_members
-          WHERE org_id = ? AND role = 'admin' AND user_id != ?
-          ORDER BY joined_at, user_id LIMIT 50`,
+          WHERE org_id = ? AND role = 'admin' AND user_id != ? AND user_id > ?
+          ORDER BY user_id LIMIT ?`,
       )
-      .bind(orgId, exceptUserId)
+      .bind(orgId, exceptUserId, page.afterUserId ?? "", limit)
       .all<{ user_id: string }>();
     return ok((results ?? []).map((row) => row.user_id));
   } catch (error) {
