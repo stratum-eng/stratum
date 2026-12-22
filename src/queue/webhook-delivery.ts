@@ -23,7 +23,7 @@ import {
 } from "../storage/webhooks";
 import type { Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
-import { validateProjectWebhookUrl } from "../utils/validation";
+import { validateHttpsWebhookUrl } from "../utils/validation";
 import { openWebhookSecret } from "../utils/webhook-secret-box";
 import type { WebhookRetryMessage } from "./events";
 
@@ -155,7 +155,7 @@ async function attemptDelivery(
 
   // Checked at create time too; checked again here because the rules can
   // tighten after a webhook was saved, and a retry runs hours later.
-  const url = validateProjectWebhookUrl(webhook.url, logger);
+  const url = validateHttpsWebhookUrl(webhook.url, logger);
   if (!url.success) {
     logger.warn("Webhook URL no longer passes validation; not delivering", {
       webhookId: webhook.id,

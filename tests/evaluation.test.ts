@@ -32,15 +32,15 @@ vi.mock("../src/storage/git-ops", () => ({
 // return shapes; by default it calls through to the real implementation.
 vi.mock("../src/utils/validation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/utils/validation")>();
-  return { ...actual, validateWebhookUrl: vi.fn(actual.validateWebhookUrl) };
+  return { ...actual, validateHttpsWebhookUrl: vi.fn(actual.validateHttpsWebhookUrl) };
 });
 
 import { readFileFromRepo } from "../src/storage/git-ops";
-import { validateWebhookUrl } from "../src/utils/validation";
+import { validateHttpsWebhookUrl } from "../src/utils/validation";
 import { repoWithFiles } from "./helpers/repo-files";
 
 const mockReadFileFromRepo = vi.mocked(readFileFromRepo);
-const mockValidateWebhookUrl = vi.mocked(validateWebhookUrl);
+const mockValidateWebhookUrl = vi.mocked(validateHttpsWebhookUrl);
 
 function makeDiff(
   opts: { files?: Array<{ path: string; addedLines?: number; removedLines?: number }> } = {},
@@ -306,6 +306,23 @@ describe("WebhookEvaluator", () => {
       expect(result.data.passed).toBe(false);
       expect(result.data.score).toBe(0);
       expect(result.data.reason).toMatch(/not allowed/i);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses a public http URL without sending the diff (SI-395)", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const policy = makePolicy({
+      evaluators: [{ type: "webhook", url: "http://ci.example.com/eval" }],
+    });
+    const result = await webhookFor(policy).evaluate("diff content", policy, mockLogger);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.passed).toBe(false);
+      expect(result.data.score).toBe(0);
+      expect(result.data.reason).toBe("Webhook: URL not allowed (Must use https).");
     }
     expect(fetchSpy).not.toHaveBeenCalled();
   });

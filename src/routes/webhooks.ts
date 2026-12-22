@@ -28,7 +28,7 @@ import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, created, forbidden, internalError, notFound, ok } from "../utils/response";
-import { validateProjectWebhookUrl } from "../utils/validation";
+import { validateHttpsWebhookUrl } from "../utils/validation";
 import { renderWebhooksPage } from "./form-pages";
 
 // Webhook config body is small (a URL string + an events list).
@@ -252,7 +252,7 @@ app.post("/:namespace/:slug/webhooks", async (c) => {
     return "error" in page ? internalError("Failed to load webhooks") : page;
   };
 
-  const urlResult = validateProjectWebhookUrl(body.url, logger);
+  const urlResult = validateHttpsWebhookUrl(body.url, logger);
   if (!urlResult.success) {
     if (isForm) return backToForm("url");
     return badRequest(urlResult.error[0]?.message ?? "Invalid webhook URL");

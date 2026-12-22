@@ -31,7 +31,7 @@ import {
 } from "../src/storage/webhooks";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
-import { validateProjectWebhookUrl, validateWebhookUrl } from "../src/utils/validation";
+import { validateHttpsWebhookUrl, validateWebhookUrl } from "../src/utils/validation";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 import { makeWebhooksD1 } from "./helpers/webhooks-d1";
@@ -422,25 +422,25 @@ describe("deliverEventToWebhooks", () => {
   });
 });
 
-describe("validateProjectWebhookUrl (SI-390)", () => {
+describe("validateHttpsWebhookUrl (SI-390)", () => {
   it("takes a public https URL", () => {
-    expect(validateProjectWebhookUrl("https://hooks.example.com/x")).toEqual({
+    expect(validateHttpsWebhookUrl("https://hooks.example.com/x")).toEqual({
       success: true,
       data: "https://hooks.example.com/x",
     });
   });
 
   it("refuses a public http URL that validateWebhookUrl alone would take", () => {
-    const result = validateProjectWebhookUrl("http://hooks.example.com/x");
+    const result = validateHttpsWebhookUrl("http://hooks.example.com/x");
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error[0]?.message).toBe("Must use https");
     expect(validateWebhookUrl("http://hooks.example.com/x").success).toBe(true);
   });
 
   it("keeps every other refusal of validateWebhookUrl", () => {
-    expect(validateProjectWebhookUrl("https://127.0.0.1/hook").success).toBe(false);
-    expect(validateProjectWebhookUrl("ftp://hooks.example.com/x").success).toBe(false);
-    expect(validateProjectWebhookUrl(42).success).toBe(false);
+    expect(validateHttpsWebhookUrl("https://127.0.0.1/hook").success).toBe(false);
+    expect(validateHttpsWebhookUrl("ftp://hooks.example.com/x").success).toBe(false);
+    expect(validateHttpsWebhookUrl(42).success).toBe(false);
   });
 });
 

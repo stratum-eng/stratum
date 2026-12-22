@@ -3,7 +3,7 @@ import { ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
-import { validateWebhookUrl } from "../utils/validation";
+import { validateHttpsWebhookUrl } from "../utils/validation";
 import { sanitizePolicy } from "./sanitize-policy";
 import { hmacSha256Hex, type ProjectSecretSource, resolveSigningKey } from "./signing-secret";
 import type {
@@ -50,9 +50,10 @@ export class WebhookEvaluator implements Evaluator {
     const { config } = this;
 
     // The URL comes from the repo's own policy file, so it must pass the same
-    // private-host / SSRF filter as delivery webhooks. Fail the evaluation
-    // closed (score 0, not passed) rather than fetch an internal address.
-    const urlCheck = validateWebhookUrl(config.url, logger);
+    // rule as project webhooks: https only, and the private-host / SSRF filter
+    // (SI-395). Fail the evaluation closed (score 0, not passed) rather than
+    // send the diff in the clear or fetch an internal address.
+    const urlCheck = validateHttpsWebhookUrl(config.url, logger);
     if (!urlCheck.success) {
       logger.warn("Webhook evaluator URL rejected", { url: config.url });
       return ok({
