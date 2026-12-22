@@ -127,6 +127,22 @@ export type ResyncOutcome =
       commitCount: number;
       commitsTruncated: boolean;
     }
+  /**
+   * A dry run (SI-399) that passed every check a real resync makes before its
+   * push: this is the fast-forward the real call would attempt. Nothing moved.
+   */
+  | {
+      status: "would-fast-forward";
+      branch: string;
+      /** The project's tip now. */
+      oldSha: string;
+      /** The upstream tip the branch would move to. */
+      newSha: string;
+      /** From the upstream tip backwards, at most {@link RESYNC_COMMIT_LIST_LIMIT}. */
+      commits: ResyncCommit[];
+      commitCount: number;
+      commitsTruncated: boolean;
+    }
   /** The upstream tip is the project's tip, or an ancestor of it. Nothing moved. */
   | { status: "up-to-date"; branch: string; projectSha: string; upstreamSha: string }
   | {
@@ -354,6 +370,21 @@ async function classify(
     : { kind: "inconclusive" };
 }
 
+/** The commit list an outcome carries: newest first, capped, no e-mail addresses. */
+function listIncoming(incoming: WalkedCommit[]): {
+  commits: ResyncCommit[];
+  commitCount: number;
+  commitsTruncated: boolean;
+} {
+  return {
+    commits: incoming
+      .slice(0, RESYNC_COMMIT_LIST_LIMIT)
+      .map(({ oid, summary, author }) => ({ sha: oid, summary, author })),
+    commitCount: incoming.length,
+    commitsTruncated: incoming.length > RESYNC_COMMIT_LIST_LIMIT,
+  };
+}
+
 /** Builds a refusal. A helper only so every refusal carries the branch. */
 function refuse(
   branch: string,
@@ -559,11 +590,7 @@ async function land(
     branch,
     oldSha: projectSha,
     newSha: upstreamSha,
-    commits: incoming
-      .slice(0, RESYNC_COMMIT_LIST_LIMIT)
-      .map(({ oid, summary, author }) => ({ sha: oid, summary, author })),
-    commitCount: incoming.length,
-    commitsTruncated: incoming.length > RESYNC_COMMIT_LIST_LIMIT,
+    ...listIncoming(incoming),
   };
 }
 
@@ -579,16 +606,22 @@ async function land(
  *   this commit. Lets an admin pin the resync to the commit they reviewed, so
  *   something pushed to GitHub afterwards is not swept in with it.
  * @param opts.landing - Wraps the push that moves the branch; see
- *   {@link ResyncLanding}. Defaults to running it directly.
+ *   {@link ResyncLanding}. Defaults to running it directly. Never called on a
+ *   dry run.
+ * @param opts.dryRun - Run every check and stop where the push would start
+ *   (SI-399): a fast-forward comes back as `would-fast-forward` and nothing is
+ *   pushed. The Artifacts token is minted read-only, so a dry run holds no
+ *   credential that could write to the project even by mistake.
  */
 export async function runResync(
   env: ResyncEnv,
   project: ProjectEntry,
   source: ResyncSource,
-  opts: { expectedSha?: string; landing?: ResyncLanding },
+  opts: { expectedSha?: string; landing?: ResyncLanding; dryRun?: boolean },
   logger: Logger,
 ): Promise<ResyncOutcome> {
   const branch = projectDefaultBranch(project);
+  const dryRun = opts.dryRun === true;
   const landing: ResyncLanding = opts.landing ?? ((_newSha, push) => push());
 
   const remote = await openGitHubRemote(env, project, source, "read", logger);
@@ -596,8 +629,9 @@ export async function runResync(
 
   // The project's refs come from `listRefs` (SI-348), so a resync that stops
   // at the refs mints nothing. Write-scoped: once minted, the same token
-  // clones and — only if this turns out to be a fast-forward — pushes.
-  const mintToken = lazyRepoToken(env.ARTIFACTS, project.remote, "write", logger);
+  // clones and — only if this turns out to be a fast-forward — pushes. A dry
+  // run never pushes, so it asks for read only.
+  const mintToken = lazyRepoToken(env.ARTIFACTS, project.remote, dryRun ? "read" : "write", logger);
 
   const [projectRefs, upstreamRefs] = await Promise.all([
     readRepoRefs(project.remote, mintToken, logger, { artifacts: env.ARTIFACTS }),
@@ -659,6 +693,16 @@ export async function runResync(
       case "up-to-date":
         return { status: "up-to-date", branch, projectSha, upstreamSha };
       case "fast-forward":
+        // Everything above is the same for a dry run; this is where it stops.
+        if (dryRun) {
+          return {
+            status: "would-fast-forward",
+            branch,
+            oldSha: projectSha,
+            newSha: upstreamSha,
+            ...listIncoming(verdict.incoming),
+          };
+        }
         return land(
           env.ARTIFACTS,
           project,

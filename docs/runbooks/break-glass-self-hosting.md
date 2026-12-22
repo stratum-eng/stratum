@@ -328,7 +328,31 @@ freeze could not be set in step 1, set it now.
 
 Stratum is healthy, and its copy of the project is behind GitHub by the fix.
 Bring it level. An admin of the project runs this, with a browser session or a
-personal API token:
+personal API token.
+
+**Run with `dryRun` first.** A dry run makes every check the resync makes (your
+permissions, the App's access to the mirror, both branches, the pinned commit,
+the fast-forward test) and stops before anything moves:
+
+```bash
+curl -X POST "$STRATUM_URL/api/projects/$PROJECT/resync" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"expectedSha": "<full SHA of the fix commit from step 3>", "dryRun": true}'
+```
+
+A dry run that would succeed answers `200` with `"dryRun": true`,
+`"status": "would-fast-forward"` (or `"up-to-date"`), the project's head as
+`projectSha`, the mirror's as `upstreamSha`, `commitCount`, and the first 20
+incoming commits in `commits`. Check that `upstreamSha` is the fix commit and
+that `commits` is exactly what you pushed. A dry run that would be refused
+answers with the same status, code and message the real resync would give
+(the table below), plus `"dryRun": true`. It changes nothing: no branch moves,
+no event or webhook goes out, and the mirror is left as it is
+(`mirrorWouldResume` says whether the real run would resume it). It writes one
+audit entry, `branch.resync_dry_run`.
+
+Then run the same request without `dryRun`:
 
 ```bash
 curl -X POST "$STRATUM_URL/api/projects/$PROJECT/resync" \
@@ -336,6 +360,9 @@ curl -X POST "$STRATUM_URL/api/projects/$PROJECT/resync" \
   -H "Content-Type: application/json" \
   -d '{"expectedSha": "<full SHA of the fix commit from step 3>"}'
 ```
+
+Keep the pin: GitHub can move between the dry run and the real run, and the
+pin is what refuses that.
 
 Or, in the project's settings, use the **Break-glass: resync from GitHub** card:
 type the mirror's `owner/repository` to confirm, and paste the fix commit's SHA
@@ -352,6 +379,7 @@ Read the answer:
 | `409 RESYNC_PROJECT_MOVED` | A merge landed during the resync. Nothing was changed by the resync. | Stop merges (step 1) and run it again. It will probably report divergence now. |
 | `403 SECOND_FACTOR_REQUIRED` or `IP_NOT_ALLOWED` | The organization's policy applies to this action too. | Sign in with a passkey, or run it from an allowed network. |
 | `403 ADMIN_REQUIRES_DIRECT_CREDENTIAL` | You used an OAuth grant. | Use a browser session or a personal API token. |
+| `400 RESYNC_INVALID_DRY_RUN` | `dryRun` was not `true` or `false` (a string such as `"true"` is refused). Nothing ran. | Send a JSON boolean. |
 | `502 RESYNC_FAILED` or `504 RESYNC_PUSH_TIMEOUT` | The outcome is unknown. | Read the project's default branch. If it is at the fix commit, the resync worked: run it again and expect `up-to-date`. |
 
 The other codes are in the
@@ -453,6 +481,10 @@ Do this the same day:
      `branch.resync_uncertain`, which may carry no commits, because the run
      did not report back. Read the default branch to learn what happened.
 
+   Each dry run adds one `branch.resync_dry_run` entry with its result
+   (`would-fast-forward`, `up-to-date`, or `refused` with the code). Add the
+   action to the loops above to read them.
+
    If an entry you expect is missing, an audit write failed. Say so in the
    incident issue and record the details there by hand.
 
@@ -518,6 +550,20 @@ change to the resync, the mirror, or the deploy process. A rehearsal runs every
 step against a staging project with a staging mirror repository, including the
 manual deploy with a staging-scoped token. Never rehearse with a production
 token.
+
+At each rehearsal, check in step 6:
+
+- [ ] The dry run (`"dryRun": true`) answered `would-fast-forward`, with
+      `upstreamSha` equal to the fix commit and `commits` listing exactly the
+      commits pushed in step 3.
+- [ ] After the dry run, the project's default branch was still at its old
+      commit and the mirror card showed the same state as before.
+- [ ] The audit log holds one `branch.resync_dry_run` entry for it, by the
+      admin who ran it.
+- [ ] A dry run with a wrong `expectedSha` answered `409 RESYNC_SHA_MISMATCH`,
+      as the real resync would.
+- [ ] The real resync then answered `fast-forwarded` with the same two commits
+      the dry run named.
 
 Add a row for each rehearsal: the date, who ran it, the staging project, the
 fix commit that was resynced, the result, and anything the runbook got wrong.

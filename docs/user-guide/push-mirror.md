@@ -281,6 +281,15 @@ resync takes whatever the branch holds at that moment.
 `commits` lists at most 50 commits, newest first. `commitCount` is the true
 number.
 
+To see what a resync would do before you run it, add `"dryRun": true` to the
+body. A dry run makes every check the resync makes, with the same permission,
+and changes nothing. It answers `"status": "would-fast-forward"` (or
+`"up-to-date"`) with the project's commit as `projectSha`, GitHub's as
+`upstreamSha`, `commitCount`, and the first 20 commits that would come in. If
+the resync would be refused, it answers with the same code and message, plus
+`"dryRun": true`. It writes one audit entry, `branch.resync_dry_run`, and
+nothing else.
+
 ### What it records
 
 - An audit entry `branch.resync_requested`, written before anything runs. It

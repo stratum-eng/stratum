@@ -205,6 +205,10 @@ export type AuditAction =
   // (the push is not cancelled) or its run died. Written so the audit log
   // names the two commits when nothing else will.
   | "branch.resync_uncertain"
+  // A resync dry run (SI-399): an admin asked what a resync would do, and
+  // nothing moved. One entry per dry run, with the result (`would-fast-forward`,
+  // `up-to-date` or `refused` and its code) and both commits where known.
+  | "branch.resync_dry_run"
   // Pull requests from the mirror (#420). `external_change.imported` names the
   // maintainer who brought a stranger's commits into a workspace, and
   // `contributor_agreement.confirmed` the maintainer who vouched that the
