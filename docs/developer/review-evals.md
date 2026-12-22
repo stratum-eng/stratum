@@ -122,7 +122,9 @@ The production read needs a token that can read `@stratum/stratum`, in `STRATUM_
 file only you can read, passed as `--token-file`. Without one the production row reads unknown and
 the eval rows still print. The token is only sent to an https `STRATUM_URL` with no user name,
 password, query or fragment; the read checks this itself, so any other base reads unknown with
-nothing sent.
+nothing sent. A last row gives production precision from the
+Useful and Wrong marks over the last 28 days, for information only, with no bar
+(see [Precision in production](launch-bar-runs.md#precision-in-production)).
 
 **Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
 that reviewer's budget unless a flag says otherwise: the reviewer job's time (above; 120 seconds a
