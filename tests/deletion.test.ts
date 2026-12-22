@@ -204,12 +204,14 @@ describe("deleteProjectCascade", () => {
     const comments = sqlIndex(executed, "DELETE FROM change_comments");
     const reviews = sqlIndex(executed, "DELETE FROM change_reviews");
     const notified = sqlIndex(executed, "DELETE FROM change_notification_sent");
+    const hourly = sqlIndex(executed, "DELETE FROM change_notification_hourly");
     const deliveries = sqlIndex(executed, "DELETE FROM webhook_deliveries");
     const changes = sqlIndex(executed, "DELETE FROM changes");
     const webhooks = sqlIndex(executed, "DELETE FROM webhooks");
-    // Sent-email rows go after the changes, so a claim that landed meanwhile
-    // is caught (a claim needs its change to exist).
+    // Sent-email and hourly rows go after the changes, so a claim or an hour
+    // that landed meanwhile is caught (each needs its change to exist).
     expect(notified).toBeGreaterThan(changes);
+    expect(hourly).toBeGreaterThan(changes);
     for (const child of [evalRuns, comments, reviews, deliveries]) {
       expect(child).toBeGreaterThanOrEqual(0);
       expect(child).toBeLessThan(changes);
@@ -542,6 +544,7 @@ describe("verifyProjectDeleted", () => {
   it("detects planted D1 rows and KV keys", async () => {
     const { db } = makeRecordingD1((sql) => {
       if (sql.includes("FROM events")) return [{ n: 3 }];
+      if (sql.includes("FROM change_notification_hourly")) return [{ n: 2 }];
       return [{ n: 0 }];
     });
     const kvStub = makeKvStub();
@@ -557,6 +560,7 @@ describe("verifyProjectDeleted", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.data.residuals).toContain("d1:events:3-rows");
+    expect(result.data.residuals).toContain("d1:change_notification_hourly:2-rows");
     expect(result.data.residuals).toContain("kv:workspace:proj_1:ws-straggler");
     expect(result.data.residuals).toContain("kv:project:@alice:api");
   });

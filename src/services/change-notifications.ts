@@ -28,12 +28,21 @@
  * Once per revision (the review's commit, or the merge commit), ever, and at
  * most once per change and kind an hour. The revision is claimed with a row in
  * `change_notification_sent` that only one delivery can insert (SI-354), so a
- * retried or duplicated event never sends twice; the hour is a KV key. Both
- * are taken before the send and given back if a step before it fails. When
- * the send itself errors, the revision stays marked sent (the mail service may
- * have taken it) and only the hour is given back. A review that finishes after
- * the last review read and before the mail service accepts the email is not
- * reflected in it: only building the email sits in that window.
+ * retried or duplicated event never sends twice. The hour is a row in
+ * `change_notification_hourly` taken with one statement that succeeds only
+ * while no live hour exists, holding a random token so only the delivery that
+ * took it can give it back (SI-362). Both are taken before the send and given
+ * back if a step before it fails.
+ *
+ * A claimed row is written as `'claimed'` and set to `'sent'` right before the
+ * email goes to the mail service (SI-362). When the send itself errors, the
+ * revision stays `'sent'` (the mail service may have taken it) and only the
+ * hour is given back. A row still `'claimed'` therefore means the send never
+ * started, so once it is older than {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS}
+ * (a delivery that failed and could not give it back, or stopped) a later
+ * delivery takes it over; a `'sent'` row is never taken over. A review that
+ * finishes after the last review read and before the mail service accepts the
+ * email is not reflected in it: only building the email sits in that window.
  *
  * Settings live in `change_notification_prefs`, one column per kind, so an
  * unsubscribe changes only its own kind (SI-354).
@@ -77,11 +86,22 @@ const LEGACY_PREFS_PREFIX = "change-notify-prefs:v1:";
  * so a revision emailed before SI-354 is not emailed again; never written.
  */
 const LEGACY_SENT_PREFIX = "change-notify-sent:v1:";
-/** One key per change and kind for the hour after an email. */
-const HOURLY_PREFIX = "change-notify-hour:v1:";
+/**
+ * The old hourly limit (SI-344): one KV key per change and kind holding when
+ * the hour ends. Read so an hour started before SI-362 still holds back a
+ * second email; never written.
+ */
+const LEGACY_HOURLY_PREFIX = "change-notify-hour:v1:";
 
 /** At most one email of each kind per change in this long. */
 export const CHANGE_NOTIFICATION_INTERVAL_SECONDS = 60 * 60;
+
+/**
+ * How old a claim still marked `'claimed'` must be before another delivery may
+ * take it over (SI-362). Far longer than the steps between a claim and the
+ * send take, so a delivery that is still working is never overtaken.
+ */
+export const CHANGE_NOTIFICATION_RECLAIM_AFTER_MS = 10 * 60 * 1000;
 
 export function legacyChangeNotificationPrefsKey(userId: string): string {
   return `${LEGACY_PREFS_PREFIX}${userId}`;
@@ -95,11 +115,11 @@ export function legacyChangeNotificationSentKey(
   return `${LEGACY_SENT_PREFIX}${kind}:${changeId}:${revision}`;
 }
 
-export function changeNotificationHourlyKey(
+export function legacyChangeNotificationHourlyKey(
   kind: ChangeNotificationKind,
   changeId: string,
 ): string {
-  return `${HOURLY_PREFIX}${kind}:${changeId}`;
+  return `${LEGACY_HOURLY_PREFIX}${kind}:${changeId}`;
 }
 
 /** The column that holds one kind's setting. Fixed strings, never input. */
@@ -266,9 +286,16 @@ export async function turnOffChangeNotification(
 
 /**
  * Claim the email for one change, kind and revision. True only for the one
- * claim that made the row: every later claim, now or in a year, finds it. The
- * row is made only while the change exists, so a claim cannot outlive a
- * project deletion that removed the change first.
+ * claim that made the row, or that took over a row left `'claimed'` for longer
+ * than {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS} (SI-362). A `'sent'` row is
+ * never taken over, now or in a year. Taking over a stale claim writes this
+ * claim's time, so two deliveries cannot both take over the same row. The row
+ * is made only while the change exists, so a claim cannot outlive a project
+ * deletion that removed the change first.
+ *
+ * The claim's time (`sent_at`) also says whose claim a row is: marking it sent
+ * and giving it back both match on it, so a delivery that was overtaken can
+ * neither send nor remove the claim that replaced its own.
  */
 async function claimSent(
   db: D1Database,
@@ -277,29 +304,62 @@ async function claimSent(
   revision: string,
   now: Date,
 ): Promise<boolean> {
+  const staleBefore = new Date(now.getTime() - CHANGE_NOTIFICATION_RECLAIM_AFTER_MS);
   const result = await db
     .prepare(
-      `INSERT INTO change_notification_sent (change_id, kind, revision, sent_at)
-       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)
-       ON CONFLICT(change_id, kind, revision) DO NOTHING`,
+      `INSERT INTO change_notification_sent (change_id, kind, revision, sent_at, state)
+       SELECT ?, ?, ?, ?, 'claimed' WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)
+       ON CONFLICT(change_id, kind, revision) DO UPDATE SET sent_at = excluded.sent_at
+       WHERE change_notification_sent.state = 'claimed'
+         AND change_notification_sent.sent_at < ?`,
     )
-    .bind(changeId, kind, revision, now.toISOString(), changeId)
+    .bind(changeId, kind, revision, now.toISOString(), changeId, staleBefore.toISOString())
     .run();
   return (result.meta?.changes ?? 0) === 1;
 }
 
-/** Give a claim back after a send that did not happen. */
+/**
+ * Mark this delivery's claims sent, right before the send. True only when
+ * every one of them was still this delivery's and is now `'sent'`.
+ */
+async function markSent(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  revisions: readonly string[],
+  now: Date,
+): Promise<boolean> {
+  const placeholders = revisions.map(() => "?").join(", ");
+  const result = await db
+    .prepare(
+      `UPDATE change_notification_sent SET state = 'sent'
+       WHERE change_id = ? AND kind = ? AND revision IN (${placeholders})
+         AND state = 'claimed' AND sent_at = ?`,
+    )
+    .bind(changeId, kind, ...revisions, now.toISOString())
+    .run();
+  return (result.meta?.changes ?? 0) === revisions.length;
+}
+
+/**
+ * Give this delivery's claim back after a send that did not happen. Matches the
+ * claim's time, so a claim another delivery took over stays. Whatever its
+ * state: a give-back runs only before the send, so even a row this delivery
+ * marked sent was never emailed.
+ */
 async function releaseSent(
   db: D1Database,
   kind: ChangeNotificationKind,
   changeId: string,
   revision: string,
+  now: Date,
 ): Promise<void> {
   await db
     .prepare(
-      "DELETE FROM change_notification_sent WHERE change_id = ? AND kind = ? AND revision = ?",
+      `DELETE FROM change_notification_sent
+       WHERE change_id = ? AND kind = ? AND revision = ? AND sent_at = ?`,
     )
-    .bind(changeId, kind, revision)
+    .bind(changeId, kind, revision, now.toISOString())
     .run();
 }
 
@@ -313,20 +373,136 @@ async function sentBeforeMigration(
   return (await kv.get(legacyChangeNotificationSentKey(kind, changeId, revision))) !== null;
 }
 
-/** Whether the email for this change, kind and revision already went out. */
+/**
+ * Whether the email for this change, kind and revision already went out, or
+ * another delivery is sending it now: a `'sent'` row, a claim younger than
+ * {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS}, or the old KV marker. A stale
+ * claim reads as not sent, so the claim below can take it over. Only a cheap
+ * early check: the claim decides.
+ */
 async function alreadySent(
   env: Pick<Env, "DB" | "STATE">,
   kind: ChangeNotificationKind,
   changeId: string,
   revision: string,
+  now: Date,
 ): Promise<boolean> {
+  const staleBefore = new Date(now.getTime() - CHANGE_NOTIFICATION_RECLAIM_AFTER_MS);
   const row = await env.DB.prepare(
-    "SELECT 1 AS sent FROM change_notification_sent WHERE change_id = ? AND kind = ? AND revision = ?",
+    `SELECT 1 AS sent FROM change_notification_sent
+     WHERE change_id = ? AND kind = ? AND revision = ?
+       AND (state = 'sent' OR sent_at >= ?)`,
   )
-    .bind(changeId, kind, revision)
+    .bind(changeId, kind, revision, staleBefore.toISOString())
     .first<{ sent: number }>();
   if (row) return true;
   return sentBeforeMigration(env.STATE, kind, changeId, revision);
+}
+
+/**
+ * Whether an email of this kind for this change went out less than an hour
+ * ago: a live row in `change_notification_hourly` whose delivery got to the
+ * send or started it less than {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS}
+ * ago, or a live hourly KV key from before SI-362. An hour whose delivery
+ * stopped before the send, and is that old, holds nothing back, so it can't
+ * delay taking over that delivery's stale claim. Only a cheap early check:
+ * {@link claimHour} decides.
+ */
+async function heldThisHour(
+  env: Pick<Env, "DB" | "STATE">,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  now: Date,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    "SELECT until_ms, sent FROM change_notification_hourly WHERE change_id = ? AND kind = ?",
+  )
+    .bind(changeId, kind)
+    .first<{ until_ms: number; sent: number }>();
+  if (row && Number(row.until_ms) > now.getTime()) {
+    if (Number(row.sent) === 1) return true;
+    if (Number(row.until_ms) > staleHourEndsBefore(now)) return true;
+  }
+  // The value is when the hour ends, so the limit holds even where KV keeps a
+  // key a little past its TTL, and ends on time where it is read early.
+  const legacy = await env.STATE.get(legacyChangeNotificationHourlyKey(kind, changeId));
+  return legacy !== null && Number(legacy) > now.getTime();
+}
+
+/**
+ * An hour that has not reached the send ends before this when it started more
+ * than {@link CHANGE_NOTIFICATION_RECLAIM_AFTER_MS} ago: its delivery stopped
+ * and could not give it back.
+ */
+function staleHourEndsBefore(now: Date): number {
+  return (
+    now.getTime() -
+    CHANGE_NOTIFICATION_RECLAIM_AFTER_MS +
+    CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000
+  );
+}
+
+/**
+ * Start this change and kind's hour, as one statement: true only when no live
+ * hour exists, so of two deliveries at once exactly one wins. An hour whose
+ * delivery never reached the send counts as over once it is as old as a stale
+ * claim. Made only while the change exists, like a claim.
+ */
+async function claimHour(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  token: string,
+  now: Date,
+): Promise<boolean> {
+  const until = now.getTime() + CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000;
+  const result = await db
+    .prepare(
+      `INSERT INTO change_notification_hourly (change_id, kind, until_ms, token)
+       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)
+       ON CONFLICT(change_id, kind) DO UPDATE SET
+         until_ms = excluded.until_ms, token = excluded.token, sent = 0
+       WHERE change_notification_hourly.until_ms <= ?
+          OR (change_notification_hourly.sent = 0 AND change_notification_hourly.until_ms <= ?)`,
+    )
+    .bind(changeId, kind, until, token, changeId, now.getTime(), staleHourEndsBefore(now))
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/**
+ * Mark this delivery's hour as reaching the send, right before its claims are
+ * marked sent. True only while the hour is still this delivery's.
+ */
+async function markHourSent(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  token: string,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE change_notification_hourly SET sent = 1
+       WHERE change_id = ? AND kind = ? AND token = ?`,
+    )
+    .bind(changeId, kind, token)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/** Give back the hour this delivery started, and only that one. */
+async function releaseHour(
+  db: D1Database,
+  kind: ChangeNotificationKind,
+  changeId: string,
+  token: string,
+): Promise<void> {
+  await db
+    .prepare(
+      "DELETE FROM change_notification_hourly WHERE change_id = ? AND kind = ? AND token = ?",
+    )
+    .bind(changeId, kind, token)
+    .run();
 }
 
 /**
@@ -500,12 +676,8 @@ async function notifyOwner(
     details = args.mergedBy !== undefined ? { mergedBy: args.mergedBy } : {};
   }
 
-  if (await alreadySent(env, args.kind, change.id, revision)) return;
-  const hourlyKey = changeNotificationHourlyKey(args.kind, change.id);
-  const hourly = await env.STATE.get(hourlyKey);
-  // The value is when the hour ends, so the limit holds even where KV keeps a
-  // key a little past its TTL, and ends on time where it is read early.
-  if (hourly !== null && Number(hourly) > now.getTime()) {
+  if (await alreadySent(env, args.kind, change.id, revision, now)) return;
+  if (await heldThisHour(env, args.kind, change.id, now)) {
     log.info("Change notification held back: one already sent this hour");
     return;
   }
@@ -546,22 +718,20 @@ async function notifyOwner(
   // inside the try, so a failure anywhere in it gives every claim back.
   if (!(await claimSent(env.DB, args.kind, change.id, revision, now))) return;
   const claimed = [revision];
-  const hourEnds = now.getTime() + CHANGE_NOTIFICATION_INTERVAL_SECONDS * 1000;
-  // Gives back what this delivery took. The hourly key goes only while it
-  // still holds this delivery's value, so a give-back never lifts the hour
-  // another delivery started.
-  const releaseHour = async () => {
-    if ((await env.STATE.get(hourlyKey)) === String(hourEnds)) {
-      await env.STATE.delete(hourlyKey);
-    }
-  };
-  // A release that fails is logged with its revision: until that row is
-  // removed by hand, the revision is treated as sent and gets no email.
+  // Whose hour it is: a give-back removes the hour only while it holds this,
+  // so it is safe to run whether or not this delivery got the hour (even when
+  // the hour's statement errored after it was written).
+  const hourToken = crypto.randomUUID();
+  const giveBackHour = () => releaseHour(env.DB, args.kind, change.id, hourToken);
+  // A claim whose give-back fails stays 'claimed' and is taken over by a
+  // later delivery once it is older than CHANGE_NOTIFICATION_RECLAIM_AFTER_MS.
   const giveBack = () =>
     Promise.allSettled([
-      releaseHour(),
+      giveBackHour().catch((error: unknown) => {
+        log.warn("Could not give back a change notification hour", { error: errorText(error) });
+      }),
       ...claimed.map((sha) =>
-        releaseSent(env.DB, args.kind, change.id, sha).catch((error: unknown) => {
+        releaseSent(env.DB, args.kind, change.id, sha, now).catch((error: unknown) => {
           log.error("Could not give back a change notification claim", undefined, {
             revision: sha,
             error: errorText(error),
@@ -571,14 +741,18 @@ async function notifyOwner(
     ]);
   let content: ReturnType<typeof getChangeNotificationEmail>;
   try {
-    await env.STATE.put(hourlyKey, String(hourEnds), {
-      expirationTtl: CHANGE_NOTIFICATION_INTERVAL_SECONDS,
-    });
+    // The authoritative hourly check: one statement, so of two deliveries
+    // that both passed the early read, only one goes on.
+    if (!(await claimHour(env.DB, args.kind, change.id, hourToken, now))) {
+      await giveBack();
+      log.info("Change notification held back: one already sent this hour");
+      return;
+    }
 
     // A newer review can finish while the steps above run, so the latest
     // review is read again here, right before the email is built and sent:
     // a clean one means no email; a newer blocking revision is reported
-    // instead (its own delivery found this hour's key and stood back), unless
+    // instead (its own delivery found this hour taken and stood back), unless
     // that revision was already emailed, in which case nothing is sent.
     if (args.kind === "review_blocking") {
       const current = await latestBlockingReview(env, log, change);
@@ -610,6 +784,16 @@ async function notifyOwner(
       ...(unsubscribeUrl !== null ? { unsubscribeUrl } : {}),
       ...details,
     });
+
+    // Last step before the send: from here on the revision counts as sent,
+    // so a row still 'claimed' always means the send never started. If any
+    // claim is no longer this delivery's, nothing is sent.
+    if (!(await markHourSent(env.DB, args.kind, change.id, hourToken))) {
+      throw new Error("the hour was taken over before the send");
+    }
+    if (!(await markSent(env.DB, args.kind, change.id, claimed, now))) {
+      throw new Error("a claim was taken over before the send");
+    }
   } catch (error) {
     await giveBack();
     log.error("Change notification failed before sending", undefined, {
@@ -633,7 +817,7 @@ async function notifyOwner(
     // most one email per revision, even at the cost of one lost to a refusal.
     // The hour is given back, so the next revision is not held up by an email
     // that may never have gone.
-    await Promise.allSettled([releaseHour()]);
+    await Promise.allSettled([giveBackHour()]);
     log.error("Change notification send failed; not retried, as it may have gone out", undefined, {
       ownerId,
       error: errorText(error),
