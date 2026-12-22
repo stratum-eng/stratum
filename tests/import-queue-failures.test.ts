@@ -1617,4 +1617,48 @@ describe("the D1 sync claim (SI-377)", () => {
       expect(claimRow()?.claimed_by).toBe("imp_new");
     },
   );
+
+  // An older job that ran or waited past its claim's lifetime: a newer sync
+  // took the project and wrote its own "in progress". The older job's ending
+  // must not write over the status the newer sync owns.
+  it("leaves the status to a newer sync that took the claim while the older one ran", async () => {
+    await seedProject();
+    await seedJob("imp_old");
+    failSync(() => {
+      putClaim("imp_new", Date.now());
+    });
+    await deliver(message(syncMessage({ importId: "imp_old" })));
+
+    expect(claimRow()?.claimed_by).toBe("imp_new");
+    expect((await syncStatus())?.lastSyncStatus).not.toBe("failed");
+  });
+
+  it("writes the status and releases when its own claim lapsed and nobody took it", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    failSync(() => {
+      raw.prepare("DELETE FROM sync_claims").run();
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect((await syncStatus())?.lastSyncStatus).toBe("failed");
+    expect(claimRow()).toBeUndefined();
+  });
+
+  it("still writes the status when the claim can't be read at the end", async () => {
+    await seedProject();
+    await seedJob("imp_1");
+    const prepare = env.DB.prepare.bind(env.DB);
+    failSync(() => {
+      vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+        if (sql.includes("INSERT INTO sync_claims")) throw new Error("D1 unavailable");
+        return prepare(sql);
+      });
+    });
+
+    await deliver(message(syncMessage()));
+
+    expect((await syncStatus())?.lastSyncStatus).toBe("failed");
+  });
 });

@@ -724,12 +724,16 @@ async function abandonSync(
 }
 
 /**
- * Record how a sync ended: the KV status record shown to users is written
- * first, as before, and then the job's own D1 claim is released, in one
- * statement that leaves a newer sync's claim alone (SI-377). In that order no
- * newer sync can take the project, and write its own "in progress", before
- * this sync's last word, which would otherwise be written over it.
- * `settleSyncStatus` logs its own failures, so the release always runs.
+ * Record how a sync ended (SI-377). The job first refreshes its D1 claim, which
+ * also takes back a claim that has lapsed. If another job now holds a live
+ * claim, that newer sync owns the status shown to users, so this job leaves it
+ * alone. Otherwise the KV status record is written, and then this job's claim
+ * is released, in one statement that leaves a newer sync's claim alone. Holding
+ * a fresh claim while the status is written means no newer sync can take the
+ * project, and write its own "in progress", before this sync's last word.
+ * `settleSyncStatus` logs its own failures, so the release always runs. When
+ * D1 cannot be asked, the status is still written, as before the claim moved
+ * to D1.
  */
 async function endSync(
   env: Env,
@@ -738,6 +742,15 @@ async function endSync(
   importId: string,
   outcome: Parameters<typeof settleSyncStatus>[3],
 ): Promise<void> {
+  const claim = await claimSync(env.DB, namespace, slug, importId, logger);
+  if (claim === "held") {
+    logger.warn("Sync ended after a newer sync took the claim; leaving its status alone", {
+      importId,
+      namespace,
+      slug,
+    });
+    return;
+  }
   await settleSyncStatus(env.STATE, namespace, slug, outcome, logger);
   await releaseSyncClaim(env.DB, namespace, slug, importId, logger);
 }
