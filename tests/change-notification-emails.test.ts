@@ -11,11 +11,12 @@ import { processEvent } from "../src/queue/event-consumer";
 import { REVIEW_FINISHED_EVENT_TYPE } from "../src/queue/events";
 import { notificationUnsubscribeRouter } from "../src/routes/notification-unsubscribe";
 import {
+  CHANGE_NOTIFICATION_RECLAIM_AFTER_MS,
   type ChangeNotificationPrefs,
-  changeNotificationHourlyKey,
   getChangeNotificationPrefs,
   handleChangeNotificationEvent,
   hasVerifiedEmail,
+  legacyChangeNotificationHourlyKey,
   legacyChangeNotificationPrefsKey,
   legacyChangeNotificationSentKey,
   recordReviewFinished,
@@ -27,10 +28,12 @@ import {
   UNSUBSCRIBE_LINK_TTL_SECONDS,
   verifyUnsubscribe,
 } from "../src/services/unsubscribe-links";
+import { type DeletionTarget, deleteProjectCascade } from "../src/storage/deletion";
 import { type EventRecord, getEvent } from "../src/storage/events";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
 import { createLogger } from "../src/utils/logger";
+import { makeArtifactsStub } from "./helpers/deletion-stubs";
 import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
@@ -145,6 +148,74 @@ function sentRevisions(changeId: string, kind = "review_blocking"): string[] {
   ).map((row) => row.revision);
 }
 
+/** Each sent row's state, by revision, for a change and kind. */
+function sentStates(changeId: string, kind = "review_blocking"): Record<string, string> {
+  const rows = raw
+    .prepare(
+      "SELECT revision, state FROM change_notification_sent WHERE change_id = ? AND kind = ?",
+    )
+    .all(changeId, kind) as Array<{ revision: string; state: string }>;
+  return Object.fromEntries(rows.map((row) => [row.revision, row.state]));
+}
+
+/** A claim row written straight to the table, as a delivery would have left it. */
+function insertSentRow(
+  changeId: string,
+  kind: string,
+  revision: string,
+  state: "claimed" | "sent",
+  at: Date,
+): void {
+  raw
+    .prepare(
+      "INSERT INTO change_notification_sent (change_id, kind, revision, sent_at, state) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(changeId, kind, revision, at.toISOString(), state);
+}
+
+/** The hourly rows for a change (SI-362). */
+function hourRows(changeId: string): Array<{ kind: string; until_ms: number; token: string }> {
+  return raw
+    .prepare(
+      "SELECT kind, until_ms, token FROM change_notification_hourly WHERE change_id = ? ORDER BY kind",
+    )
+    .all(changeId) as Array<{ kind: string; until_ms: number; token: string }>;
+}
+
+/**
+ * Runs `hook` around this delivery's hour claim: `before` just before the
+ * statement runs, `after` right after it (before the review is read again).
+ * Only for the first `times` hour claims.
+ */
+function aroundHourClaim(
+  hook: { before?: () => Promise<void> | void; after?: () => Promise<void> | void },
+  times = 1,
+): void {
+  const prepare = db.prepare.bind(db);
+  let calls = 0;
+  vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    const stmt = prepare(sql);
+    if (!sql.includes("INSERT INTO change_notification_hourly")) return stmt;
+    return {
+      ...stmt,
+      bind: (...args: unknown[]) => {
+        const bound = stmt.bind(...args);
+        return {
+          ...bound,
+          run: async () => {
+            const hooked = calls < times;
+            calls++;
+            if (hooked) await hook.before?.();
+            const result = await bound.run();
+            if (hooked) await hook.after?.();
+            return result;
+          },
+        } as D1PreparedStatement;
+      },
+    } as D1PreparedStatement;
+  });
+}
+
 function linkFrom(mail: { text: string }): string {
   const match = /Turn these emails off: (\S+)/.exec(mail.text);
   if (!match?.[1]) throw new Error("no unsubscribe link in the email");
@@ -189,14 +260,8 @@ describe("a blocking AI review", () => {
   it("reports the newer revision when another blocking review lands while the email is prepared", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] the token is logged"] });
-    const realPut = kv.put.bind(kv);
-    let landed = false;
-    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
-      if (!landed && String(key).startsWith("change-notify-hour:")) {
-        landed = true;
-        insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a", "[major] b"] });
-      }
-      return realPut(key, value, options);
+    aroundHourClaim({
+      after: () => insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a", "[major] b"] }),
     });
 
     await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
@@ -215,19 +280,13 @@ describe("a blocking AI review", () => {
   it("sends nothing when a clean review lands while the email is prepared, and gives the keys back", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] the token is logged"] });
-    const realPut = kv.put.bind(kv);
-    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
-      // The clean review commits between the first read and the send.
-      if (String(key).startsWith("change-notify-hour:")) {
-        insertReview("chg_1", { sha: "sha-2", blocking: [] });
-      }
-      return realPut(key, value, options);
-    });
+    // The clean review commits between the first read and the send.
+    aroundHourClaim({ after: () => insertReview("chg_1", { sha: "sha-2", blocking: [] }) });
 
     await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
     expect(sentRevisions("chg_1")).toEqual([]);
-    expect(await kv.get(changeNotificationHourlyKey("review_blocking", "chg_1"))).toBeNull();
+    expect(hourRows("chg_1")).toEqual([]);
   });
 
   it("sends nothing when the newer revision it would report was already emailed", async () => {
@@ -240,18 +299,14 @@ describe("a blocking AI review", () => {
 
     // sha-3 blocks; while its email is prepared the history returns to sha-2.
     insertReview("chg_1", { sha: "sha-3", blocking: ["[blocker] b"], at: later });
-    const realPut = kv.put.bind(kv);
-    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
-      if (String(key).startsWith("change-notify-hour:")) {
-        insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a"], at: later });
-      }
-      return realPut(key, value, options);
+    aroundHourClaim({
+      after: () => insertReview("chg_1", { sha: "sha-2", blocking: ["[blocker] a"], at: later }),
     });
     await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, later);
     expect(sent).toHaveLength(1);
     // sha-3's claim and the hour are given back; sha-2 stays emailed once.
     expect(sentRevisions("chg_1")).toEqual(["sha-2"]);
-    expect(await kv.get(changeNotificationHourlyKey("review_blocking", "chg_1"))).toBeNull();
+    expect(hourRows("chg_1")).toEqual([]);
   });
 
   it("sends one email when the same event is delivered twice at once", async () => {
@@ -283,17 +338,17 @@ describe("a blocking AI review", () => {
     expect(sentRevisions("chg_1")).toEqual([]);
   });
 
-  it("logs a claim it could not give back", async () => {
+  it("logs a claim it could not give back, and a later delivery takes it over (SI-362)", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
     // The handler logs through a child logger; hand it the one being watched.
     vi.spyOn(logger, "child").mockReturnValue(logger);
     const errors = vi.spyOn(logger, "error");
     const prepare = db.prepare.bind(db);
-    vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    const failing = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
       if (sql.includes("DELETE FROM change_notification_sent")) throw new Error("D1 down");
+      if (sql.includes("INSERT INTO change_notification_hourly")) throw new Error("D1 busy");
       return prepare(sql);
     });
-    vi.spyOn(kv, "put").mockRejectedValueOnce(new Error("KV unavailable"));
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
     expect(errors).toHaveBeenCalledWith(
@@ -301,6 +356,24 @@ describe("a blocking AI review", () => {
       undefined,
       expect.objectContaining({ revision: "merge-1", error: "D1 down" }),
     );
+    // The claim is left behind, but as a claim, not as a sent email.
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "claimed" });
+    failing.mockRestore();
+
+    // A redelivery inside the window leaves it to the delivery that claimed it.
+    await handleChangeNotificationEvent(
+      env,
+      githubMerge("chg_1"),
+      logger,
+      new Date(T0.getTime() + CHANGE_NOTIFICATION_RECLAIM_AFTER_MS - MINUTE),
+    );
+    expect(sent).toHaveLength(0);
+    // Past the window it is taken over and emailed, once.
+    const later = new Date(T0.getTime() + CHANGE_NOTIFICATION_RECLAIM_AFTER_MS + MINUTE);
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, later);
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, later);
+    expect(sent).toHaveLength(1);
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "sent" });
   });
 
   it("remembers an emailed revision for good, not for 30 days", async () => {
@@ -481,8 +554,8 @@ describe("the hourly limit", () => {
     // The mail service may have taken it before the error reached us.
     send.mockRejectedValueOnce(new Error("mail provider timed out"));
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
-    expect(sentRevisions("chg_1", "merged")).toEqual(["merge-1"]);
-    expect(await kv.get(changeNotificationHourlyKey("merged", "chg_1"))).toBeNull();
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "sent" });
+    expect(hourRows("chg_1")).toEqual([]);
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
     // A later merge commit is not held up by the hour.
@@ -490,43 +563,88 @@ describe("the hourly limit", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("leaves the hour alone when another delivery started it", async () => {
+  it("gives back only its own hour, never one another delivery holds (SI-362)", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
-    const hourKey = changeNotificationHourlyKey("review_blocking", "chg_1");
-    const realPut = kv.put.bind(kv);
-    vi.spyOn(kv, "put").mockImplementation(async (key, value, options) => {
-      await realPut(key, value, options);
-      // Another delivery writes its own hour right after this one, and then a
-      // clean review lands, so this delivery gives back what it took.
-      if (String(key) === hourKey) {
-        await realPut(hourKey, "another-delivery", options);
+    aroundHourClaim({
+      after: () => {
+        // Another delivery's token is in the row by the time this one gives
+        // back (its hour ran out and the other took it over), and then a clean
+        // review lands, so this delivery gives back what it took.
+        raw.prepare("UPDATE change_notification_hourly SET token = 'another-delivery'").run();
         insertReview("chg_1", { sha: "sha-2", blocking: [] });
-      }
+      },
     });
     await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
-    expect(await kv.get(hourKey)).toBe("another-delivery");
+    expect(hourRows("chg_1")).toEqual([
+      expect.objectContaining({ kind: "review_blocking", token: "another-delivery" }),
+    ]);
     expect(sentRevisions("chg_1")).toEqual([]);
   });
 
-  it("gives the keys back when a step before the send fails", async () => {
+  it("lets only one of two deliveries racing for the hour send (SI-362)", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
-    // The second KV write (the hourly key) fails after the first has landed.
-    const put = kv.put.bind(kv);
-    let failed = false;
-    kv.put = async (
-      key: string,
-      ...rest: Parameters<typeof put> extends [string, ...infer R] ? R : never
-    ) => {
-      if (!failed && key.startsWith("change-notify-hour:")) {
-        failed = true;
-        throw new Error("KV unavailable");
-      }
-      return put(key, ...rest);
-    };
+    vi.spyOn(logger, "child").mockReturnValue(logger);
+    const info = vi.spyOn(logger, "info");
+    info.mockClear();
+    // merge-1's delivery has passed every early check and claimed its
+    // revision; just before it takes the hour, merge-2's delivery runs from
+    // start to end. Both found no hour when they looked.
+    aroundHourClaim({
+      before: () => handleChangeNotificationEvent(env, githubMerge("chg_1", "merge-2"), logger, T0),
+    });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1", "merge-1"), logger, T0);
+    expect(sent).toHaveLength(1);
+    // merge-2 won the hour; merge-1 gave its claim back and sent nothing.
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-2": "sent" });
+    expect(hourRows("chg_1")).toHaveLength(1);
+    expect(info).toHaveBeenCalledWith("Change notification held back: one already sent this hour");
+  });
+
+  it("sends one email when two deliveries for different commits run at once", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    await Promise.all([
+      handleChangeNotificationEvent(env, githubMerge("chg_1", "merge-1"), logger, T0),
+      handleChangeNotificationEvent(env, githubMerge("chg_1", "merge-2"), logger, T0),
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(sentRevisions("chg_1", "merged")).toHaveLength(1);
+  });
+
+  it("still holds back for an hour started in KV before the move to D1, until it ends", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    const ends = T0.getTime() + 30 * MINUTE;
+    await kv.put(legacyChangeNotificationHourlyKey("merged", "chg_1"), String(ends));
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
     expect(sent).toHaveLength(0);
+    expect(sentRevisions("chg_1", "merged")).toEqual([]);
+    await handleChangeNotificationEvent(
+      env,
+      githubMerge("chg_1"),
+      logger,
+      new Date(T0.getTime() + 31 * MINUTE),
+    );
+    expect(sent).toHaveLength(1);
+    // The hour is now kept in D1 only.
+    expect(await kv.get(legacyChangeNotificationHourlyKey("merged", "chg_1"))).toBe(String(ends));
+    expect(hourRows("chg_1")).toEqual([
+      expect.objectContaining({ kind: "merged", until_ms: T0.getTime() + 91 * MINUTE }),
+    ]);
+  });
+
+  it("gives the claim and the hour back when a step before the send fails", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    // Building the email fails after the hour was taken.
+    aroundHourClaim({
+      after: () => {
+        throw new Error("template broke");
+      },
+    });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(sentRevisions("chg_1", "merged")).toEqual([]);
+    expect(hourRows("chg_1")).toEqual([]);
     await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
     expect(sent).toHaveLength(1);
   });
@@ -542,6 +660,128 @@ describe("the hourly limit", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.text).not.toContain("/notifications/unsubscribe");
     expect(sent[0]?.text).toContain("http://stratum.internal/settings#notifications");
+  });
+});
+
+describe("claims that were never sent (SI-362)", () => {
+  const window = CHANGE_NOTIFICATION_RECLAIM_AFTER_MS;
+
+  it("takes over a claim left 'claimed' past the window and emails it once; not inside it", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
+    insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });
+    // A delivery claimed sha-1 at T0 and stopped before the send.
+    insertSentRow("chg_1", "review_blocking", "sha-1", "claimed", T0);
+
+    await handleChangeNotificationEvent(
+      env,
+      evaluated("chg_1"),
+      logger,
+      new Date(T0.getTime() + window - 1000),
+    );
+    expect(sent).toHaveLength(0);
+    expect(sentStates("chg_1")).toEqual({ "sha-1": "claimed" });
+
+    const later = new Date(T0.getTime() + window + 1000);
+    await Promise.all([
+      handleChangeNotificationEvent(env, evaluated("chg_1"), logger, later),
+      handleChangeNotificationEvent(env, evaluated("chg_1"), logger, later),
+    ]);
+    await handleChangeNotificationEvent(env, evaluated("chg_1"), logger, later);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("at sha-1");
+    expect(sentStates("chg_1")).toEqual({ "sha-1": "sent" });
+  });
+
+  it("never takes over a 'sent' row, however old", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    insertSentRow(
+      "chg_1",
+      "merged",
+      "merge-1",
+      "sent",
+      new Date(T0.getTime() - 400 * 24 * 60 * MINUTE),
+    );
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(0);
+    expect(sentStates("chg_1", "merged")).toEqual({ "merge-1": "sent" });
+  });
+
+  it("marks the revision sent before handing the email to the mail service", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    const seen: Array<Record<string, string>> = [];
+    send.mockImplementationOnce(async (message: (typeof sent)[number]) => {
+      seen.push(sentStates("chg_1", "merged"));
+      sent.push(message);
+      return { messageId: "m1" };
+    });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(1);
+    expect(seen).toEqual([{ "merge-1": "sent" }]);
+  });
+
+  it("sends nothing, and gives the claim and the hour back, when marking it sent fails", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    const prepare = db.prepare.bind(db);
+    const failing = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("UPDATE change_notification_sent")) throw new Error("D1 down");
+      return prepare(sql);
+    });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(send).not.toHaveBeenCalled();
+    expect(sentRevisions("chg_1", "merged")).toEqual([]);
+    expect(hourRows("chg_1")).toEqual([]);
+    failing.mockRestore();
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends nothing, and leaves the newer claim alone, when its claim was taken over", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    const takenOver = new Date(T0.getTime() + 1000).toISOString();
+    // Between this delivery's claim and its send, another delivery takes the
+    // claim over (as if this one had stalled past the window).
+    aroundHourClaim({
+      after: () => {
+        raw
+          .prepare("UPDATE change_notification_sent SET sent_at = ? WHERE change_id = 'chg_1'")
+          .run(takenOver);
+      },
+    });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(send).not.toHaveBeenCalled();
+    const row = raw
+      .prepare("SELECT state, sent_at FROM change_notification_sent WHERE change_id = 'chg_1'")
+      .get();
+    expect(row).toEqual({ state: "claimed", sent_at: takenOver });
+    expect(hourRows("chg_1")).toEqual([]);
+  });
+
+  it("removes a deleted project's claims and hours", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+    expect(sentRevisions("chg_1", "merged")).toEqual(["merge-1"]);
+    expect(hourRows("chg_1")).toHaveLength(1);
+    const target: DeletionTarget = {
+      projectId: "prj_1",
+      namespace: "acme",
+      slug: "app",
+      name: "@acme/app",
+      workspaceNames: [],
+      forkRepoNames: [],
+      projectRepoName: null,
+      changeIds: ["chg_1"],
+      webhookIds: [],
+      issueIds: [],
+      nameCollision: false,
+    };
+    const result = await deleteProjectCascade(
+      { ...env, ARTIFACTS: makeArtifactsStub().artifacts } as Env,
+      target,
+      logger,
+    );
+    expect(result.success).toBe(true);
+    expect(sentRevisions("chg_1", "merged")).toEqual([]);
+    expect(hourRows("chg_1")).toEqual([]);
   });
 });
 

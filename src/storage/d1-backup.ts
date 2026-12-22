@@ -66,6 +66,9 @@ export const BACKUP_TABLES: readonly string[] = [
   // A restore without the sent rows would email the same revision again.
   "change_notification_prefs",
   "change_notification_sent",
+  // The hourly limit on change emails (migration 119, SI-362). Small, and a
+  // restore without it could send a second email inside the hour.
+  "change_notification_hourly",
   "webhooks",
   "webhook_deliveries",
   "import_metrics",
