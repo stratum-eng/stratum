@@ -338,7 +338,9 @@ timestamps, so the same shas every time): three commits on `main`, a second
 branch `drill-side` at the second commit, a lightweight tag `drill-light` on the
 first commit and an annotated tag `drill-annotated` on the tip.
 
-- **The first drill creates it.** Later drills reuse it.
+- **The first drill creates it.** Later drills reuse it. If anything fails
+  after the repo is created (building its history or pushing it), the drill
+  deletes the repo again, so the next pass starts clean.
 - **If its refs no longer match that history** (a branch or tag moved, went
   missing or was added), the drill deletes it, creates it again and says so in
   the pass: `fixture.action` is `recreated`, with the refs that differed in

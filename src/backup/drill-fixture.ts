@@ -26,7 +26,6 @@ import { MemoryFS } from "../storage/memory-fs";
 import { lazyRepoToken, readRepoRefs } from "../storage/repo-refs";
 import { disposeRpc } from "../storage/rpc-dispose";
 import type { Env, ProjectEntry } from "../types";
-import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { fromPromise, type Result } from "../utils/result";
 import { type SnapshotResult, snapshotRepo } from "./repo-snapshot";
@@ -39,9 +38,11 @@ import { type SnapshotResult, snapshotRepo } from "./repo-snapshot";
  * no code at all falls back to the message (as `artifactsRepoExists` reads it).
  */
 export function isMissingRepoError(error: unknown): boolean {
+  // An error that carries a code of any type is judged by it alone: a numeric
+  // code with "404" in its message is some other service's error, not a
+  // missing fixture.
   if (typeof error === "object" && error !== null && "code" in error) {
-    const { code } = error as { code: unknown };
-    if (typeof code === "string") return code === "NOT_FOUND";
+    return (error as { code: unknown }).code === "NOT_FOUND";
   }
   const message = error instanceof Error ? error.message : String(error);
   return /not[ _-]?found|404|does not exist|no such/i.test(message);
@@ -211,12 +212,14 @@ async function createFixture(env: Env, logger: Logger): Promise<Result<string, s
     return { success: false, error: `Could not create it: ${message(created.error)}` };
   }
   const { remote, token } = created.data;
-  const history = await buildFixtureHistory();
-  const pushed = await (async (): Promise<Result<void, AppError>> => {
+  // Everything after the create, building the history included, fails into
+  // the same cleanup: a repo left empty is no fixture either.
+  const pushed = await (async (): Promise<Result<void, string>> => {
+    const history = await buildFixtureHistory();
     const main = await pushMain(remote, token, history.fs, history.dir, logger, {
       branch: DEFAULT_BRANCH,
     });
-    if (!main.success) return main;
+    if (!main.success) return { success: false, error: main.error.message };
     const branches = await pushBranches(
       remote,
       token,
@@ -225,9 +228,19 @@ async function createFixture(env: Env, logger: Logger): Promise<Result<string, s
       Object.keys(history.refs.branches).filter((name) => name !== DEFAULT_BRANCH),
       logger,
     );
-    if (!branches.success) return branches;
-    return pushTags(remote, token, history.fs, history.dir, Object.keys(history.refs.tags), logger);
-  })();
+    if (!branches.success) return { success: false, error: branches.error.message };
+    const tags = await pushTags(
+      remote,
+      token,
+      history.fs,
+      history.dir,
+      Object.keys(history.refs.tags),
+      logger,
+    );
+    return tags.success
+      ? { success: true, data: undefined }
+      : { success: false, error: tags.error.message };
+  })().catch((error: unknown): Result<void, string> => ({ success: false, error: message(error) }));
   if (!pushed.success) {
     // Half a history is no fixture: remove it, so the next pass starts clean.
     const removed = await fromPromise(env.ARTIFACTS.delete(RESTORE_DRILL_FIXTURE_REPO));
@@ -236,7 +249,7 @@ async function createFixture(env: Env, logger: Logger): Promise<Result<string, s
         repo: RESTORE_DRILL_FIXTURE_REPO,
       });
     }
-    return { success: false, error: `Could not push its history: ${pushed.error.message}` };
+    return { success: false, error: `Could not push its history: ${pushed.error}` };
   }
   logger.info("Restore drill created its fixture repo", { repo: RESTORE_DRILL_FIXTURE_REPO });
   return { success: true, data: remote };
