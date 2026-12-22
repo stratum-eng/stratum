@@ -48,6 +48,42 @@ describe("describeEvent", () => {
     ).toBe("Rejected chg_1");
   });
 
+  it("describes a promotion and posted review findings (SI-393)", () => {
+    expect(
+      describeEvent(
+        makeEvent({
+          type: "change.promoted",
+          payload: {
+            changeId: "chg_1",
+            pullRequestNumber: 12,
+            pullRequestUrl: "https://github.com/a/b/pull/12",
+          },
+        }),
+      ),
+    ).toBe("Promoted chg_1 to GitHub as pull request #12");
+    expect(
+      describeEvent(makeEvent({ type: "change.promoted", payload: { changeId: "chg_1" } })),
+    ).toBe("Promoted chg_1 to GitHub");
+    expect(
+      describeEvent(
+        makeEvent({
+          type: "review.findings_posted",
+          payload: { changeId: "chg_1", pullRequestNumber: 12, count: 3 },
+        }),
+      ),
+    ).toBe("Posted 3 review findings on chg_1 (pull request #12)");
+    expect(
+      describeEvent(
+        makeEvent({ type: "review.findings_posted", payload: { changeId: "chg_1", count: 1 } }),
+      ),
+    ).toBe("Posted 1 review finding on chg_1");
+    expect(
+      describeEvent(
+        makeEvent({ type: "review.findings_posted", payload: { changeId: "chg_1", count: "x" } }),
+      ),
+    ).toBe("Posted review findings on chg_1");
+  });
+
   it("names a change by its title when the page knows it", () => {
     const ctx = { changeTitles: { chg_1: "Fix the login redirect" } };
     expect(

@@ -212,6 +212,28 @@ describe("applyPullRequestClosed", () => {
     });
   });
 
+  it("puts the change's title on the change.merged it records (SI-393)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+
+    await applyPullRequestClosed(
+      db,
+      logger,
+      { ...change, title: "Fix the login" },
+      { merged: true, mergedBy: "octo" },
+    );
+
+    const row = raw.prepare("SELECT payload FROM events WHERE type = 'change.merged'").get() as {
+      payload: string;
+    };
+    expect(JSON.parse(row.payload)).toMatchObject({
+      changeId: change.id,
+      via: "github",
+      githubMergedBy: "octo",
+      title: "Fix the login",
+    });
+  });
+
   it("rejects an unmerged one, and never undoes a merge", async () => {
     const { db, raw } = makeSqliteD1();
     const open = await promoted(db, raw, { branch: "a", prNumber: 1 });

@@ -18,23 +18,31 @@
  *
  * One short line per event, for the change events listed in
  * {@link CHAT_EVENT_TYPES}, with a link to the change when the instance knows
- * its public origin. Only the project, the workspace, the verdict and the
- * GitHub login that merged come from the event: never a diff, a finding's
- * text, a commit or a secret. Every other event type sends nothing to a chat
- * webhook.
+ * its public origin. Only the project, the change's title, the workspace, the
+ * verdict and the gate that blocked it, the pull request's number, how many
+ * review findings were posted, and the GitHub login that merged come from the
+ * event: never a diff, a finding's text, a commit or a secret. Every other
+ * event type sends nothing to a chat webhook. The link is always to the change
+ * in Stratum, never to an address the event carries.
  *
- * Text that came from a person is made inert before it goes in: in Slack `&`,
- * `<` and `>` are escaped, which also covers `<!channel>`, `<!here>` and
- * `<@U123>`; in Discord the mention forms (`@everyone`, `@here`, `<@123>`,
+ * Every piece of event text (the change's title, the project, the workspace,
+ * the gate's label and the GitHub login) is made inert before it goes in: in
+ * Slack `&`, `<` and `>` are escaped, which also covers `<!channel>`, `<!here>`
+ * and `<@U123>`; in Discord the mention forms (`@everyone`, `@here`, `<@123>`,
  * `<@&123>`, `<#123>`) are broken with a zero-width space and markdown is
  * escaped, and the body says `allowed_mentions: {"parse": []}` as well, so no
- * name can ping a channel.
+ * name can ping a channel. In both, a zero-width space after every `:` or `.`
+ * followed by another character, and after every `www`, keeps an address in
+ * the text (`https://evil.test`, `evil.example.com`) from being turned into a
+ * link, since both services link a bare address on their own. The text reads
+ * the same. The one link a message carries is the one added here, to the change.
  *
  * Chat services do not check Stratum's signature, so a chat message is not
  * signed and carries no signature header; the webhook's secret is kept and
  * unused.
  */
 import type { EventRecord } from "../storage/events";
+import { evaluatorLabel } from "../ui/format";
 
 /** How a webhook's deliveries are shaped. */
 export type WebhookFormat = "json" | "slack" | "discord";
@@ -50,6 +58,8 @@ export const WEBHOOK_FORMAT_LABELS: Record<WebhookFormat, string> = {
 export const CHAT_EVENT_TYPES: readonly string[] = [
   "change.created",
   "change.evaluated",
+  "change.promoted",
+  "review.findings_posted",
   "change.merged",
 ];
 
@@ -92,13 +102,24 @@ function oneLine(value: string): string {
 }
 
 /**
+ * Event text that neither Slack nor Discord will turn into a link: both link a
+ * bare `https://...` on their own, and Slack a bare `evil.example.com` or
+ * `www.evil.example` too. A zero-width space after every `:` or `.` that a
+ * character other than a space follows, and after every `www`, leaves no
+ * scheme, host or domain whole, and changes nothing a reader sees.
+ */
+function unlinked(value: string): string {
+  return value.replace(/([:.])(?=\S)/g, `$1${ZWSP}`).replace(/www/gi, (www) => `${www}${ZWSP}`);
+}
+
+/**
  * Event text made safe for Slack's `text`: `&`, `<` and `>` escaped as Slack
- * asks, so no `<!channel>`, `<!here>`, `<@U123>` or `<url|label>` survives, and
- * a bare `@` broken so `@channel` reads as text whatever the workspace's
- * settings.
+ * asks, so no `<!channel>`, `<!here>`, `<@U123>` or `<url|label>` survives, a
+ * bare `@` broken so `@channel` reads as text whatever the workspace's
+ * settings, and no address left whole to be linked.
  */
 export function slackText(value: string): string {
-  return oneLine(value)
+  return unlinked(oneLine(value))
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -108,12 +129,12 @@ export function slackText(value: string): string {
 /**
  * Event text made safe for Discord's `content`: every `<` and `@` broken with
  * a zero-width space, so `@everyone`, `@here`, `<@123>`, `<@!123>`, `<@&123>`,
- * `<#123>` and any other `<...>` form are text, and markdown escaped, so a
- * name can't turn into a masked link or a code block. The body's
- * `allowed_mentions` backs this up.
+ * `<#123>` and any other `<...>` form are text, markdown escaped, so a name
+ * can't turn into a masked link or a code block, and no address left whole to
+ * be linked. The body's `allowed_mentions` backs this up.
  */
 export function discordText(value: string): string {
-  return oneLine(value)
+  return unlinked(oneLine(value))
     .replace(/[\\*_~`|>[\]()]/g, (char) => `\\${char}`)
     .replace(/</g, `<${ZWSP}`)
     .replace(/@/g, `@${ZWSP}`);
@@ -127,21 +148,37 @@ function stringField(payload: Record<string, unknown>, key: string): string | un
 /** The pieces of one message, before the format's escaping. */
 interface MessageParts {
   /** Plain words of ours, joined with event text. */
-  segments: Array<{ ours: string } | { theirs: string }>;
+  segments: Segment[];
   changeId: string;
+}
+
+type Segment = { ours: string } | { theirs: string };
+
+/** A pull request number as the event carries it: a positive whole number, or nothing. */
+function pullRequestNumber(payload: Record<string, unknown>): number | undefined {
+  const value = payload.pullRequestNumber;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
 function partsFor(event: EventRecord): MessageParts | null {
   const changeId = stringField(event.payload, "changeId");
   if (changeId === undefined) return null;
   const project = { theirs: event.project };
+  // "Change “Fix the login redirect” opened in ...": the title is the author's
+  // words, so it is escaped like every other piece of event text.
+  const title = stringField(event.payload, "title");
+  const change: Segment[] =
+    title !== undefined
+      ? [{ ours: "Change \u201c" }, { theirs: title }, { ours: "\u201d" }]
+      : [{ ours: "Change" }];
   switch (event.type) {
     case "change.created": {
       const workspace = stringField(event.payload, "workspace");
       return {
         changeId,
         segments: [
-          { ours: "Change opened in " },
+          ...change,
+          { ours: " opened in " },
           project,
           ...(workspace !== undefined ? [{ ours: " from workspace " }, { theirs: workspace }] : []),
         ],
@@ -149,12 +186,58 @@ function partsFor(event: EventRecord): MessageParts | null {
     }
     case "change.evaluated": {
       const passed = event.payload.passed === true;
+      const gate = passed ? undefined : stringField(event.payload, "blockingGate");
       return {
         changeId,
         segments: [
-          { ours: "Change in " },
+          ...change,
+          { ours: " in " },
           project,
           { ours: passed ? " passed evaluation" : " was blocked by evaluation" },
+          // The gate's label, escaped as event text: a policy names its gates,
+          // and an evaluator type this instance has no label for is shown in
+          // words from the type itself.
+          ...(gate !== undefined
+            ? [{ ours: " (" }, { theirs: evaluatorLabel(gate) }, { ours: ")" }]
+            : []),
+        ],
+      };
+    }
+    case "change.promoted": {
+      const number = pullRequestNumber(event.payload);
+      return {
+        changeId,
+        segments: [
+          ...change,
+          { ours: " in " },
+          project,
+          {
+            ours:
+              number !== undefined
+                ? ` promoted to GitHub as pull request #${number}`
+                : " promoted to GitHub",
+          },
+        ],
+      };
+    }
+    case "review.findings_posted": {
+      const count = event.payload.count;
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return null;
+      const number = pullRequestNumber(event.payload);
+      const who = event.payload.reviewer === "agent_review" ? "Agent review" : "Stratum Review";
+      return {
+        changeId,
+        segments: [
+          {
+            ours: `${who} posted ${count} finding${count === 1 ? "" : "s"} on ${
+              number !== undefined ? `pull request #${number}` : "the pull request"
+            } for `,
+          },
+          ...(title !== undefined
+            ? [{ ours: "change \u201c" }, { theirs: title }, { ours: "\u201d" }]
+            : [{ ours: "a change" }]),
+          { ours: " in " },
+          project,
         ],
       };
     }
@@ -164,7 +247,8 @@ function partsFor(event: EventRecord): MessageParts | null {
       return {
         changeId,
         segments: [
-          { ours: "Change merged in " },
+          ...change,
+          { ours: " merged in " },
           project,
           ...(onGitHub ? [{ ours: " on GitHub" }] : []),
           ...(mergedBy !== undefined ? [{ ours: " by " }, { theirs: mergedBy }] : []),

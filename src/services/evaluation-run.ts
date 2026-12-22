@@ -54,6 +54,7 @@ import {
   changeIntent,
   combineVerdict,
   type EvaluationRun,
+  evaluatedEventExtras,
   evaluateWorkspace,
   PERMANENT_DIFF_CODES,
 } from "./change-flow";
@@ -800,6 +801,7 @@ async function recordRunVerdict(
       changeId,
       score: evalResult.score,
       passed: evalResult.passed,
+      ...evaluatedEventExtras(change, evalRuns, evalResult),
     },
     { type: "system" },
     log,
@@ -879,6 +881,8 @@ export async function failEvaluationJob(
       changeId: args.changeId,
       score: 0,
       passed: false,
+      // No gate gave this verdict: the run could not finish. Only the title.
+      ...(change.data.title ? { title: change.data.title } : {}),
     },
     { type: "system" },
     logger,

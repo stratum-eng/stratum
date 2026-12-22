@@ -945,6 +945,32 @@ The signing secret is shown once, when you create the webhook or regenerate the
 secret. Every attempt, retries included, is signed with the secret the webhook
 has at that moment.
 
+**The body.** Every JSON delivery has the same envelope: `id` (the event's id),
+`type`, `project`, `actorType` (`user`, `agent` or `system`), `actorId` when
+there is one, `createdAt`, and the event's own fields in `payload`. The events a
+webhook can subscribe to are:
+
+| Event | When | `payload` |
+|---|---|---|
+| `change.created` | A change is opened | `changeId`, `workspace`, `title` when the change has one |
+| `change.evaluated` | Its gates give a verdict | `changeId`, `score`, `passed`, `title`, and on a failure `blockingGate`: the evaluator type of the gate that blocked it, such as `secret_scan`, `llm` or `checks` (left out when the run could not finish) |
+| `change.promoted` | The change is linked to a new pull request on GitHub | `changeId`, `pullRequestNumber`, `pullRequestUrl`, `title` |
+| `review.findings_posted` | A review with findings is posted to the change's pull request | `changeId`, `pullRequestNumber`, `count`, `reviewer` (`stratum_review` or `agent_review`), `title` |
+| `change.merged` | The change merges, in Stratum or on GitHub | `changeId`, `commit`, `title`; `via: "github"` and `githubMergedBy` for a GitHub merge |
+| `change.rejected`, `change.reverted`, `change.commented`, `change.reviewed` | The change is rejected, reverted after a post-merge check, commented on, or reviewed | `changeId`, and `revertCommit` or `verdict` |
+| `project.created`, `project.imported`, `workspace.created`, `sync.completed` | Project and workspace activity | Nothing, `sourceUrl` for an import, `workspace`, or `commit` for a sync |
+| `issue.opened`, `issue.commented`, `issue.closed` | Issue activity | `issueNumber`; `title` when opened or closed; `changeId` when a change closed it |
+| `deployment.requested`, `deployment.succeeded`, `deployment.failed` | A deployment's progress | `deploymentId`, `name`, `target`, `commit`; `changeId` when a change asked for it, `url` on success, `reason` on failure |
+| `mirror.diverged`, `mirror.failed`, `branch.resynced` | The push mirror stops, or an admin resyncs a branch | `repo` and `reason`; for a resync, the branch, its old and new tips and the commits it took in |
+
+`title` is the change's title as its author wrote it, left out when it has
+none. `change.promoted` fires once per pull request: pushing a new revision to
+the pull request a change already has does not send it again, while promoting
+after that pull request was closed opens a new one and does.
+`review.findings_posted` carries the number of findings only, never their text,
+file or line, and fires only for a review that posted something new: findings
+already on the pull request are not posted, or counted, again.
+
 **Retries.** A delivery that fails with a network error, the 10-second timeout,
 a `5xx`, `408` or `429` answer is tried again for that webhook alone: after about
 1 minute, 5 minutes, 30 minutes and 2 hours, so 5 attempts in all. Any other
@@ -975,12 +1001,22 @@ message**, **Discord message** or **JSON**:
 - Any other address, including one that only looks similar, gets JSON.
 
 A chat webhook gets one line, with a link to the change, when a change is
-opened, when its evaluation passes or blocks it, and when it merges (in Stratum
-or on GitHub). Other events are not sent to it, and are not counted as failed
-deliveries. The line names the project, the workspace for an opened change,
-and who merged it for a GitHub merge; it never holds code, a diff, review
-findings or a secret. Names are escaped so they can't mention `@channel`,
-`@everyone` or anyone else. The link appears only when the instance's
+opened, when its evaluation passes or blocks it, when it is promoted to a pull
+request on GitHub, when review findings are posted to that pull request, and
+when it merges (in Stratum or on GitHub). Other events are not sent to it, and
+are not counted as failed deliveries. The line names the project, the change's
+title, the workspace for an opened change, the gate that blocked it, the pull
+request's number, how many findings were posted, and who merged it for a
+GitHub merge; it never holds code, a diff, a finding's text or a secret. For
+example:
+
+> Change “Fix the login redirect” in @acme/web was blocked by evaluation (Secret scan): View change
+
+Titles and names are escaped so they can't mention `@channel`, `@everyone` or
+anyone else, or add a link of their own. An address in them, such as
+`https://example.com` or `example.com`, gets an invisible zero-width space after
+each `:` and `.`, so Slack and Discord show it as text rather than a link. The
+link, always to the change in Stratum, appears only when the instance's
 `APP_URL` is set.
 
 Chat messages are not signed and carry none of the `X-Stratum-*` headers, since

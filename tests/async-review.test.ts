@@ -1232,6 +1232,20 @@ describe("async blocking AI review (SI-33 part 4)", () => {
     expect(withoutReasons(shape)).toEqual(withoutReasons(inline.shape));
   });
 
+  it("names the review as the blocking gate on the change.evaluated the job emits (SI-393)", async () => {
+    aiRun.mockRejectedValue(new Error("provider down"));
+    const { id, review } = await evaluated();
+    if (review === undefined) throw new Error("no review job was queued");
+    await deliverReview(review);
+
+    const rows = await db
+      .prepare("SELECT payload FROM events WHERE type = 'change.evaluated' ORDER BY rowid")
+      .all<{ payload: string }>();
+    const payloads = rows.results.map((row) => JSON.parse(row.payload) as Record<string, unknown>);
+    expect(payloads.at(-1)).toMatchObject({ changeId: id, passed: false, blockingGate: "llm" });
+    expect(rows.results.at(-1)?.payload).not.toContain("provider down");
+  });
+
   it("keeps a request for changes made while the review was pending", async () => {
     const { id, review } = await evaluated();
     const requested = await fetchApi(

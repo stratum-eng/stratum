@@ -116,7 +116,7 @@ describe("analytics catalog", () => {
     // enforce the reverse direction (no name here that is not an event type).
     // This pins the count so a new StratumEvent member cannot be added to the
     // union and silently left out of the runtime list.
-    expect(DOMAIN_EVENT_NAMES).toHaveLength(20);
+    expect(DOMAIN_EVENT_NAMES).toHaveLength(22);
     for (const name of DOMAIN_EVENT_NAMES) expect(name.startsWith("stratum.")).toBe(true);
   });
 });
@@ -127,6 +127,38 @@ describe("domainEventProperties", () => {
       makeEvent({ type: "change.evaluated", payload: { score: 0.82, passed: true } }),
     );
     expect(props).toEqual({ score: 0.82, passed: true });
+  });
+
+  it("keeps a change's title, gate and pull request at home (SI-393)", () => {
+    expect(
+      domainEventProperties(
+        makeEvent({
+          type: "change.evaluated",
+          payload: { score: 0.4, passed: false, title: "Fix login", blockingGate: "secret_scan" },
+        }),
+      ),
+    ).toEqual({ score: 0.4, passed: false });
+    expect(
+      domainEventProperties(
+        makeEvent({
+          type: "change.promoted",
+          payload: {
+            changeId: "ch_1",
+            pullRequestNumber: 12,
+            pullRequestUrl: "https://github.com/acme/web/pull/12",
+            title: "Fix login",
+          },
+        }),
+      ),
+    ).toEqual({});
+    expect(
+      domainEventProperties(
+        makeEvent({
+          type: "review.findings_posted",
+          payload: { changeId: "ch_1", pullRequestNumber: 12, count: 3, title: "Fix login" },
+        }),
+      ),
+    ).toEqual({});
   });
 
   it("exports a review verdict", () => {

@@ -47,8 +47,8 @@ import {
 import { hmacSha256Hex } from "../evaluation/signing-secret";
 import { resolveGitHubToken } from "../github/app-auth";
 import { GitHubClient } from "../github/client";
-import { AGENT_REVIEW_VOICE, postInlineReview } from "../github/inline-review";
-import { resolveGitHubRepo } from "../github/sync";
+import { AGENT_REVIEW_VOICE, findingsPosted, postInlineReview } from "../github/inline-review";
+import { announceFindingsPosted, resolveGitHubRepo } from "../github/sync";
 import { getChange } from "../storage/changes";
 import { getExternalPullRequestByChange } from "../storage/external-pull-requests";
 import { freshRepoToken } from "../storage/git-ops";
@@ -1061,7 +1061,15 @@ async function postAgentFindings(
       },
       logger,
     );
-    return outcome.posted + (outcome.unplaced ?? 0) + (outcome.listed ?? 0);
+    const count = findingsPosted(outcome);
+    await announceFindingsPosted(env, logger, {
+      change,
+      project,
+      pullRequestNumber: change.githubPrNumber,
+      count,
+      reviewer: "agent_review",
+    });
+    return count;
   } catch (error) {
     logger.warn("Posting agent review findings threw", {
       reviewId: row.id,

@@ -13,6 +13,7 @@ import {
   submitChangesRequested,
 } from "../src/storage/change-reviews";
 import {
+  claimGithubPrLink,
   createChange,
   getChange,
   recordGithubPrLink,
@@ -374,6 +375,80 @@ describe("run-keyed evaluation writes (#412)", () => {
     expect(read.success && read.data.status).toBe("evaluating");
     expect(read.success && read.data.githubPrNumber).toBe(7);
     expect(read.success && read.data.githubHeadSha).toBe("sha-pushed");
+  });
+
+  // SI-393: of two promotions that both read the change before either linked
+  // it, only the one whose write recorded the pull request announces it.
+  it("links a pull request once: the second claim of the same one writes nothing", async () => {
+    const { db } = makeSqliteD1();
+    const change = await queuedChange(db);
+    const link = {
+      githubOwner: "acme",
+      githubRepo: "widgets",
+      githubBranch: "stratum/x",
+      githubPrNumber: 42,
+      githubPrUrl: "https://github.com/acme/widgets/pull/42",
+      githubPrState: "open",
+    };
+
+    const first = await claimGithubPrLink(db, logger, change.id, link);
+    const second = await claimGithubPrLink(db, logger, change.id, {
+      ...link,
+      githubHeadSha: "sha-second",
+    });
+
+    expect(first.success && first.data.linked).toBe(true);
+    expect(second.success && second.data.linked).toBe(false);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.githubPrNumber).toBe(42);
+    // The losing write changed nothing, not even the fields it also carried.
+    expect(read.success && read.data.githubHeadSha).toBeUndefined();
+    // Never held by the pending run, like any other link write.
+    expect(read.success && read.data.status).toBe("evaluating");
+  });
+
+  it("links a different pull request, or the same number in another repository", async () => {
+    const { db } = makeSqliteD1();
+    const change = await queuedChange(db);
+    const link = { githubOwner: "acme", githubRepo: "widgets", githubPrNumber: 42 };
+    await claimGithubPrLink(db, logger, change.id, link);
+
+    const next = await claimGithubPrLink(db, logger, change.id, { ...link, githubPrNumber: 43 });
+    const moved = await claimGithubPrLink(db, logger, change.id, {
+      ...link,
+      githubRepo: "gadgets",
+      githubPrNumber: 43,
+    });
+
+    expect(next.success && next.data.linked).toBe(true);
+    expect(moved.success && moved.data.linked).toBe(true);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.githubRepo).toBe("gadgets");
+  });
+
+  it("answers not linked for a change that does not exist", async () => {
+    const { db } = makeSqliteD1();
+    const claimed = await claimGithubPrLink(db, logger, "chg_missing", {
+      githubOwner: "acme",
+      githubRepo: "widgets",
+      githubPrNumber: 1,
+    });
+    expect(claimed.success && claimed.data.linked).toBe(false);
+  });
+
+  it("reports a failed claim as an error, not as linked", async () => {
+    const broken = {
+      prepare: () => {
+        throw new Error("D1 unavailable");
+      },
+    } as unknown as D1Database;
+    const claimed = await claimGithubPrLink(broken, logger, "chg_x", {
+      githubOwner: "acme",
+      githubRepo: "widgets",
+      githubPrNumber: 1,
+    });
+    expect(claimed.success).toBe(false);
+    expect(!claimed.success && claimed.error.code).toBe("DATABASE_ERROR");
   });
 });
 

@@ -49,6 +49,7 @@ import {
 } from "../storage/change-evaluation";
 import { recordChangedPaths } from "../storage/change-overlap";
 import {
+  claimGithubPrLink,
   type GithubPrLink,
   getChange,
   getChangesByIds,
@@ -1380,6 +1381,7 @@ app.post("/changes/:id/merge", async (c) => {
         project: change.project,
         changeId: id,
         commit: result.commit ?? "",
+        ...(change.title ? { title: change.title } : {}),
       },
       { type: "user", id: userId },
       logger,
@@ -1627,7 +1629,13 @@ app.post("/changes/:id/merge", async (c) => {
   await emitEvent(
     c.env.DB,
     c.env.EVENTS_QUEUE,
-    { type: "change.merged", project: change.project, changeId: id, commit },
+    {
+      type: "change.merged",
+      project: change.project,
+      changeId: id,
+      commit,
+      ...(change.title ? { title: change.title } : {}),
+    },
     { type: "user", id: userId },
     logger,
     change.projectId ?? project.id,
@@ -4127,6 +4135,52 @@ async function promoteToGitHub(
           githubPrOpenedAsAppBecause:
             author.kind === "app" && author.reason !== "not_configured" ? author.reason : null,
         };
+  // `change.promoted` (SI-393), once per pull request the change is newly
+  // linked to: its first promotion, or one after its earlier pull request
+  // closed or moved repository. A pull request GitHub handed back that the
+  // change already records as its own is not news, and the re-push path above
+  // (a new revision on the change's existing pull request) never gets here.
+  //
+  // What this request read can be stale: two promotions that both started
+  // before either wrote the link would both see no pull request. So the link
+  // is written first by a write that sets it only where the change does not
+  // already record this pull request, and only the request whose write did so
+  // announces. Written ahead of the status so that it stands whatever becomes
+  // of the status write below: once it is recorded, the next promotion only
+  // re-pushes to it and announces nothing, so this is the one chance.
+  let newlyLinked = false;
+  if (!(storedPrMatchesTarget && change.githubPrNumber === pr.number)) {
+    const claimed = await claimGithubPrLink(c.env.DB, logger, id, {
+      ...prLink,
+      ...opener,
+      githubOwner: repo.owner,
+      githubRepo: repo.repo,
+      githubPrNumber: pr.number,
+    });
+    // A failed write announces nothing: nothing shows the link was recorded.
+    // The status write below still tries to record it.
+    newlyLinked = claimed.success && claimed.data.linked;
+  }
+  const announcePromotion = async (): Promise<void> => {
+    if (!newlyLinked) return;
+    await emitEvent(
+      c.env.DB,
+      c.env.EVENTS_QUEUE,
+      {
+        type: "change.promoted",
+        project: change.project,
+        changeId: id,
+        pullRequestNumber: pr.number,
+        pullRequestUrl: pr.html_url,
+        ...(change.title ? { title: change.title } : {}),
+      },
+      agentId !== undefined
+        ? { type: "agent", id: agentId }
+        : { type: "user", ...(userId !== undefined ? { id: userId } : {}) },
+      logger,
+      change.projectId ?? project.id,
+    );
+  };
   const updateResult = await updateChangeStatus(c.env.DB, logger, id, "promoted", {
     ...(change.evalScore !== undefined ? { evalScore: change.evalScore } : {}),
     ...(change.evalPassed !== undefined ? { evalPassed: change.evalPassed } : {}),
@@ -4138,6 +4192,9 @@ async function promoteToGitHub(
     // who published the change.
     ...(userId !== undefined || agentId !== undefined ? { promotedBy: userId ?? agentId } : {}),
   });
+  // The pull request is open and the change linked to it whatever the status
+  // write did, held by a pending run or failed: announced on every path.
+  await announcePromotion();
   if (!updateResult.success) {
     if (updateResult.error.code === "EVALUATION_PENDING") {
       return promotionHeldByEvaluation(c, logger, id, {

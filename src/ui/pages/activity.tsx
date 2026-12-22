@@ -68,6 +68,11 @@ export const ACTIVITY_EVENT_TYPES: ReadonlyArray<{ type: string; label: string }
   { type: "mirror.failed", label: "Push mirror failures" },
 ];
 
+/** A count or a pull request number from a payload: a positive whole number, or nothing. */
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 function shortSha(sha: string | undefined): string | undefined {
   return sha ? sha.slice(0, 7) : undefined;
 }
@@ -119,6 +124,20 @@ export function describeActivity(event: EventRecord, ctx: ActivityContext = {}):
     case "change.merged": {
       const sha = shortSha(asString(payload.commit));
       return onChange("Merged", sha ? `as ${sha}` : undefined);
+    }
+    case "change.promoted": {
+      const pr = positiveInteger(payload.pullRequestNumber);
+      return onChange("Promoted", `to GitHub${pr !== undefined ? ` as pull request #${pr}` : ""}`);
+    }
+    case "review.findings_posted": {
+      const count = positiveInteger(payload.count);
+      const pr = positiveInteger(payload.pullRequestNumber);
+      return onChange(
+        count !== undefined
+          ? `Posted ${count} review finding${count === 1 ? "" : "s"} on`
+          : "Posted review findings on",
+        pr !== undefined ? `(pull request #${pr})` : undefined,
+      );
     }
     case "change.rejected":
       return onChange("Rejected");
