@@ -713,6 +713,73 @@ Your code management platform`;
   return { subject, text, html: wrapEmail({ title: subject, body }) };
 }
 
+export interface WebhookPausedEmailData {
+  /** "@namespace/slug". */
+  projectRef: string;
+  /**
+   * The receiver's host only. The full URL can carry a credential in its path
+   * or query (many chat and CI receivers work that way), so it never goes in
+   * an email.
+   */
+  receiverHost: string;
+  /** How many events in a row failed. */
+  failedEvents: number;
+  /** The project's webhooks page, where the Resume button is. */
+  webhooksUrl: string;
+  /** The Settings section where change emails are switched off. */
+  settingsUrl: string;
+}
+
+/**
+ * "Your webhook was paused" (SI-384): Stratum stopped delivering to a webhook
+ * after too many events in a row failed to reach it. Sent once, to the person
+ * who created the webhook, only when they have change emails turned on.
+ */
+export function getWebhookPausedEmail(data: WebhookPausedEmailData): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const projectRef = oneLine(data.projectRef, 120);
+  const host = oneLine(data.receiverHost, 253);
+  const count = Math.max(1, Math.floor(data.failedEvents));
+  const webhooksUrl = validateUrl(data.webhooksUrl).safeUrl;
+  const settingsUrl = validateUrl(data.settingsUrl).safeUrl;
+  const subject = `Webhook paused after repeated failures: ${projectRef}`;
+  const lead = `Stratum paused the webhook to ${host} in ${projectRef} after ${count} events in a row could not be delivered, retries included. Nothing more is sent to it until you resume it.`;
+  const why =
+    "You get this email because you created this webhook and turned on change emails in Settings.";
+
+  const text = `${lead}
+
+Check the receiver, then resume the webhook: ${webhooksUrl}
+
+${why}
+Turn these emails off in Settings: ${settingsUrl}
+
+--
+Stratum
+Your code management platform`;
+
+  const font = "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;";
+  const body = `
+    <div class="text-primary" style="${font} font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
+      Webhook paused: ${escapeHtml(host)}
+    </div>
+    <div class="text-secondary" style="${font} font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 16px;">
+      ${escapeHtml(lead)}
+    </div>
+    <div style="padding-top: 8px;">
+      <a href="${escapeHtml(webhooksUrl)}" style="${font} display: inline-block; background: #7ca9f7; color: #0a0a0a; font-size: 16px; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 6px;">Open webhooks</a>
+    </div>
+    <div class="text-secondary" style="${font} font-size: 14px; line-height: 1.6; color: #a0a0a0; padding-top: 24px;">
+      ${escapeHtml(why)}
+      <a href="${escapeHtml(settingsUrl)}" style="color: #a0a0a0;">Turn these emails off in Settings</a>
+    </div>`;
+
+  return { subject, text, html: wrapEmail({ title: subject, body }) };
+}
+
 export interface SignupInviteEmailData {
   /** The invited address: sign-up admits only this one. */
   email: string;

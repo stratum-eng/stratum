@@ -11,6 +11,7 @@ import {
   sealWebhookSecret,
   type WebhookKeyEnv,
 } from "../utils/webhook-secret-box";
+import { type AuditProjectRef, auditInsertStatement } from "./audit";
 
 export interface Webhook {
   id: string;
@@ -39,10 +40,39 @@ export interface WebhookDelivery {
   eventId: string;
   eventType: string;
   status: "success" | "failed";
+  /**
+   * Which attempt at delivering this event to this webhook the row records
+   * (SI-384): 1 for the first, up to the last retry. Rows from before retries
+   * existed read as 1.
+   */
+  attempt: number;
   statusCode?: number;
   error?: string;
   durationMs?: number;
   createdAt: string;
+}
+
+/**
+ * The delivery log has no attempt column, and SI-384 adds no migration, so
+ * the attempt number rides at the front of the stored `error` text as
+ * `[attempt N]` and is split off again on read. A first attempt that
+ * succeeded stores nothing there, as before.
+ */
+const ATTEMPT_PREFIX = /^\[attempt (\d{1,3})\](?: |$)/;
+
+function storedErrorText(attempt: number | undefined, error: string | undefined): string | null {
+  if (attempt === undefined || (attempt <= 1 && error === undefined)) return error ?? null;
+  return error === undefined ? `[attempt ${attempt}]` : `[attempt ${attempt}] ${error}`;
+}
+
+function splitStoredError(stored: string | null): { attempt: number; error?: string } {
+  if (stored === null) return { attempt: 1 };
+  const match = ATTEMPT_PREFIX.exec(stored);
+  if (!match) return { attempt: 1, error: stored };
+  const rest = stored.slice(match[0].length);
+  return rest.length > 0
+    ? { attempt: Number(match[1]), error: rest }
+    : { attempt: Number(match[1]) };
 }
 
 interface WebhookRow {
@@ -85,16 +115,18 @@ function rowToWebhook(row: WebhookRow): Webhook {
 }
 
 function rowToDelivery(row: DeliveryRow): WebhookDelivery {
+  const stored = splitStoredError(row.error);
   const delivery: WebhookDelivery = {
     id: row.id,
     webhookId: row.webhook_id,
     eventId: row.event_id,
     eventType: row.event_type,
     status: row.status as WebhookDelivery["status"],
+    attempt: stored.attempt,
     createdAt: row.created_at,
   };
   if (row.status_code !== null) delivery.statusCode = row.status_code;
-  if (row.error !== null) delivery.error = row.error;
+  if (stored.error !== undefined) delivery.error = stored.error;
   if (row.duration_ms !== null) delivery.durationMs = row.duration_ms;
   return delivery;
 }
@@ -278,6 +310,45 @@ export async function setWebhookActive(
   } catch (error) {
     const appError = toAppError(error, "setWebhookActive", { webhookId: id });
     logger.error("Failed to update webhook", appError, { webhookId: id });
+    return err(appError);
+  }
+}
+
+/**
+ * Pause a webhook that keeps failing (SI-384): set it inactive and record why
+ * in the audit log, in one D1 batch, so the two land together or not at all.
+ * The UPDATE only matches a webhook that is still active, and the audit row
+ * is written only when it changed one, so when several deliveries reach the
+ * limit at once exactly one pauses the webhook and writes the entry. Returns
+ * whether this call was that one.
+ */
+export async function pauseWebhookForFailures(
+  db: D1Database,
+  logger: Logger,
+  webhook: Pick<Webhook, "id" | "project">,
+  audit: { project?: AuditProjectRef; detail: Record<string, unknown> },
+): Promise<Result<boolean, AppError>> {
+  try {
+    const [updated] = await db.batch([
+      db.prepare("UPDATE webhooks SET active = 0 WHERE id = ? AND active = 1").bind(webhook.id),
+      auditInsertStatement(
+        db,
+        {
+          action: "webhook.paused",
+          actorType: "system",
+          subject: webhook.id,
+          ...(audit.project !== undefined ? { project: audit.project } : {}),
+          detail: { project: webhook.project, ...audit.detail },
+        },
+        { previousStatementChangedRows: true },
+      ),
+    ]);
+    const paused = (updated?.meta?.changes ?? 0) > 0;
+    if (paused) logger.warn("Webhook paused after repeated failures", { webhookId: webhook.id });
+    return ok(paused);
+  } catch (error) {
+    const appError = toAppError(error, "pauseWebhookForFailures", { webhookId: webhook.id });
+    logger.error("Failed to pause webhook", appError, { webhookId: webhook.id });
     return err(appError);
   }
 }
@@ -475,6 +546,8 @@ export async function recordDelivery(
     eventId: string;
     eventType: string;
     status: "success" | "failed";
+    /** Which attempt this is (SI-384); omitted means a first attempt. */
+    attempt?: number;
     statusCode?: number;
     error?: string;
     durationMs?: number;
@@ -495,7 +568,7 @@ export async function recordDelivery(
         opts.eventType,
         opts.status,
         opts.statusCode ?? null,
-        opts.error ?? null,
+        storedErrorText(opts.attempt, opts.error),
         opts.durationMs ?? null,
         createdAt,
       )
@@ -507,6 +580,7 @@ export async function recordDelivery(
       eventId: opts.eventId,
       eventType: opts.eventType,
       status: opts.status,
+      attempt: opts.attempt ?? 1,
       createdAt,
     };
     if (opts.statusCode !== undefined) delivery.statusCode = opts.statusCode;

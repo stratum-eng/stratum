@@ -268,6 +268,17 @@ describe("a project-bound token", () => {
       expect(after?.secret).toBe(before?.secret);
     });
 
+    it("cannot resume a webhook outside its project (SI-384)", async () => {
+      const id = await webhookOn("@owner/other");
+      const res = await call(
+        "POST",
+        `/api/projects/@owner/other/webhooks/${id}/resume`,
+        bearer(tokens.project),
+        {},
+      );
+      expect(res.status).toBe(404);
+    });
+
     it("still regenerates on its own project", async () => {
       const id = await webhookOn("@owner/mine");
       const res = await call(
@@ -921,6 +932,8 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // #387: authorizes through webhooks.ts `requireProjectAdmin` (canWriteProject
   // with the request's binding), like every other webhook route.
   "POST /api/projects/:namespace/:slug/webhooks/:id/regenerate-secret",
+  // SI-384: same `requireProjectAdmin` check as the other webhook routes.
+  "POST /api/projects/:namespace/:slug/webhooks/:id/resume",
   "POST /api/projects/conflicts/:id/resolve",
   "POST /api/workspaces/:name/commit",
   // SI-138: authorizes through the same authorizeCommit as the commit route

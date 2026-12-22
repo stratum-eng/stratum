@@ -32,6 +32,7 @@ vi.mock("../src/storage/users", () => ({ getUserByToken: vi.fn(), getUser: vi.fn
 import { recordAudit } from "../src/storage/audit";
 import { getProjectByPath } from "../src/storage/state";
 import { getUser, getUserByToken } from "../src/storage/users";
+import { webhookHealthKey } from "../src/storage/webhook-health";
 import {
   createWebhook,
   deleteWebhook,
@@ -44,6 +45,7 @@ import {
   type WebhookDelivery,
 } from "../src/storage/webhooks";
 import { fakeCredential } from "./helpers/fake-credential";
+import { makeFakeKV } from "./helpers/fake-kv";
 
 // Built at runtime so no token- or secret-shaped literal sits in the source.
 const AUTH = { Authorization: `Bearer ${fakeCredential("stratum_user_", "0".repeat(32))}` };
@@ -146,6 +148,7 @@ const ROUTES: Array<{ name: string; method: string; path: string }> = [
   { name: "list", method: "GET", path: "/@alice/api/webhooks" },
   { name: "deliveries", method: "GET", path: "/@alice/api/webhooks/wh_1/deliveries" },
   { name: "toggle", method: "POST", path: "/@alice/api/webhooks/wh_1/toggle" },
+  { name: "resume", method: "POST", path: "/@alice/api/webhooks/wh_1/resume" },
   { name: "regenerate", method: "POST", path: "/@alice/api/webhooks/wh_1/regenerate-secret" },
   { name: "delete", method: "DELETE", path: "/@alice/api/webhooks/wh_1" },
   { name: "form delete", method: "POST", path: "/@alice/api/webhooks/wh_1/delete" },
@@ -434,6 +437,7 @@ describe("GET /webhooks — list", () => {
 const PER_WEBHOOK: Array<{ name: string; init: RequestInit; suffix: string }> = [
   { name: "deliveries", init: { headers: AUTH }, suffix: "/deliveries" },
   { name: "toggle", init: { method: "POST", headers: JSON_HEADERS }, suffix: "/toggle" },
+  { name: "resume", init: { method: "POST", headers: JSON_HEADERS }, suffix: "/resume" },
   {
     name: "regenerate",
     init: { method: "POST", headers: JSON_HEADERS },
@@ -482,6 +486,7 @@ describe("GET /webhooks/:id/deliveries", () => {
       eventId: "evt_1",
       eventType: "change.merged",
       status: "success",
+      attempt: 1,
       statusCode: 200,
       createdAt: "2026-01-01T00:00:00.000Z",
     };
@@ -539,6 +544,110 @@ describe("POST /webhooks/:id/toggle", () => {
 
     expect(res.status).toBe(500);
     expect(recordAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /webhooks/:id/resume (SI-384)", () => {
+  const PATH = "/@alice/api/webhooks/wh_1/resume";
+
+  it("turns a paused webhook back on over JSON, clears its failure count and audits it", async () => {
+    vi.mocked(getWebhook).mockResolvedValue({ success: true, data: webhook({ active: false }) });
+    const kv = makeFakeKV();
+    await kv.put(
+      webhookHealthKey("wh_1"),
+      JSON.stringify({ failedEvents: 20, pausedAt: "2026-12-01T00:00:00.000Z" }),
+    );
+
+    const res = await makeApp().fetch(
+      new Request(`http://localhost${PATH}`, { method: "POST", headers: JSON_HEADERS }),
+      { ...env, STATE: kv } as Env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ id: "wh_1", active: true });
+    expect(setWebhookActive).toHaveBeenCalledWith(env.DB, expect.any(Object), "wh_1", true);
+    expect(kv.store.has(webhookHealthKey("wh_1"))).toBe(false);
+    expect(recordAudit).toHaveBeenCalledWith(
+      env.DB,
+      expect.any(Object),
+      expect.objectContaining({
+        action: "webhook.resumed",
+        actorType: "user",
+        actorId: "user_test",
+        subject: "wh_1",
+        detail: { project: "api", pausedAt: "2026-12-01T00:00:00.000Z" },
+      }),
+    );
+  });
+
+  it("sends the page's form post back to the management page", async () => {
+    vi.mocked(getWebhook).mockResolvedValue({ success: true, data: webhook({ active: false }) });
+
+    const res = await send(PATH, { method: "POST", headers: FORM_HEADERS });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/@alice/api/webhooks");
+  });
+
+  it("writes no audit entry for a webhook that was already active", async () => {
+    const res = await send(PATH, { method: "POST", headers: JSON_HEADERS });
+
+    expect(res.status).toBe(200);
+    expect(recordAudit).not.toHaveBeenCalled();
+  });
+
+  it("404s a webhook that belongs to another project, without touching it", async () => {
+    vi.mocked(getWebhook).mockResolvedValue({
+      success: true,
+      data: webhook({ projectId: "proj_other", active: false }),
+    });
+
+    const res = await send(PATH, { method: "POST", headers: JSON_HEADERS });
+
+    expect(res.status).toBe(404);
+    expectNoWrites();
+  });
+
+  it("500s when the new state cannot be saved, and audits nothing", async () => {
+    vi.mocked(getWebhook).mockResolvedValue({ success: true, data: webhook({ active: false }) });
+    vi.mocked(setWebhookActive).mockResolvedValue(storageError("D1_ERROR"));
+
+    const res = await send(PATH, { method: "POST", headers: JSON_HEADERS });
+
+    expect(res.status).toBe(500);
+    expect(recordAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /webhooks — paused state (SI-384)", () => {
+  it("says when Stratum paused an inactive webhook, and nothing for one turned off by hand", async () => {
+    vi.mocked(listWebhooks).mockResolvedValue({
+      success: true,
+      data: [
+        webhook({ id: "wh_paused", active: false }),
+        webhook({ id: "wh_off", active: false }),
+        webhook({ id: "wh_on" }),
+      ],
+    });
+    const kv = makeFakeKV();
+    await kv.put(
+      webhookHealthKey("wh_paused"),
+      JSON.stringify({ failedEvents: 20, pausedAt: "2026-12-01T00:00:00.000Z" }),
+    );
+
+    const res = await makeApp().fetch(
+      new Request("http://localhost/@alice/api/webhooks", { headers: AUTH }),
+      { ...env, STATE: kv } as Env,
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { webhooks: Array<Record<string, unknown>> };
+    expect(body.webhooks.map((w) => [w.id, w.pausedAt])).toEqual([
+      ["wh_paused", "2026-12-01T00:00:00.000Z"],
+      ["wh_off", undefined],
+      ["wh_on", undefined],
+    ]);
+    expect(body.webhooks.every((w) => !("secret" in w))).toBe(true);
   });
 });
 

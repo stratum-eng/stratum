@@ -521,7 +521,7 @@ export function hasVerifiedEmail(user: Pick<User, "email" | "disabledAt" | "dele
 }
 
 /** The instance's public origin, from `APP_URL` only: a queue consumer has no request. */
-function publicOrigin(env: Pick<Env, "APP_URL">): string | null {
+export function publicOrigin(env: Pick<Env, "APP_URL">): string | null {
   const configured = env.APP_URL?.trim();
   if (!configured) return null;
   try {
