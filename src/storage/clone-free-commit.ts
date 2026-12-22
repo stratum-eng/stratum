@@ -14,12 +14,18 @@
  *    remote moves the ref only if it still holds the old oid. The old oid is
  *    required; there is no way to build a request without it.
  *
+ * Size budgets are enforced while building, not after, so a large change is
+ * refused before it fills a 128 MB isolate: the raw bytes of the written files
+ * are summed before anything is read or encoded, the object count is checked
+ * as each blob and tree is made, and the pack's running size is checked as
+ * each object is deflated into it.
+ *
  * It never handles a token and never talks to the network: the caller sends
  * the request body. Paths are checked as a commit's are (`pathProblem`): no
  * `..`, no leading `/`, no empty or `.` segment, nothing inside `.git`.
  */
 import { deflate } from "pako";
-import { ARTIFACTS_FILE_LIMIT_BYTES } from "../services/import-size-check";
+import { ARTIFACTS_FILE_LIMIT_BYTES, formatFileBytes } from "../services/import-size-check";
 import { ARTIFACTS_PUSH_LIMIT_BYTES, ARTIFACTS_PUSH_OBJECT_LIMIT } from "../services/push-limits";
 import type { ArtifactsTreeEntry } from "../types";
 import { pathProblem } from "../utils/commit-paths";
@@ -50,6 +56,10 @@ export interface CloneFreeCommitInput {
   timestamp: number;
   /** Most `readTree` calls the build may make. */
   maxTreeReads?: number;
+  /** Largest request body, in bytes (default 32 MiB, never above Artifacts' 64 MiB). */
+  maxRequestBytes?: number;
+  /** Most objects in the push, the commit included (never above Artifacts' 50,000). */
+  maxObjects?: number;
 }
 
 export interface CloneFreeCommit {
@@ -68,6 +78,20 @@ export interface CloneFreeCommit {
 export const DEFAULT_MAX_TREE_READS = 2000;
 /** Deepest path accepted, as for a bundle (`commit-bundle.ts`). */
 export const MAX_PATH_DEPTH = 64;
+/**
+ * Default cap on one request body (ADR 014): half of Artifacts' 64 MiB push
+ * limit, because the blobs, the pack and the request are held in memory at
+ * once in a 128 MB isolate.
+ */
+export const DEFAULT_MAX_REQUEST_BYTES = 32 * 1024 * 1024;
+/**
+ * Allowance per written file in the estimate made before encoding: a pack
+ * entry header (at most 10 bytes for these sizes) and zlib's 6-byte wrapper,
+ * rounded up.
+ */
+const OBJECT_ALLOWANCE_BYTES = 32;
+/** Pack header (12 bytes) and SHA-1 trailer (20 bytes). */
+const PACK_FRAME_BYTES = 32;
 
 const OID_RE = /^[0-9a-f]{40}$/;
 const MODE_RE = /^[0-7]{5,6}$/;
@@ -82,6 +106,26 @@ class BuildError extends Error {
 const refuse = (message: string): never => {
   throw new BuildError(new AppError(message, "INVALID_INPUT", 422));
 };
+
+const tooLarge = (message: string) => new AppError(message, "PUSH_TOO_LARGE", 413);
+
+/** UTF-8 length of a string without encoding it. */
+function utf8Length(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        n += 4;
+        i++;
+      } else n += 3;
+    } else n += 3;
+  }
+  return n;
+}
 
 /** Whether `ref` is a branch ref git would accept (`git check-ref-format`, the parts that matter here). */
 export function isBranchRef(ref: string): boolean {
@@ -186,7 +230,28 @@ function pathTree(changes: ReadonlyMap<string, FileChange>): Node {
   return root;
 }
 
-type Built = { objects: Map<string, { type: "blob" | "tree"; object: GitObject }>; reads: number };
+type Built = {
+  objects: Map<string, { type: "blob" | "tree"; object: GitObject }>;
+  reads: number;
+  /** Most objects in the push, the commit included. */
+  maxObjects: number;
+  /** Set once a budget is passed, so sibling folders built in parallel stop too. */
+  stopped?: BuildError;
+};
+
+function stop(built: Built, error: AppError): never {
+  built.stopped ??= new BuildError(error);
+  throw built.stopped;
+}
+
+/** Add a new object, refusing as soon as the push (with its commit) passes the object limit. */
+function addObject(built: Built, type: "blob" | "tree", object: GitObject): void {
+  if (built.objects.has(object.oid)) return;
+  built.objects.set(object.oid, { type, object });
+  if (built.objects.size + 1 > built.maxObjects) {
+    stop(built, tooLarge(`the push is over ${built.maxObjects} objects`));
+  }
+}
 
 async function rewrite(
   reader: TreeReader,
@@ -196,11 +261,13 @@ async function rewrite(
   built: Built,
   maxReads: number,
 ): Promise<string | null> {
+  if (built.stopped) throw built.stopped;
   const entries = new Map<string, { mode: string; oid: string; type: string }>();
   if (baseHash !== null) {
     built.reads++;
     if (built.reads > maxReads) {
-      throw new BuildError(
+      stop(
+        built,
         new AppError(`the change touches more than ${maxReads} folders`, "TOO_MANY_TREES", 413),
       );
     }
@@ -237,7 +304,9 @@ async function rewrite(
     }
   }
 
+  if (built.stopped) throw built.stopped;
   for (const [name, change] of node.files) {
+    if (built.stopped) throw built.stopped;
     const path = `${prefix}${name}`;
     const existing = entries.get(name);
     if ("delete" in change) {
@@ -257,7 +326,7 @@ async function rewrite(
     const keepMode = existing && (existing.mode === "100644" || existing.mode === "100755");
     const mode = change.mode ?? (keepMode ? (existing?.mode as string) : "100644");
     const blob = await blobObject(bytes);
-    if (existing?.oid !== blob.oid) built.objects.set(blob.oid, { type: "blob", object: blob });
+    if (existing?.oid !== blob.oid) addObject(built, "blob", blob);
     entries.set(name, { mode, oid: blob.oid, type: "blob" });
   }
 
@@ -275,12 +344,13 @@ async function rewrite(
     else entries.set(name, { mode: "40000", oid, type: "tree" });
   }
 
+  if (built.stopped) throw built.stopped;
   // Git stores no empty folders; only the root may be empty.
   if (entries.size === 0 && prefix !== "") return null;
   const tree = await encodeGitTree(
     [...entries].map(([name, e]) => ({ mode: e.mode, name, oid: e.oid })),
   );
-  if (tree.oid !== baseHash) built.objects.set(tree.oid, { type: "tree", object: tree });
+  if (tree.oid !== baseHash) addObject(built, "tree", tree);
   return tree.oid;
 }
 
@@ -304,9 +374,15 @@ function packHeader(type: number, size: number): Uint8Array {
   return Uint8Array.from(out);
 }
 
-/** A version 2 packfile of whole (undeltified, zlib-deflated) objects, with its SHA-1 trailer. */
+/**
+ * A version 2 packfile of whole (undeltified, zlib-deflated) objects, with its
+ * SHA-1 trailer. Throws a PUSH_TOO_LARGE `AppError` as soon as the deflated
+ * objects so far would make the pack longer than `maxBytes`, before the
+ * remaining objects are deflated or the pack is joined.
+ */
 export async function buildPack(
   objects: { type: keyof typeof PACK_TYPE; object: GitObject }[],
+  maxBytes = Number.POSITIVE_INFINITY,
 ): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   const header = new Uint8Array(12);
@@ -315,11 +391,17 @@ export async function buildPack(
   view.setUint32(4, 2);
   view.setUint32(8, objects.length);
   parts.push(header);
+  let length = header.length;
   for (const { type, object } of objects) {
     const content = objectContent(object);
-    parts.push(packHeader(PACK_TYPE[type], content.length), deflate(content));
+    const head = packHeader(PACK_TYPE[type], content.length);
+    const body = deflate(content);
+    length += head.length + body.length;
+    if (length + 20 > maxBytes) {
+      throw tooLarge(`the pack is over ${formatFileBytes(maxBytes)}`);
+    }
+    parts.push(head, body);
   }
-  const length = parts.reduce((n, p) => n + p.length, 0);
   const pack = new Uint8Array(length + 20);
   let at = 0;
   for (const p of parts) {
@@ -368,8 +450,41 @@ export async function buildCloneFreeCommit(
     }
     if (!OID_RE.test(input.base.tree)) refuse("the base tree must be a 40-character oid");
     if (!isBranchRef(input.ref)) refuse(`not a branch ref: ${input.ref}`);
+    const maxBytes = Math.min(
+      input.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES,
+      ARTIFACTS_PUSH_LIMIT_BYTES,
+    );
+    const maxObjects = Math.min(
+      input.maxObjects ?? ARTIFACTS_PUSH_OBJECT_LIMIT,
+      ARTIFACTS_PUSH_OBJECT_LIMIT,
+    );
     const root = pathTree(input.changes);
-    const built: Built = { objects: new Map(), reads: 0 };
+    // Everything before the pack: the command pkt-line and the flush-pkt.
+    const commandBytes =
+      encodePktLine(`${ZERO_OID} ${ZERO_OID} ${input.ref}\0report-status\n`).length +
+      FLUSH_PKT.length;
+    // Before reading or encoding anything: the written files' raw bytes alone
+    // must fit. This may refuse a push whose deflated pack would fit; that is
+    // intended, since the raw bytes are what the isolate holds while the blobs
+    // are built (ADR 014 caps blob bytes, not pack bytes).
+    let estimate = commandBytes + PACK_FRAME_BYTES;
+    let writes = 0;
+    for (const change of input.changes.values()) {
+      if ("delete" in change) continue;
+      writes++;
+      const size =
+        typeof change.content === "string" ? utf8Length(change.content) : change.content.length;
+      estimate += size + OBJECT_ALLOWANCE_BYTES;
+    }
+    if (estimate > maxBytes) {
+      return err(
+        tooLarge(
+          `the ${writes} written files come to about ${formatFileBytes(estimate)}, ` +
+            `over the ${formatFileBytes(maxBytes)} limit for one push; push in parts with git`,
+        ),
+      );
+    }
+    const built: Built = { objects: new Map(), reads: 0, maxObjects };
     const tree =
       (await rewrite(
         reader,
@@ -393,21 +508,21 @@ export async function buildCloneFreeCommit(
     const blobs = listed.filter((o) => o.type === "blob").length;
     const trees = listed.length - blobs;
     const total = listed.length + 1;
-    if (total > ARTIFACTS_PUSH_OBJECT_LIMIT) {
-      return err(new AppError(`${total} objects is over one push`, "PUSH_TOO_LARGE", 413));
-    }
     const order = { commit: 0, tree: 1, blob: 2 } as const;
+    // The pack's running size is checked as each object is deflated, so an
+    // oversized push stops before the rest is deflated or the request is built.
     const pack = await buildPack(
       [{ type: "commit" as const, object: commit }, ...listed].sort(
         (a, b) => order[a.type] - order[b.type] || (a.object.oid < b.object.oid ? -1 : 1),
       ),
+      maxBytes - commandBytes,
     );
     const requestBody = receivePackRequest(
       { oldOid: input.base.commit, newOid: commit.oid, ref: input.ref },
       pack,
     );
-    if (requestBody.length > ARTIFACTS_PUSH_LIMIT_BYTES) {
-      return err(new AppError("the push is over 64 MiB", "PUSH_TOO_LARGE", 413));
+    if (requestBody.length > maxBytes) {
+      return err(tooLarge(`the push is over ${formatFileBytes(maxBytes)}`));
     }
     return ok({
       ref: input.ref,
@@ -421,6 +536,7 @@ export async function buildCloneFreeCommit(
     });
   } catch (error) {
     if (error instanceof BuildError) return err(error.appError);
+    if (error instanceof AppError && error.code === "PUSH_TOO_LARGE") return err(error);
     throw error;
   }
 }

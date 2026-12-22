@@ -13,21 +13,29 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { packObjectCount } from "../src/services/push-limits";
 import {
   buildCloneFreeCommit,
+  DEFAULT_MAX_REQUEST_BYTES,
   type FileChange,
   gitTreeOrder,
   receivePackRequest,
   type TreeReader,
 } from "../src/storage/clone-free-commit";
 import { scanPack } from "../src/storage/commit-bundle";
+import { blobObject } from "../src/storage/git-objects";
 import type { NodeFS } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { ArtifactsTreeEntry } from "../src/types";
 import { parseReceivePackRequest, ZERO_OID } from "../src/utils/git-protocol";
 import { type Calls, fakeRepo, type TreeSpec, writeHistory } from "./helpers/fake-artifacts-repo";
+
+// The real encoder, wrapped so a test can count how many blobs were encoded.
+vi.mock("../src/storage/git-objects", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/storage/git-objects")>();
+  return { ...actual, blobObject: vi.fn(actual.blobObject) };
+});
 
 const REMOTE = "https://acct.artifacts.cloudflare.net/git/stratum-test/ws.git";
 
@@ -225,6 +233,94 @@ describe("buildCloneFreeCommit", () => {
       input(base, "1".repeat(40), changes([["a", { content: "1" }]])),
     );
     expect(!missing.success && missing.error.code).toBe("EXTERNAL_SERVICE_ERROR");
+  });
+
+  describe("push budgets, enforced while building", () => {
+    beforeEach(() => {
+      vi.mocked(blobObject).mockClear();
+    });
+
+    it("refuses files whose total is over the byte cap before reading or encoding any", async () => {
+      const { repo, calls, base, baseTree } = await setup();
+      // 40 files of 1 MiB each (one shared buffer, so the test holds 1 MiB):
+      // each is under the per-file limit, together they pass the 32 MiB default.
+      const mib = new Uint8Array(1024 * 1024).fill(0x61);
+      const c = changes(
+        Array.from({ length: 40 }, (_, i): [string, FileChange] => [
+          `big/${i}.bin`,
+          { content: mib },
+        ]),
+      );
+      const r = await buildCloneFreeCommit(repo, input(base, baseTree, c));
+      expect(DEFAULT_MAX_REQUEST_BYTES).toBe(32 * 1024 * 1024);
+      expect(!r.success && r.error.code).toBe("PUSH_TOO_LARGE");
+      expect(!r.success && r.error.message).toMatch(/40 written files .* over the 32 MiB limit/);
+      expect(blobObject).not.toHaveBeenCalled();
+      expect(calls.readTree).toBe(0);
+    });
+
+    it("takes a smaller byte cap and counts a string's bytes, not its characters", async () => {
+      const { repo, calls, base, baseTree } = await setup();
+      // 300 characters, 900 bytes in UTF-8.
+      const c = changes([["wide.txt", { content: "€".repeat(300) }]]);
+      const r = await buildCloneFreeCommit(repo, {
+        ...input(base, baseTree, c),
+        maxRequestBytes: 800,
+      });
+      expect(!r.success && r.error.code).toBe("PUSH_TOO_LARGE");
+      expect(blobObject).not.toHaveBeenCalled();
+      expect(calls.readTree).toBe(0);
+    });
+
+    it("refuses on the pack's running size when the folders push it over", async () => {
+      const { repo, base, baseTree } = await setup();
+      // One tiny file passes the estimate, but the commit and the three
+      // rewritten folders on its path do not fit in 400 bytes.
+      const r = await buildCloneFreeCommit(repo, {
+        ...input(base, baseTree, changes([["src/lib/c.ts", { content: "c" }]])),
+        maxRequestBytes: 400,
+      });
+      expect(!r.success && r.error.code).toBe("PUSH_TOO_LARGE");
+      expect(!r.success && r.error.message).toMatch(/pack is over/);
+      const fits = await buildCloneFreeCommit(
+        repo,
+        input(base, baseTree, changes([["src/lib/c.ts", { content: "c" }]])),
+      );
+      expect(fits.success).toBe(true);
+    });
+
+    it("refuses as soon as the object count passes the limit", async () => {
+      const { repo, base, baseTree } = await setup();
+      const c = changes(
+        Array.from({ length: 20 }, (_, i): [string, FileChange] => [
+          `src/new/${i}.ts`,
+          { content: `export const n = ${i};\n` },
+        ]),
+      );
+      const r = await buildCloneFreeCommit(repo, { ...input(base, baseTree, c), maxObjects: 5 });
+      expect(!r.success && r.error.code).toBe("PUSH_TOO_LARGE");
+      expect(!r.success && r.error.message).toMatch(/over 5 objects/);
+      // Four blobs and the commit make five; the fifth blob passes the limit
+      // and the build stops there, without encoding the other fifteen.
+      expect(blobObject).toHaveBeenCalledTimes(5);
+    });
+
+    it("never raises the caps above Artifacts' limits", async () => {
+      const { repo, base, baseTree } = await setup();
+      const mib = new Uint8Array(1024 * 1024);
+      const c = changes(
+        Array.from({ length: 70 }, (_, i): [string, FileChange] => [
+          `big/${i}.bin`,
+          { content: mib },
+        ]),
+      );
+      const r = await buildCloneFreeCommit(repo, {
+        ...input(base, baseTree, c),
+        maxRequestBytes: 1024 * 1024 * 1024,
+      });
+      expect(!r.success && r.error.message).toMatch(/over the 64 MiB limit/);
+      expect(blobObject).not.toHaveBeenCalled();
+    });
   });
 
   it("refuses a base without an old oid or a ref that is not a branch", async () => {

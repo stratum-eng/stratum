@@ -62,8 +62,9 @@ are already neither thin nor delta-compressed.
    a folder or a submodule, writing under a file the same commit does not
    delete, deleting a path that is not a file, a change that leaves the tree
    as it is, more than 2,000 folder reads, a file over 32 MiB, and a request
-   over 50,000 objects or 64 MiB. It never sees a token: the caller sends the
-   body.
+   over 50,000 objects or 32 MiB (a parameter, never above Artifacts' 64 MiB),
+   checked while the objects are built rather than after. It never sees a
+   token: the caller sends the body.
 
 `tests/clone-free-commit.test.ts` checks it two ways. Against the in-memory
 fake Artifacts repo: root tree oids equal what git writes for the same tree,
@@ -137,7 +138,13 @@ Measured with the prototype (generated TypeScript files of about 2 KB):
 What that means:
 
 - The object limit is reached at about 49,000 changed files, whatever their
-  size. The byte limit is reached first when changed files average more than
+  size, when the files share a few hundred folders, as in the table above.
+  Every distinct folder is one more object, so the limit comes sooner when
+  files are spread out. If each changed file sits in a new folder of its own,
+  each file costs two objects and the limit is reached at about 25,000 files.
+  If each file sits in its own chain of new folders, it is reached at
+  50,000 ÷ (1 + folders per file) files: about 16,600 at two levels deep, and
+  about 770 at the 64-level depth limit. The byte limit is reached first when changed files average more than
   about 1.3 KB after deflate (64 MiB ÷ 50,000), which is most code over a few
   KB, or any binary file. For ordinary changes neither is close: the commit
   route already caps a commit at 2,000 files.
@@ -156,6 +163,11 @@ What that means:
 - Memory: the pack, the request body and the blobs being packed are all held
   at once. Within a 128 MB isolate a squash should stop well below 64 MiB of
   blob bytes; a Stratum cap of 32 MiB per request is the suggested start.
+  The prototype takes that cap as a parameter (default 32 MiB, never above
+  64 MiB) and checks it while building, not after: it adds up the written
+  files' sizes before reading or encoding anything, counts objects as each
+  blob and folder is made, and adds up the pack's size as each object is
+  compressed into it. Each check refuses as soon as its limit is passed.
 
 ### 3. Is a three-way merge with conflicts still a git job?
 
