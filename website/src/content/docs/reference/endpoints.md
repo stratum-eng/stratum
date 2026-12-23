@@ -2572,7 +2572,8 @@ nothing.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
 `/api/orgs/{slug}/teams` by the org's admins: a member who isn't one gets
-`403`, and anyone else the same `404` as a missing org. Add and remove a member (by user id, or by username
+`403` from those changes, and anyone else the same `404` as a missing org.
+Listing the org's teams (`GET /api/orgs/{slug}/teams`) is open to every member. Add and remove a member (by user id, or by username
 with `{ "username": "sam" }` and `DELETE /api/orgs/{slug}/members/by-username/sam`;
 an unknown username is `404 USER_NOT_FOUND`), change a member's role
 (`PATCH /api/orgs/{slug}/members/{uid}` with `{ "role": "admin" }`), create,

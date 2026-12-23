@@ -2027,9 +2027,10 @@ paths:
         Requires project write access. The webhook `secret` is returned only on
         creation; receivers verify the `X-Stratum-Signature` header with it.
         Every webhook route answers the same way to a caller who may not use
-        it: `401` signed out, `403` for a member who can see the project but
-        not write to it (and for an agent token), and for anyone else the same
-        `404` as a missing project.
+        it: `401` signed out, `403` for a caller who can see the project but
+        not write to it (a reader, a signed-in visitor to a public project, or
+        an agent token), and for anyone else the same `404` as a missing
+        project.
       requestBody:
         required: true
         content:
