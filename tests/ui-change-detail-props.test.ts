@@ -12,6 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import type { Change, Env, ProjectEntry } from "../src/types";
+import { untimed } from "../src/utils/server-timing";
 
 // ---------------------------------------------------------------------------
 // Rate-limit and analytics pass-through
@@ -235,12 +236,15 @@ describe("GET /changes/:id threads provenance, merge metadata, and issues", () =
     expect(html).toContain("GPT builder");
     expect(html).not.toContain("agent_gpt");
     expect(mockResolveActorNames).toHaveBeenCalledWith(
-      env.DB,
+      expect.anything(),
       expect.anything(),
       expect.objectContaining({ agentIds: expect.arrayContaining(["agent_gpt"]) }),
     );
     // Looked up by the change id, same source the REST API/merge paths write.
-    expect(mockGetProvenance).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_197");
+    expect(mockGetProvenance).toHaveBeenCalledWith(expect.anything(), expect.anything(), "chg_197");
+    // Both against the request's D1, behind its Server-Timing wrapper (SI-453).
+    expect(untimed(mockResolveActorNames.mock.calls[0]?.[0])).toBe(env.DB);
+    expect(untimed(mockGetProvenance.mock.calls[0]?.[0])).toBe(env.DB);
   });
 
   it("omits the provenance card when no provenance record exists", async () => {

@@ -84,6 +84,7 @@ import { hashToken } from "../src/utils/crypto";
 import { AppError } from "../src/utils/errors";
 import { createLogger } from "../src/utils/logger";
 import { err, ok } from "../src/utils/result";
+import { untimed } from "../src/utils/server-timing";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -848,7 +849,9 @@ describe("POST /api/projects/conflicts/:id/resolve", () => {
 
     expect(env.STATE.store.has(`conflict:${CONFLICT_ID}`)).toBe(false);
     // The originating change could not be loaded: best effort, not a crash.
-    expect(getChange).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_missing");
+    expect(getChange).toHaveBeenCalledWith(expect.anything(), expect.anything(), "chg_missing");
+    // The request's D1, behind its Server-Timing wrapper (SI-453).
+    expect(untimed(vi.mocked(getChange).mock.calls[0]?.[0])).toBe(env.DB);
     expect(vi.mocked(resolveConflict).mock.calls[0]?.[0]).toMatchObject({
       strategy: "manual",
       expectedBaseSha: "base1",

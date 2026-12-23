@@ -13,6 +13,7 @@
 9. [Feature flags](feature-flags.md)
 10. [Forge mode cutover for @stratum/stratum](forge-mode-cutover.md)
 11. [Security checks in Stratum CI](stratum-ci-security.md)
+12. [Server-Timing and slow-request logs](server-timing.md)
 
 ## Tech Stack
 
