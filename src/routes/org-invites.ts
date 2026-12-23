@@ -62,6 +62,7 @@ import { normalizeInviteValue } from "../storage/signup-invites";
 import { getUser, getUserByEmail } from "../storage/users";
 import type { Env } from "../types";
 import { resolveAdminAuth } from "../utils/admin";
+import { errorKind } from "../utils/error-fields";
 import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
@@ -170,7 +171,8 @@ async function sendEmail(
     });
     return "sent";
   } catch (error) {
-    logger.error("Could not send an org invite email", error instanceof Error ? error : undefined);
+    // Name and code only: the mail binding's message can quote the address.
+    logger.error("Could not send an org invite email", undefined, errorKind(error));
     return "failed";
   }
 }

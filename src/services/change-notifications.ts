@@ -59,6 +59,7 @@ import { projectForChange } from "../storage/project-for-change";
 import { getUser } from "../storage/users";
 import { type Change, type Env, projectDisplayName, type User } from "../types";
 import { canReadProject, UNBOUND } from "../utils/authz";
+import { errorKind } from "../utils/error-fields";
 import type { Logger } from "../utils/logger";
 import { buildUnsubscribeUrl, type ChangeNotificationKind } from "./unsubscribe-links";
 
@@ -818,9 +819,10 @@ async function notifyOwner(
     // The hour is given back, so the next revision is not held up by an email
     // that may never have gone.
     await Promise.allSettled([giveBackHour()]);
+    // Name and code only: the mail binding's message can quote the address.
     log.error("Change notification send failed; not retried, as it may have gone out", undefined, {
       ownerId,
-      error: errorText(error),
+      ...errorKind(error),
     });
     return;
   }

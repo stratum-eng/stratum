@@ -197,16 +197,26 @@ describe("sendSecurityNotice", () => {
   });
 
   it("never throws on a failed send, gives the window back, and counts it in the next", async () => {
-    mail.send.mockRejectedValueOnce(new Error("mail service down"));
+    // The mail binding's message can quote the recipient (SI-423).
+    mail.send.mockRejectedValueOnce(
+      Object.assign(new Error(`mail service refused ${ADDRESS}`), { code: "E_SEND" }),
+    );
     const t0 = new Date("2026-12-22T10:00:00.000Z");
     await expect(sendSecurityNotice(env, logger, USER, TOKEN_EVENT, REQUEST, t0)).resolves.toBe(
       "failed",
     );
-    expect(logger.error).toHaveBeenCalledWith(
-      "Security notice send failed",
-      undefined,
-      expect.objectContaining({ userId: USER, kind: "api_token" }),
+    expect(logger.error).toHaveBeenCalledWith("Security notice send failed", undefined, {
+      userId: USER,
+      kind: "api_token",
+      errorName: "Error",
+      errorCode: "E_SEND",
+    });
+    const logged = JSON.stringify(
+      (["info", "warn", "error"] as const).flatMap(
+        (level): unknown[] => vi.mocked(logger[level]).mock.calls,
+      ),
     );
+    expect(logged).not.toContain(ADDRESS);
     // Not held back by the email that failed.
     const t1 = new Date(t0.getTime() + 1000);
     expect(await sendSecurityNotice(env, logger, USER, TOKEN_EVENT, REQUEST, t1)).toBe("sent");

@@ -609,6 +609,33 @@ describe("the hourly limit", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("logs a send error by its name and code, never a message that quotes the address (SI-423)", async () => {
+    await setPrefs("usr_jordan", { reviewBlocking: false, merged: true });
+    const error = vi.spyOn(logger, "error");
+    const warn = vi.spyOn(logger, "warn");
+    const info = vi.spyOn(logger, "info");
+    try {
+      send.mockRejectedValueOnce(
+        Object.assign(new Error("recipient jordan@example.test was refused"), {
+          code: "E_REFUSED",
+        }),
+      );
+      await handleChangeNotificationEvent(env, githubMerge("chg_1"), logger, T0);
+      expect(error).toHaveBeenCalledWith(
+        "Change notification send failed; not retried, as it may have gone out",
+        undefined,
+        expect.objectContaining({ errorName: "Error", errorCode: "E_REFUSED" }),
+      );
+      const logged = JSON.stringify([error, warn, info].flatMap((fn): unknown[] => fn.mock.calls));
+      expect(logged).not.toContain("jordan@example.test");
+      expect(logged).not.toContain("was refused");
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   it("gives back only its own hour, never one another delivery holds (SI-362)", async () => {
     await setPrefs("usr_jordan", { reviewBlocking: true, merged: false });
     insertReview("chg_1", { sha: "sha-1", blocking: ["[blocker] a"] });

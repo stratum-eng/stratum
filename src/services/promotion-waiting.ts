@@ -15,6 +15,7 @@
 import { getPromotionWaitingEmail } from "../email/templates";
 import { getUser } from "../storage/users";
 import type { Env, PromotionWaitReason } from "../types";
+import { errorKind } from "../utils/error-fields";
 import type { Logger } from "../utils/logger";
 
 /** How long a change waits before the one reminder. */
@@ -204,10 +205,11 @@ async function claimAndSend(
       return true;
     }
   } catch (error) {
+    // Name and code only: the mail binding's message can quote the address.
     logger.error("Promotion notice failed to send", undefined, {
       changeId: args.changeId,
       reminder: args.email.reminder,
-      error: error instanceof Error ? error.message : String(error),
+      ...errorKind(error),
     });
   }
   // Not sent: give the claim back, so the next refusal or sweep tries again,

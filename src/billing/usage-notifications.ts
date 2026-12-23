@@ -36,6 +36,7 @@ import type { BillingSubject } from "../storage/costs";
 import type { UsageWriteTotal } from "../storage/usage";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
+import { errorKind } from "../utils/error-fields";
 import type { Logger } from "../utils/logger";
 import { enforcementBinding, periodResetsAt, resolveEnforcementSubject } from "./enforcement";
 import { entitlementsEnabled, RemoteEntitlements, UnlimitedEntitlements } from "./entitlements";
@@ -205,11 +206,13 @@ async function deliver(env: Env, logger: Logger, input: UsageNoticeInput): Promi
       // Deliberately NOT marked sent: the receipt is what makes this
       // once-per-crossing, so leaving it unwritten is what lets the next
       // evaluation in this period try again.
+      // Name and code only: this covers the send, and the mail binding's
+      // message can quote the address.
       logger.warn("Usage threshold notice failed for one meter", {
         meter: total.meter,
         subjectId: subject.ownerId,
         subjectType: subject.ownerType,
-        error: error instanceof Error ? error.message : String(error),
+        ...errorKind(error),
       });
     }
   }

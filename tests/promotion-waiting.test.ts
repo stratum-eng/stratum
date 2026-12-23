@@ -231,6 +231,29 @@ describe("recordPromotionWaiting", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("logs a failed send by its name and code, never a message that quotes the address (SI-423)", async () => {
+    insertChange("chg_1");
+    const error = vi.spyOn(logger, "error");
+    const warn = vi.spyOn(logger, "warn");
+    const info = vi.spyOn(logger, "info");
+    try {
+      send.mockRejectedValueOnce(new TypeError("cannot deliver to jordan@example.test"));
+      expect(await record("chg_1")).toEqual({ recorded: true, notified: false });
+      expect(error).toHaveBeenCalledWith("Promotion notice failed to send", undefined, {
+        changeId: "chg_1",
+        reminder: false,
+        errorName: "TypeError",
+      });
+      const logged = JSON.stringify([error, warn, info].flatMap((fn): unknown[] => fn.mock.calls));
+      expect(logged).not.toContain("jordan@example.test");
+      expect(logged).not.toContain("cannot deliver");
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   it("does not throw when the database fails while claiming the send", async () => {
     insertChange("chg_1");
     const failing = env();

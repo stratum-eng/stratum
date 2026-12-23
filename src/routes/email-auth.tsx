@@ -40,6 +40,7 @@ import { legalPagesEnabled, termsVersionAtSignup } from "../ui/legal";
 import { auditAuthFailure } from "../utils/auth-audit";
 import { hashToken } from "../utils/crypto";
 import { durableObjectNamespace } from "../utils/durable-objects";
+import { errorKind } from "../utils/error-fields";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger, type Logger } from "../utils/logger";
 import {
@@ -414,9 +415,11 @@ app.post("/send-signup", async (c) => {
 
     return emailAuthRedirect(c, "success", "email_sent", "/auth/signup");
   } catch (err) {
-    logger.error("Failed to send signup magic link", err instanceof Error ? err : undefined, {
+    // Name and code only: the mail binding's message can quote the address.
+    logger.error("Failed to send signup magic link", undefined, {
       emailHash,
       username,
+      ...errorKind(err),
     });
     return emailAuthRedirect(c, "error", "send_failed", "/auth/signup");
   }
@@ -525,8 +528,9 @@ app.post("/send-login", async (c) => {
 
     return emailAuthRedirect(c, "success", "login_link_sent", "/auth/login");
   } catch (err) {
-    logger.error("Failed to send login magic link", err instanceof Error ? err : undefined, {
+    logger.error("Failed to send login magic link", undefined, {
       emailHash,
+      ...errorKind(err),
     });
     return emailAuthRedirect(c, "error", "send_failed", "/auth/login");
   }
@@ -643,8 +647,9 @@ app.post("/send", async (c) => {
 
     return emailAuthRedirect(c, "success", "email_sent");
   } catch (err) {
-    logger.error("Failed to send legacy magic link", err instanceof Error ? err : undefined, {
+    logger.error("Failed to send legacy magic link", undefined, {
       emailHash,
+      ...errorKind(err),
     });
     return emailAuthRedirect(c, "error", "send_failed");
   }

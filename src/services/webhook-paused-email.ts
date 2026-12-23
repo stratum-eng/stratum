@@ -17,14 +17,15 @@
  * A webhook resumed and paused again is a new pause, and a new email.
  *
  * The email names the receiver's host, never its full URL, which can hold a
- * credential. Best effort: a failure is logged, without the address, and
- * nothing is retried.
+ * credential. Best effort: a failure is logged by the error's name and code,
+ * never its message, which can quote the address, and nothing is retried.
  */
 import { getWebhookPausedEmail } from "../email/templates";
 import { getUser } from "../storage/users";
 import type { Webhook } from "../storage/webhooks";
 import { type Env, type ProjectEntry, projectDisplayName } from "../types";
 import { canWriteProject, UNBOUND } from "../utils/authz";
+import { errorKind } from "../utils/error-fields";
 import type { Logger } from "../utils/logger";
 import { getChangeNotificationPrefs, hasVerifiedEmail, publicOrigin } from "./change-notifications";
 
@@ -86,8 +87,8 @@ export async function emailWebhookPaused(
     });
     log.info("Webhook pause email sent");
   } catch (error) {
-    log.error("Webhook pause email failed", undefined, {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    // The error's name and code only: the mail binding's message can quote
+    // the recipient's address (SI-423).
+    log.error("Webhook pause email failed", undefined, errorKind(error));
   }
 }

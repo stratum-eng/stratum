@@ -15,6 +15,7 @@
 import { getInviteCodesEmail } from "../email/templates";
 import { flags } from "../flags";
 import type { Env } from "../types";
+import { errorKind } from "../utils/error-fields";
 import type { Logger } from "../utils/logger";
 
 export interface InviteValidation {
@@ -168,8 +169,10 @@ export async function admitAndDeliverCodes(
       html: emailContent.html,
     });
   } catch (err) {
-    logger.error("Failed to deliver invite codes", err instanceof Error ? err : undefined, {
+    // Name and code only: the mail binding's message can quote the address.
+    logger.error("Failed to deliver invite codes", undefined, {
       userId: params.userId,
+      ...errorKind(err),
     });
   }
 }

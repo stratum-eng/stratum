@@ -46,6 +46,7 @@ import { createMagicLink } from "../storage/magic-links";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import { getUserByEmail, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
+import { errorKind } from "../utils/error-fields";
 import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { validateUsername } from "../utils/username-validation";
@@ -277,8 +278,10 @@ app.post("/", async (c) => {
       html: emailContent.html,
     });
   } catch (error) {
-    logger.error("Failed to send agent signup email", error instanceof Error ? error : undefined, {
+    // Name and code only: the mail binding's message can quote the address.
+    logger.error("Failed to send agent signup email", undefined, {
       emailHash,
+      ...errorKind(error),
     });
     return errorResponse(c, 500, "SEND_FAILED", "Could not send the approval email");
   }

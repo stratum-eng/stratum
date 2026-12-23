@@ -281,9 +281,35 @@ describe("ops alerts", () => {
       expect(await raiseOpsAlert(env, logger, alert)).toEqual({ status: "opened", number: 1 });
       expect(logger.error).toHaveBeenCalledWith(
         "Failed to send operational alert email",
-        expect.anything(),
-        expect.anything(),
+        undefined,
+        expect.objectContaining({ errorName: "Error" }),
       );
+    });
+
+    it("logs a failed send by its name and code, never a message that quotes the address (SI-423)", async () => {
+      const send = vi.fn(async () => {
+        throw Object.assign(new Error("destination ops@acme.example is not verified"), {
+          code: "E_RECIPIENT_NOT_VERIFIED",
+        });
+      });
+      const { env } = mailEnv({ EMAIL: { send } } as Partial<Env>);
+      await raiseOpsAlert(env, logger, alert);
+      expect(logger.error).toHaveBeenCalledWith(
+        "Failed to send operational alert email",
+        undefined,
+        {
+          subject: "[Stratum] Something is failing",
+          errorName: "Error",
+          errorCode: "E_RECIPIENT_NOT_VERIFIED",
+        },
+      );
+      const logged = JSON.stringify(
+        [logger.info, logger.warn, logger.error].flatMap(
+          (fn): unknown[] => vi.mocked(fn as (...args: unknown[]) => void).mock.calls,
+        ),
+      );
+      expect(logged).not.toContain("@acme.example");
+      expect(logged).not.toContain("not verified");
     });
   });
 

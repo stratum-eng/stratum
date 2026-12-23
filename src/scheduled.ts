@@ -35,6 +35,7 @@ import { purgeFinishedSignupInvites } from "./storage/signup-invites";
 import { purgeExpiredOidcStates } from "./storage/sso";
 import { sealStoredWebhookSecrets } from "./storage/webhooks";
 import type { Env } from "./types";
+import { errorLogFields } from "./utils/error-fields";
 import type { Logger } from "./utils/logger";
 
 export type ScheduledJob =
@@ -335,11 +336,48 @@ const JOB_RUNNERS: JobRunners = {
   "missed-push-check": (env, logger) => catchUpMissedPushes(env, logger),
 };
 
+/** What a job's promise settles to when the job failed: its failure is already logged. */
+export interface FailedJob {
+  job: ScheduledJob;
+  failed: true;
+}
+
+/**
+ * Start one job, so that however it fails, the failure is logged and nothing
+ * else is held up (SI-423). A runner that throws before returning a promise
+ * becomes a rejected promise instead of stopping the loop that starts the
+ * cron's other jobs. A rejection is logged with the Stratum logger, by job
+ * name, with the error's name, code and a scrubbed message (no email address,
+ * URL credential or secret-shaped value), and then settles: the raw error is
+ * not handed on to the runtime, whose own log of an uncaught rejection would
+ * keep the message as it is.
+ */
+function startJob(
+  job: ScheduledJob,
+  cron: string,
+  env: Env,
+  logger: Logger,
+  runners: JobRunners,
+): Promise<unknown> {
+  let running: Promise<unknown>;
+  try {
+    running = Promise.resolve(runners[job](env, logger));
+  } catch (error) {
+    running = Promise.reject(error);
+  }
+  return running.catch((error: unknown): FailedJob => {
+    logger.error("Scheduled job failed", undefined, { job, cron, ...errorLogFields(error) });
+    return { job, failed: true };
+  });
+}
+
 /**
  * Dispatch the jobs for a cron event. Each job is registered independently with
  * `waitUntil` (rather than a single `Promise.all`) so one failing job cannot
- * reject the others. `waitUntil` and `runners` are injected so this stays
- * unit-testable without executing the real jobs.
+ * hold up the others, and each is started by `startJob`, so a job that throws
+ * or rejects is logged by name and the rest still start. `waitUntil` and
+ * `runners` are injected so this stays unit-testable without executing the
+ * real jobs.
  */
 export function runScheduledJobs(
   cron: string,
@@ -349,6 +387,6 @@ export function runScheduledJobs(
   runners: JobRunners = JOB_RUNNERS,
 ): void {
   for (const job of jobsForCron(cron)) {
-    waitUntil(runners[job](env, logger));
+    waitUntil(startJob(job, cron, env, logger, runners));
   }
 }
