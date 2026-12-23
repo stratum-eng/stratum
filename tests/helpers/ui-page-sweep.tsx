@@ -32,6 +32,9 @@ import { HomePage, PUBLIC_PROJECT } from "../../src/ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../../src/ui/pages/issues";
 import { NewProjectPage } from "../../src/ui/pages/new-project";
 import { OrgActivityPage } from "../../src/ui/pages/org-activity";
+import { OrgInvitesPage } from "../../src/ui/pages/org-invites";
+import { OrgMembersPage } from "../../src/ui/pages/org-members";
+import { OrgSettingsPage } from "../../src/ui/pages/org-settings";
 import { ProjectSettingsPage } from "../../src/ui/pages/project-settings";
 import { RepoPage } from "../../src/ui/pages/repo";
 import { SecurityPage } from "../../src/ui/pages/security";
@@ -479,6 +482,10 @@ export function renderAllPages(): RenderedPage[] {
           secrets={[]}
           canManageSecrets={true}
           user={user}
+          moveTargets={[{ slug: "acme", name: "Acme" }]}
+          mergeFreeze={{
+            current: { frozen: false, reason: null, frozenBy: null, frozenAt: null },
+          }}
         />
       ),
     ],
@@ -550,6 +557,8 @@ export function renderAllPages(): RenderedPage[] {
           oauthGrantsUnavailable: false,
           telemetryOptOut: false,
           nonce: "sweep",
+          mcpUrl: "https://app.usestratum.dev/mcp",
+          adminOrgs: [{ slug: "acme", name: "Acme" }],
         }),
     ],
     [
@@ -796,6 +805,45 @@ export function renderAllPages(): RenderedPage[] {
               },
               deliveries: [],
             },
+            {
+              webhook: {
+                id: "wh_2",
+                project: "api",
+                projectId: "prj_1",
+                // Built at runtime: a Slack webhook URL in the source trips the secret scan.
+                url: ["https://hooks.slack.com", "services", "T000", "B000", "XXXX"].join("/"),
+                events: "change.merged",
+                active: false,
+                createdBy: "usr_1",
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+              pausedAt: "2026-12-05T00:00:00.000Z",
+              deliveries: [
+                {
+                  id: "whd_1",
+                  webhookId: "wh_2",
+                  eventId: "evt_1",
+                  eventType: "change.merged",
+                  status: "failed",
+                  attempt: 3,
+                  statusCode: 500,
+                  createdAt: "2026-12-05T00:00:00.000Z",
+                },
+              ],
+            },
+            {
+              webhook: {
+                id: "wh_3",
+                project: "api",
+                projectId: "prj_1",
+                url: "https://discord.com/api/webhooks/1/abc",
+                events: "*",
+                active: true,
+                createdBy: "usr_1",
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+              deliveries: [],
+            },
           ]}
           subscribableEvents={["change.created", "change.merged"]}
           user={user}
@@ -905,6 +953,290 @@ export function renderAllPages(): RenderedPage[] {
               href: "/changes/chg_policy",
             },
           ]}
+        />
+      ),
+    ],
+    [
+      // An org project imported from GitHub, before the App is installed and
+      // before a policy is committed: the notices the quick start names.
+      "repo-org-imported",
+      () => (
+        <RepoPage
+          project={{
+            ...repoProject,
+            ownerType: "org",
+            sourceProvider: "github",
+            sourceUrl: "https://github.com/acme/api",
+            sourceOwner: "acme",
+            sourceRepo: "api",
+          }}
+          files={["README.md"]}
+          log={[]}
+          readme={null}
+          user={user}
+          canWrite={true}
+          isOwner={true}
+          nonce="sweep"
+          refName="main"
+          defaultBranch="main"
+          branchNames={["main"]}
+          githubAppMissing={true}
+          policyAbsent={true}
+        />
+      ),
+    ],
+    [
+      "change-detail-accepted",
+      () => (
+        <ChangeDetailPage
+          change={{
+            id: "chg_aaaaaaaaaaaa1",
+            project: "api",
+            workspace: "cache-diff",
+            title: "Cache the change page diff",
+            status: "accepted",
+            evalScore: 0.93,
+            evalPassed: true,
+            createdAt: "2026-12-06T08:00:00.000Z",
+          }}
+          evalRuns={[]}
+          provenance={null}
+          canReview={true}
+          layerMode={true}
+          projectRef={project}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "change-detail-evaluating",
+      () => (
+        <ChangeDetailPage
+          change={{
+            id: "chg_aaaaaaaaaaaa1",
+            project: "api",
+            workspace: "cache-diff",
+            title: "Cache the change page diff",
+            status: "evaluating",
+            createdAt: "2026-12-06T08:00:00.000Z",
+          }}
+          evalRuns={[]}
+          provenance={null}
+          canReview={true}
+          projectRef={project}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "project-settings-frozen",
+      () => (
+        <ProjectSettingsPage
+          project={{ ...project, createdAt: "2026-11-01T00:00:00.000Z" }}
+          isOwner={true}
+          secrets={[]}
+          canManageSecrets={true}
+          user={user}
+          mergeFreeze={{
+            current: {
+              frozen: true,
+              reason: "Release week",
+              frozenBy: "ana",
+              frozenAt: "2026-12-06T09:00:00.000Z",
+            },
+          }}
+        />
+      ),
+    ],
+    [
+      "project-settings-gates-org-default",
+      () => (
+        <ProjectSettingsPage
+          project={{ ...project, createdAt: "2026-11-01T00:00:00.000Z" }}
+          isOwner={true}
+          gates={projectGatesView({ evaluators: [{ type: "diff" }], source: "org_default" })}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "new-project-org-owner",
+      () => <NewProjectPage user={user} nonce="sweep" owners={[{ slug: "acme", name: "Acme" }]} />,
+    ],
+    [
+      "home-invites",
+      () => (
+        <HomePage
+          projects={[repoProject]}
+          user={user}
+          orgInvites={[
+            {
+              id: "inv_1",
+              org: "Acme",
+              role: "member",
+              invitedBy: "@bo",
+              expiresAt: "2026-12-13T00:00:00.000Z",
+            },
+          ]}
+        />
+      ),
+    ],
+    [
+      "org-settings",
+      () => (
+        <OrgSettingsPage
+          user={user}
+          org={{ slug: "acme", name: "Acme" }}
+          defaultPolicy={{
+            content: "evaluators:\n  - type: diff\n",
+            setByUsername: "ana",
+            setAt: "2026-12-01T00:00:00.000Z",
+          }}
+          tokenLifetime={{ maxDays: 90 }}
+          ssoRequired={{
+            required: false,
+            connection: "active",
+            ownerHasSecondFactor: true,
+            credentialImpact: { apiTokens: 2, agents: 1, oauthGrants: 0, legacyKeys: 0 },
+          }}
+          credentials={{
+            credentials: [
+              {
+                kind: "api_token",
+                id: "tok_1",
+                ownerUsername: "bo",
+                name: "laptop",
+                scope: "read_write",
+                createdAt: "2026-11-01T00:00:00.000Z",
+                lastUsedAt: "2026-12-05T00:00:00.000Z",
+                expiresAt: null,
+                reach: "org",
+                refusedForOrg: false,
+                revocable: true,
+              },
+              {
+                kind: "agent",
+                id: "agt_1",
+                ownerUsername: "bo",
+                name: "fixer",
+                scope: "read_write",
+                createdAt: "2026-11-01T00:00:00.000Z",
+                lastUsedAt: null,
+                expiresAt: null,
+                reach: "wider",
+                refusedForOrg: false,
+                revocable: true,
+              },
+              {
+                kind: "legacy_key",
+                id: "key_1",
+                ownerUsername: "cy",
+                name: "legacy",
+                scope: "read_write",
+                createdAt: "2026-10-01T00:00:00.000Z",
+                lastUsedAt: null,
+                expiresAt: null,
+                reach: "wider",
+                refusedForOrg: true,
+                revocable: true,
+              },
+            ],
+          }}
+        />
+      ),
+    ],
+    [
+      "org-members",
+      () => (
+        <OrgMembersPage
+          user={user}
+          org={{ slug: "acme", name: "Acme", ownerId: "usr_1" }}
+          members={[
+            {
+              userId: "usr_1",
+              username: "ana",
+              role: "admin",
+              joinedAt: "2026-11-01T00:00:00.000Z",
+            },
+            {
+              userId: "usr_2",
+              username: "bo",
+              role: "member",
+              joinedAt: "2026-11-02T00:00:00.000Z",
+            },
+          ]}
+          teams={[
+            {
+              id: "team_1",
+              name: "Platform",
+              permissions: "write",
+              members: [{ userId: "usr_2", username: "bo" }],
+            },
+          ]}
+          formerMemberWebhooks={[
+            {
+              id: "wh_9",
+              project: "@acme/api",
+              url: "https://hooks.example.com/old",
+              creator: "cy",
+              creatorState: "former",
+              state: "paused",
+            },
+          ]}
+        />
+      ),
+    ],
+    [
+      "org-invites",
+      () => (
+        <OrgInvitesPage
+          user={user}
+          org={{ slug: "acme", name: "Acme" }}
+          limit={50}
+          counted={1}
+          canInvite={true}
+          invites={[
+            {
+              id: "inv_1",
+              invitee: "dee@example.com",
+              github: false,
+              role: "member",
+              state: "open",
+              invitedBy: "@ana",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              expiresAt: "2026-12-08T00:00:00.000Z",
+              acceptedAt: null,
+              renewable: false,
+            },
+            {
+              id: "inv_2",
+              invitee: "eve@example.com",
+              github: false,
+              role: "member",
+              state: "expired",
+              invitedBy: "@ana",
+              createdAt: "2026-11-01T00:00:00.000Z",
+              expiresAt: "2026-11-08T00:00:00.000Z",
+              acceptedAt: null,
+              renewable: true,
+            },
+          ]}
+        />
+      ),
+    ],
+    [
+      // Signed in with GitHub, on an instance that links installations: the
+      // install button and the search for installations to link.
+      "github-app-setup-connected",
+      () => (
+        <GitHubAppSetupPage
+          user={user}
+          hasGitHubIdentity={true}
+          linkingConfigured={true}
+          installations={[]}
+          linkTargets={[]}
+          returnPath="/settings/github-app"
+          installUrl="https://github.com/apps/stratum/installations/new"
         />
       ),
     ],

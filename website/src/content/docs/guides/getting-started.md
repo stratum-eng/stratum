@@ -118,7 +118,7 @@ repository. The code you *host in* Stratum is untouched by this.
 
 ### Create a fresh project
 
-From the dashboard, click **New Project** and pick a name and visibility, or use
+From the dashboard, click **New project** and pick a name and visibility, or use
 the API. The API examples here read your API token (from **Settings → API
 tokens**) from `$STRATUM_TOKEN`, which keeps it out of your shell history:
 
@@ -691,8 +691,8 @@ While merges are frozen:
 - Every merge into the project is refused with `409 MERGE_FROZEN`: from the
   change page, the API, the CLI, the batch merge and `stratum_merge_change`
   alike, with or without `force`. The refusal says why, in the admin's words.
-- The change page says who froze merges and when, in place of the **Merge**
-  button.
+- The change page says who froze merges and when, in place of the **Merge
+  change** button.
 - Everything else works as usual. Changes can still be opened, evaluated,
   reviewed and promoted.
 
