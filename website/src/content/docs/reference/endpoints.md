@@ -2595,6 +2595,8 @@ table, in
 for every route, the lowest caller it lets in (org admin, a member with write
 through a team, any member, an admin's agent) and the answer everyone else
 gets. The test fails when an answer changes or a new write route has no row.
+Creating a project (`POST /api/projects`), whose org comes from the request
+body, is tested on its own.
 
 ### AI review usage (org admins)
 `GET /api/orgs/:slug/usage`

@@ -280,8 +280,14 @@ const MATRIX: Row[] = [
   ["POST /api/agent-reviews/:id",                                           "nobody",      401,  401,  401,   401,   401,     401,    401,  403,     401],
 ];
 
-/** Routes in scope left out of the matrix, each with its reason. None today. */
-const EXCLUDED: Record<string, string> = {};
+/** Routes in scope left out of the matrix, each with its reason. */
+const EXCLUDED: Record<string, string> = {
+  // Creates a project, so the org it acts on comes from the body's namespace,
+  // not the path; tests/import-org-namespace.test.ts runs it as an org admin,
+  // a write member, a read-only member, a non-member and in a missing org.
+  "POST /api/projects":
+    "Its org comes from the body's namespace; covered by tests/import-org-namespace.test.ts",
+};
 
 /**
  * Cells that say what a route should answer where today's code answers
@@ -672,7 +678,7 @@ function rootRoutes(): string[] {
 }
 
 const IN_SCOPE =
-  /^\S+ \/(api\/orgs\/:slug\/|orgs\/:slug\/|api\/projects\/.|api\/workspaces\/|api\/changes\/|api\/agent-reviews\/)/;
+  /^\S+ \/(api\/orgs\/:slug\/|orgs\/:slug\/|api\/projects(\/|$)|api\/workspaces\/|api\/changes\/|api\/agent-reviews\/)/;
 
 const LETS_IN: Record<string, Column[]> = {
   admin: ["owner", "admin"],
