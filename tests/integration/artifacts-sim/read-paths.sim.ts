@@ -6,7 +6,8 @@
  * One project repo is pushed with real `git` before the cases run: a linear
  * `main` with a lightweight and an annotated tag, a branch with a slash in its
  * name, a branch without a policy file and one with a policy file over the
- * policy check's size limit. Each case asks a native reader (through the
+ * policy check's size limit, and a branch whose history has merges (SI-425).
+ * Each case asks a native reader (through the
  * production-shaped binding) and the clone reader it replaces (through the
  * simulator's own git smart HTTP) the same question and requires the same
  * answer. Where the clone path cannot take the ref at all, real `git` in the
@@ -20,7 +21,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { POLICY_CHECK_MAX_BYTES } from "../../../src/evaluation/policy-check";
 import { loadPolicy } from "../../../src/evaluation/policy-loader";
-import { getCommitLogPreferNative, readRepoViewNative } from "../../../src/storage/artifacts-reads";
+import {
+  getCommitLogPreferNative,
+  readRepoViewNative,
+  walkCommitLogNative,
+} from "../../../src/storage/artifacts-reads";
 import {
   createHttpClient,
   getCommitLog,
@@ -118,9 +123,56 @@ async function pushFixture(): Promise<void> {
   tree.write(".stratum/policy.yaml", BIG_POLICY);
   sha.bigPolicy = await tree.commit("A policy over the size limit");
 
+  await pushMergeHistory();
+
   await tree.git(["checkout", "-q", "main"]);
   await tree.push(remote, token, "refs/heads/*:refs/heads/*");
   await tree.push(remote, token, "refs/tags/*:refs/tags/*");
+}
+
+/** Commits everything staged, with `at` as its author and committer date. */
+async function commitAt(message: string, at: string): Promise<string> {
+  await tree.git(["add", "-A"]);
+  await tree.git(["commit", "-q", "-m", message], dated(at));
+  return tree.head();
+}
+
+const dated = (at: string) => ({ GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at });
+
+/**
+ * The branch `merged` (SI-425): off `c3`, a side line of two commits whose
+ * dates interleave with the branch's own, merged in with `--no-ff`; then
+ * `main` merged in, which brings `c4` to `c6`, all dated like `c1` to `c3`
+ * (every fixture commit above shares one date), so equal dates are ordered by
+ * the walk's tie rule. The side commits are made on a detached HEAD, so no
+ * other branch is pushed.
+ */
+async function pushMergeHistory(): Promise<void> {
+  await tree.git(["checkout", "-q", "-b", "merged", sha.c3 as string]);
+  tree.write("merged/one.txt", "one\n");
+  sha.m1 = await commitAt("Merged branch: one", "2026-12-01T12:10:00Z");
+  await tree.git(["checkout", "-q", "--detach", sha.c3 as string]);
+  tree.write("side/a.txt", "a\n");
+  sha.s1 = await commitAt("Side: a", "2026-12-01T12:05:00Z");
+  tree.write("side/b.txt", "b\n");
+  sha.s2 = await commitAt("Side: b", "2026-12-01T12:15:00Z");
+  await tree.git(["checkout", "-q", "merged"]);
+  tree.write("merged/two.txt", "two\n");
+  sha.m2 = await commitAt("Merged branch: two", "2026-12-01T12:20:00Z");
+  await tree.git(
+    ["merge", "-q", "--no-ff", "-m", "Merge the side line", sha.s2 as string],
+    dated("2026-12-01T12:30:00Z"),
+  );
+  sha.mergeSide = await tree.head();
+  tree.write("merged/three.txt", "three\n");
+  sha.m3 = await commitAt("Merged branch: three", "2026-12-01T12:40:00Z");
+  await tree.git(
+    ["merge", "-q", "--no-ff", "-m", "Merge main", "main"],
+    dated("2026-12-01T12:50:00Z"),
+  );
+  sha.mergeMain = await tree.head();
+  tree.write("merged/four.txt", "four\n");
+  sha.m4 = await commitAt("Merged branch: four", "2026-12-01T13:00:00Z");
 }
 
 beforeAll(async () => {
@@ -209,7 +261,8 @@ async function viewByGit(ref: string, depth = 20) {
     .split("\n")
     .filter(Boolean)
     .sort();
-  const commits = (await tree.git(["log", "--first-parent", `-n${depth}`, "--format=%H", headSha]))
+  // Full history, as the readers list it since SI-425 (these refs are linear).
+  const commits = (await tree.git(["log", `-n${depth}`, "--format=%H", headSha]))
     .split("\n")
     .filter(Boolean);
   const readme = await tree.git(["show", `${headSha}:README.md`]);
@@ -336,6 +389,7 @@ describe("branch and tag listing", () => {
       "feature/login": sha.login,
       "no-policy": sha.noPolicy,
       "big-policy": sha.bigPolicy,
+      merged: sha.m4,
     });
     expect(refs.tags).toEqual({ "v1.0": sha.c2, "v2.0": sha.tagObject });
     expect(refs.peeledTags).toEqual({ "v2.0": sha.c3 });
@@ -359,6 +413,7 @@ describe("branch and tag listing", () => {
       "big-policy",
       "feature/login",
       "main",
+      "merged",
       "no-policy",
     ]);
     expect(logged.filter((line) => line.includes("listRefs unavailable"))).toEqual([]);
@@ -436,7 +491,7 @@ describe("the commit log", () => {
       expect(native).toEqual(cloned);
       expect(fellBack()).toEqual([]);
       if (!native.success) throw new Error(native.error.message);
-      const git = await tree.git(["log", "--first-parent", `-n${depth}`, "--format=%H", branch]);
+      const git = await tree.git(["log", `-n${depth}`, "--format=%H", branch]);
       expect(native.data.map((c) => c.sha)).toEqual(git.split("\n").filter(Boolean));
     }
   });
@@ -477,6 +532,91 @@ describe("the commit log", () => {
         .filter(Boolean);
       expect(native).toEqual(git);
     }
+  });
+});
+
+describe("the commit log on a history with merges (SI-425)", () => {
+  /**
+   * `merged`'s whole history as all three readers list it: by date, the side
+   * commits between the branch's own, and the equal dates (c1 to c6) in the
+   * order they were queued.
+   */
+  const MERGED_ORDER = [
+    "m4",
+    "mergeMain",
+    "m3",
+    "mergeSide",
+    "m2",
+    "s2",
+    "m1",
+    "s1",
+    "c6",
+    "c3",
+    "c5",
+    "c2",
+    "c4",
+    "c1",
+  ];
+
+  /** `git log`'s own answer: every reachable commit, not only first parents. */
+  const gitLog = async (ref: string, limit: number, skip = 0) =>
+    (await tree.git(["log", `--skip=${skip}`, `-n${limit}`, "--format=%H", ref]))
+      .split("\n")
+      .filter(Boolean);
+
+  it("lists the merged-in commits, in the clone path's and git's order", async () => {
+    const native = await getCommitLogPreferNative(
+      sim.productionShaped,
+      NATIVE_REMOTE,
+      NO_TOKEN,
+      logger,
+      50,
+      "merged",
+    );
+    const cloned = await getCommitLog(remote, token, logger, 50, "merged");
+    expect(native).toEqual(cloned);
+    expect(fellBack()).toEqual([]);
+    if (!native.success) throw new Error(native.error.message);
+    const order = native.data.map((c) => c.sha);
+    expect(order).toEqual(await gitLog("merged", 50));
+    expect(order).toEqual(MERGED_ORDER.map((label) => sha[label]));
+  });
+
+  it("gives the same page as the clone path and git at each limit and offset", async () => {
+    const page = async (limit: number, offset: number) => {
+      const read = await withNativeRepo(sim.productionShaped, NATIVE_REMOTE, logger, async (repo) =>
+        (await walkCommitLogNative(repo, await toArtifactsRef(repo, "merged"), limit, offset)).map(
+          (c) => c.hash,
+        ),
+      );
+      if (!read.success) throw new Error(read.error.message);
+      return read.data;
+    };
+    // The clone path's whole list, as the case above checks it.
+    const all = MERGED_ORDER.map((label) => sha[label]);
+    // A page above the side line, one across both merges, and two deeper in.
+    for (const [limit, offset] of [
+      [1, 0],
+      [6, 0],
+      [3, 4],
+      [5, 9],
+    ] as const) {
+      const native = await page(limit, offset);
+      expect(native).toEqual(all.slice(offset, offset + limit));
+      expect(native).toEqual(await gitLog("merged", limit, offset));
+    }
+    expect(fellBack()).toEqual([]);
+  });
+
+  it("gives the repo view the same commits as the clone path's view", async () => {
+    const native = await readRepoViewNative(sim.productionShaped, NATIVE_REMOTE, logger, "merged", {
+      commitDepth: 8,
+    });
+    const cloned = await loadRepoView(remote, token, logger, "merged", 8);
+    if (!native.success || !cloned.success) throw new Error("a view did not read");
+    expect(native.data.commits).toEqual(cloned.data.commits);
+    expect(native.data.commits.map((c) => c.sha)).toEqual(await gitLog("merged", 8));
+    expect(fellBack()).toEqual([]);
   });
 });
 

@@ -1,4 +1,4 @@
-# Artifacts simulator suite (SI-412, SI-417, SI-418)
+# Artifacts simulator suite (SI-412, SI-417, SI-418, SI-425)
 
 Tests the native read and diff code against Cloudflare's local Artifacts
 simulator instead of our hand-written fake
@@ -11,9 +11,8 @@ differs (see the table at the end).
 npm run test:artifacts-sim
 ```
 
-Runs in about 30 seconds: each file starts its own simulator (about 2
-seconds), and most of the time is the simulator's local git backend, which
-takes 50 to 150 ms per read.
+Runs in about 35 seconds: each file starts its own simulator, and most of the
+time is the simulator's local git backend, which takes 50 to 150 ms per read.
 It needs `git` on the PATH. It makes no network calls beyond 127.0.0.1 and
 needs no Cloudflare credentials. It is not part of `npm test`,
 `npm run test:integration` or CI: its files end in `.sim.ts`, and the root
@@ -48,8 +47,9 @@ behavior.
 `read-paths.sim.ts` (SI-417) pushes one fixture repository with real `git`
 before its cases run: a linear `main` of six commits, a lightweight tag `v1.0`
 and an annotated tag `v2.0`, a branch `feature/login`, a branch `no-policy`
-without `.stratum/policy.yaml`, and a branch `big-policy` whose policy file is
-over the policy check's 64 KiB limit (`POLICY_CHECK_MAX_BYTES`). Each case asks
+without `.stratum/policy.yaml`, a branch `big-policy` whose policy file is
+over the policy check's 64 KiB limit (`POLICY_CHECK_MAX_BYTES`), and a branch
+`merged` with merges in its history (SI-425, below). Each case asks
 a native reader (through the production-shaped binding) and the clone reader
 it replaces (through the simulator's git smart HTTP) the same question and
 requires the same answer. Where the clone path cannot take a ref at all (a
@@ -65,8 +65,9 @@ the reference instead.
 | Refs | `readRefsNative` (`listRefs`) | `readAdvertisedRefs` (the git handshake): branches, tags, the annotated tag's peeled commit |
 | Branch listing | `listRepoBranches` with `artifacts`; no token is minted and no git request is made | `listRepoBranches` without it |
 | Tag listing, one tag annotated | `listRepoTags` with `artifacts`, a detail cache and `resolveTagDetailsNative` | `listRepoTags` without them (clones); a second native listing is answered from `listRefs` and the cache alone |
-| Commit log with a limit, on two branches | `getCommitLogPreferNative` | `getCommitLog`, and `git log --first-parent -n` |
-| Commit log with an offset | the binding's `log({ ref, limit, offset })` through `withNativeRepo` and `toArtifactsRef` | `getCommitLog` sliced, and `git log --first-parent --skip -n` |
+| Commit log with a limit, on two branches | `getCommitLogPreferNative` | `getCommitLog`, and `git log -n` |
+| Commit log with an offset | the binding's own first-parent `log({ ref, limit, offset })` through `withNativeRepo` and `toArtifactsRef` | `getCommitLog` sliced, and `git log --first-parent --skip -n` (`main` is linear) |
+| Commit log on a history with merges (SI-425) | `getCommitLogPreferNative`; `walkCommitLogNative` at four limit and offset pages; `readRepoViewNative`'s commits | `getCommitLog` and the pinned order it gives (sliced for the pages), `loadRepoView`'s commits, and `git log --skip -n` (not first-parent) |
 | Ref forms (SI-356) | `HEAD`, `refs/heads/main`, `main` and the hash; `refs/heads/feature/login`, `feature/login` and its hash; `refs/tags/<name>`, the bare name and the commit, for both tags | the same commit through `getCommitLogPreferNative` for every form; `readFilesAtBranchNative`, `readRepoViewNative` and `getFileContent` at `HEAD`, `refs/heads/feature/login` and `refs/tags/v2.0`, against `git` |
 | Disposal | every case | see below |
 
@@ -86,18 +87,24 @@ requires that no captured line is the runtime's "RPC stub was not disposed"
 warning. Miniflare's own log (`log`) and workerd's output
 (`handleStructuredLogs`) are both captured; see `Simulator.log()`.
 
-`main` is linear on purpose. On a history with a merge, the native log
-(`getCommitLogPreferNative`, and the commits in `readRepoViewNative`) lists
-first parents only, while the clone log (`getCommitLog`, `loadRepoView`) also
-lists the commits the merge brought in. That is a difference between the two
-paths, not between the simulator and production (the binding's `log` is
-documented as first-parent), and was reported with SI-417 rather than tested
-here.
+`main` is linear, and the merges are on their own branch, `merged`. Off `c3`
+it has a side line of two commits whose dates fall between the branch's own,
+merged in with `git merge --no-ff`, and then `main` merged in. That second
+merge brings in `c4` to `c6`, which have the same date as `c1` to `c3` (every
+commit on `main` does), so equal dates are ordered by the walk's tie rule
+(the commit queued first goes first). The side commits are made on a detached
+HEAD, so no extra branch is pushed. The binding's own `log` follows first
+parents only, as our types document for production, so before SI-425 the
+native readers left out the side commits and `c4` to `c6` while the clone
+readers listed them. Now the native readers walk every parent
+(`walkCommitLogNative`) and all three (native, clone, `git log`) agree.
 
 Breaking a read on purpose makes these cases fail: reading the policy files
 at `main` instead of the requested branch fails the absent and over-the-limit
 policy cases; dropping `toArtifactsRef` from `readRepoViewNative` fails the
-three ref-form cases; not disposing in `readNatively` fails the handle count.
+three ref-form cases; not disposing in `readNatively` fails the handle count; going back to the
+binding's first-parent `log` in `getCommitLogPreferNative` and
+`readRepoViewNative` fails the three SI-425 cases.
 
 `tokens.sim.ts` (SI-418) covers repo tokens:
 
@@ -270,7 +277,9 @@ it. It also does not declare `revokeToken` or `listTokens`, which nothing in
   case.
 - **`log` limits.** `log({ limit: 0 })` throws `Invalid limit: must be a
   positive integer.` An `offset` past the end answers `[]`. The log follows
-  first parents only, as our types document for production.
+  first parents only, as our types document for production. `log` from a full
+  commit hash reads that commit's own first-parent chain, which is how
+  `walkCommitLogNative` reads a merge's side line.
 - **Disposal.** The simulator's repo stubs reach Node through Miniflare's
   proxy, which answers `undefined` for every symbol property, so
   `Symbol.dispose` on them is not there and `disposeRpc` does nothing. A stub

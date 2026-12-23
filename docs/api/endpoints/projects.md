@@ -540,6 +540,13 @@ to the project's default branch. Branch names only: an unknown ref is a `404`
 a tag is a `409 AMBIGUOUS_REF` rather than a guess at which was meant. The
 response echoes the `ref` actually read.
 
+`GET .../log` lists the branch's full history, as `git log` and GitHub's commit
+list do: every commit reachable from the tip, including the commits a merge
+brought in, not only the merge commits on the branch itself. Newest first by
+commit date; between commits with the same date, the one reached first comes
+first. `?depth=` sets how many, 20 by default and at most 50. The repository
+overview's recent commits are the same list.
+
 `GET .../files` lists at most 200,000 files and folders. A repository with more
 is answered with `413 ARTIFACTS_TREE_TOO_LARGE` rather than a partial list. Where
 the tree has to be read folder by folder instead, more than 500 folders gets the
