@@ -48,6 +48,7 @@ import {
 import { ipNotAllowedResponse } from "../middleware/org-ip-allowlist";
 import { secondFactorRequired } from "../middleware/org-second-factor";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
+import { clearConnectionReset, waitForGrantRevoke } from "../services/github-grant-revoke-guard";
 import {
   revokeDroppedConnections,
   toConnectionTokens,
@@ -748,6 +749,12 @@ async function finishConnect(
   const githubId = user.githubId;
   if (githubId === undefined) return backToSettings(c, "github-connect-needs-github");
 
+  // A revoke of this GitHub account's whole grant may be under way, from a
+  // connection removed moments ago. A token issued before it ends would end
+  // with it, so the code is redeemed only once it is done (SI-451). Going ahead
+  // after the wait is safe: the revoke checks connections made meanwhile.
+  await waitForGrantRevoke(c.env.STATE, githubId, logger);
+
   const exchanged = await exchangeGitHubAppCode(
     config.oauth,
     code,
@@ -795,6 +802,7 @@ async function finishConnect(
       saved.error.code === "CONFLICT" ? "github-connect-mismatch" : "github-connect-failed",
     );
   }
+  await clearConnectionReset(c.env.STATE, user.id, logger);
   await recordAudit(c.env.DB, logger, {
     action: "github.account_connected",
     actorType: "user",
