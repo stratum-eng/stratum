@@ -15,9 +15,14 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Miniflare } from "miniflare";
+import { Log, LogLevel, Miniflare } from "miniflare";
 import { disposeRpc } from "../../../src/storage/rpc-dispose";
-import type { ArtifactsNamespace, ArtifactsRepo } from "../../../src/types";
+import type {
+  ArtifactsListRefsResult,
+  ArtifactsNamespace,
+  ArtifactsRef,
+  ArtifactsRepo,
+} from "../../../src/types";
 
 /** The namespace the suite's binding is bound to, as `[[artifacts]]` binds production's. */
 export const NAMESPACE = "stratum";
@@ -38,23 +43,67 @@ export interface Simulator {
   /**
    * The same binding with each repo's `info().remote` in production form
    * ({@link productionRemote}), for code that only accepts production remotes.
+   * Refs read the way production reads them, and `listRefs` is answered; see
+   * {@link productionShaped}.
    */
   productionShaped: ArtifactsNamespace;
+  /**
+   * Repo handles opened through {@link Simulator.productionShaped} and how many
+   * of them were disposed. The simulator's own stubs cannot be disposed from
+   * Node (see README.md), so this count is how a missed dispose shows up.
+   */
+  handles: { opened: number; disposed: number };
+  /**
+   * Every line Miniflare logged in this run: its own log, and workerd's
+   * output (the Worker's console and the runtime's warnings), each prefixed
+   * with its level.
+   */
+  log(): readonly string[];
+  /**
+   * Has the Worker `console.warn` `marker` and waits until the line reaches
+   * {@link Simulator.log}: shows the log capture sees workerd's warnings.
+   */
+  warnThroughWorker(marker: string): Promise<void>;
   /** A new empty git work tree in the run's temporary directory. */
   workTree(label: string): Promise<WorkTree>;
   /** Stops workerd and the git backend and removes the run's temporary directory. */
   dispose(): Promise<void>;
 }
 
-const WORKER = `export default { fetch() { return new Response("artifacts simulator"); } };`;
+// `/warn?m=<marker>` writes a warning through the Worker's console, for
+// `warnThroughWorker`; anything else answers a fixed text.
+const WORKER = `export default {
+  fetch(request) {
+    const marker = new URL(request.url).searchParams.get("m");
+    if (marker) console.warn(marker);
+    return new Response("artifacts simulator");
+  },
+};`;
+
+/** Miniflare's log, kept in memory instead of printed. */
+class CapturedLog extends Log {
+  constructor(private readonly lines: string[]) {
+    super(LogLevel.DEBUG);
+  }
+  protected override log(message: string): void {
+    this.lines.push(message);
+  }
+}
 
 /** Starts the simulator. Takes a few seconds: workerd and the git backend start here. */
 export async function startSimulator(): Promise<Simulator> {
   const root = mkdtempSync(join(tmpdir(), "stratum-artifacts-sim-"));
+  const lines: string[] = [];
   const mf = new Miniflare({
     enableDevRegistry: false,
     telemetry: { enabled: false },
     logRequests: false,
+    log: new CapturedLog(lines),
+    // workerd's stdout and stderr: the Worker's console, and the runtime's own
+    // warnings (an RPC stub garbage-collected undisposed is one of them).
+    handleStructuredLogs: ({ level, message }) => {
+      lines.push(`[workerd ${level}] ${message}`);
+    },
     resourcePersistencePath: join(root, "state"),
     workers: [
       {
@@ -85,16 +134,51 @@ export async function startSimulator(): Promise<Simulator> {
   }
   const artifacts = bindings.ARTIFACTS as ArtifactsNamespace;
   let trees = 0;
+  const workTree = async (label: string) => {
+    const dir = join(root, "work", `${++trees}-${label}`);
+    mkdirSync(dir, { recursive: true });
+    const tree = new WorkTree(dir, root);
+    await tree.git(["init", "-q", "-b", "main"]);
+    return tree;
+  };
+  let refReader: Promise<WorkTree> | undefined;
+  // One read token per repo, minted on its first `listRefs`; the refs
+  // themselves are read afresh on every call, so a later push is seen.
+  const readAccess = new Map<string, Promise<{ remote: string; token: string }>>();
+  const advertised = async (name: string) => {
+    refReader ??= workTree("ls-remote");
+    let access = readAccess.get(name);
+    if (access === undefined) {
+      access = (async () => {
+        const repo = await artifacts.get(name);
+        try {
+          const [info, token] = await Promise.all([repo.info(), repo.createToken("read", 3600)]);
+          return { remote: info.remote, token: token.plaintext };
+        } finally {
+          disposeRpc(repo);
+        }
+      })();
+      readAccess.set(name, access);
+    }
+    const { remote, token } = await access;
+    return (await refReader).lsRemote(remote, token);
+  };
+  const handles = { opened: 0, disposed: 0 };
   return {
     artifacts,
-    productionShaped: productionShaped(artifacts),
-    async workTree(label) {
-      const dir = join(root, "work", `${++trees}-${label}`);
-      mkdirSync(dir, { recursive: true });
-      const tree = new WorkTree(dir, root);
-      await tree.git(["init", "-q", "-b", "main"]);
-      return tree;
+    productionShaped: productionShaped(artifacts, advertised, handles),
+    handles,
+    log: () => [...lines],
+    async warnThroughWorker(marker) {
+      const response = await mf.dispatchFetch(
+        `http://artifacts-sim.local/warn?m=${encodeURIComponent(marker)}`,
+      );
+      await response.text();
+      for (let tries = 0; tries < 100 && !lines.some((line) => line.includes(marker)); tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     },
+    workTree,
     async dispose() {
       try {
         await mf.dispose();
@@ -105,39 +189,130 @@ export async function startSimulator(): Promise<Simulator> {
   };
 }
 
+/** A ref form production's `log` and `readFile` read as not found (SI-356). */
+function productionRefusesRef(ref: string | undefined): boolean {
+  return ref !== undefined && (ref.trim() === "HEAD" || ref.trim().startsWith("refs/"));
+}
+
 /**
- * The binding, with each repo's `info().remote` reported in production form.
- * Only the calls the native diff makes are passed through, so a new call the
+ * The binding as production presents it to the read code:
+ *
+ * - each repo's `info().remote` is in production form ({@link productionRemote});
+ * - `log` and `readFile` read `HEAD`, `refs/heads/<name>` and `refs/tags/<name>`
+ *   as not found, as production does (SI-356). The simulator resolves them
+ *   itself, which would hide a caller that forgot `toArtifactsRef`;
+ * - `listRefs`, which the simulator lacks, is answered from the simulator's
+ *   own ref advertisement, read with real `git ls-remote`
+ *   (`advertised`), paged and sorted by full name as the binding documents.
+ *
+ * Only the calls the read code makes are passed through, so a new call the
  * code under test starts making shows up here as a missing method rather than
- * silently reaching the simulator unadapted.
+ * silently reaching the simulator unadapted. Every handle `get` opens, and
+ * every one disposed, is counted in `handles`.
  */
-function productionShaped(artifacts: ArtifactsNamespace): ArtifactsNamespace {
+function productionShaped(
+  artifacts: ArtifactsNamespace,
+  advertised: (name: string) => Promise<AdvertisedRef[]>,
+  handles: { opened: number; disposed: number },
+): ArtifactsNamespace {
   const unsupported = (method: string) => () => {
     throw new Error(`artifacts-sim: ${method} is not passed through the production-shaped binding`);
   };
+  // One simulator stub per repo, shared by every handle `get` gives out. Each
+  // stub reached from Node is a proxy whose every first method lookup is a
+  // synchronous round trip to workerd, and it cannot be disposed from Node
+  // anyway (see README.md); a fresh stub per handle made each read several
+  // times slower and gained nothing.
+  const stubs = new Map<string, Promise<ArtifactsRepo>>();
   return {
     create: unsupported("create"),
     list: unsupported("list"),
     delete: unsupported("delete"),
     import: unsupported("import"),
     async get(name) {
-      const repo = await artifacts.get(name);
+      let stub = stubs.get(name);
+      if (stub === undefined) {
+        stub = artifacts.get(name);
+        stubs.set(name, stub);
+        stub.catch(() => stubs.delete(name));
+      }
+      const repo = await stub;
+      handles.opened++;
       const shaped = {
         name,
         info: async () => ({ ...(await repo.info()), remote: productionRemote(name) }),
-        log: (opts?: Parameters<ArtifactsRepo["log"]>[0]) => repo.log(opts),
+        log: async (opts?: Parameters<ArtifactsRepo["log"]>[0]) =>
+          productionRefusesRef(opts?.ref) ? [] : repo.log(opts),
         readCommit: (hash: string) => repo.readCommit(hash),
         readTree: (hash: string) => repo.readTree(hash),
         readBlob: (hash: string) => repo.readBlob(hash),
+        readFile: async (args: { ref: string; path: string }) =>
+          productionRefusesRef(args.ref) ? null : repo.readFile(args),
+        listRefs: async (opts: { prefix?: string; limit?: number; cursor?: string } = {}) =>
+          listRefsPage(await advertised(name), opts),
       };
-      // Production code releases each stub when it is done (`disposeRpc`);
-      // pass that through to the simulator's stub.
+      // Production code releases each stub when it is done (`disposeRpc`):
+      // count it. The shared simulator stub is not released here; from Node
+      // that would be a no-op anyway.
       const dispose = (Symbol as unknown as { dispose?: symbol }).dispose;
       if (dispose !== undefined) {
-        Object.defineProperty(shaped, dispose, { value: () => disposeRpc(repo) });
+        Object.defineProperty(shaped, dispose, {
+          value: () => {
+            handles.disposed++;
+          },
+        });
       }
       return shaped as unknown as ArtifactsRepo;
     },
+  };
+}
+
+/** One ref as `git ls-remote` gives it, with its peeled commit for an annotated tag. */
+export interface AdvertisedRef {
+  name: string;
+  hash: string;
+  peeledHash?: string;
+}
+
+/**
+ * One `listRefs` page over `refs`, as the binding documents it: `prefix` must
+ * start with `refs/`, `limit` is 1 to 100, refs are sorted by full name, and
+ * `cursor` (here, the last name of the page) is set while more remain.
+ */
+function listRefsPage(
+  refs: AdvertisedRef[],
+  opts: { prefix?: string; limit?: number; cursor?: string },
+): ArtifactsListRefsResult {
+  const prefix = opts.prefix ?? "refs/";
+  const limit = opts.limit ?? 100;
+  if (!prefix.startsWith("refs/"))
+    throw new Error("artifacts-sim: listRefs prefix must start with refs/");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error("artifacts-sim: listRefs limit must be 1 to 100");
+  }
+  const matching = refs
+    .filter((ref) => ref.name.startsWith(prefix))
+    .filter((ref) => opts.cursor === undefined || ref.name > opts.cursor)
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const page = matching.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    head: null,
+    refs: page.map((ref): ArtifactsRef => {
+      const kind = ref.name.startsWith("refs/heads/")
+        ? "branch"
+        : ref.name.startsWith("refs/tags/")
+          ? "tag"
+          : "other";
+      return {
+        name: ref.name,
+        shortName: ref.name.replace(/^refs\/(heads|tags)\//, ""),
+        kind,
+        hash: ref.hash,
+        ...(kind === "tag" ? { peeledHash: ref.peeledHash ?? null } : {}),
+      };
+    }),
+    ...(matching.length > limit && last ? { cursor: last.name } : {}),
   };
 }
 
@@ -222,6 +397,33 @@ export class WorkTree {
 
   async head(): Promise<string> {
     return (await this.git(["rev-parse", "HEAD"])).trim();
+  }
+
+  /**
+   * The refs a simulator remote advertises (`git ls-remote`), each annotated
+   * tag with the commit it peels to. The token goes to git as in {@link push}.
+   */
+  async lsRemote(remote: string, token: string): Promise<AdvertisedRef[]> {
+    assertLocalRemote(remote);
+    const basic = Buffer.from(`x:${tokenSecret(token)}`).toString("base64");
+    const out = await this.git(["ls-remote", remote], {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.extraHeader",
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+    });
+    const refs = new Map<string, AdvertisedRef>();
+    const peeled = new Map<string, string>();
+    for (const line of out.split("\n")) {
+      const [hash, name] = line.split("\t");
+      if (!hash || !name?.startsWith("refs/")) continue;
+      if (name.endsWith("^{}")) peeled.set(name.slice(0, -3), hash);
+      else refs.set(name, { name, hash });
+    }
+    for (const [name, hash] of peeled) {
+      const ref = refs.get(name);
+      if (ref) ref.peeledHash = hash;
+    }
+    return [...refs.values()];
   }
 
   /**
