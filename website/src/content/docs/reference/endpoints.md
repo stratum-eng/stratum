@@ -2555,16 +2555,26 @@ the SCIM token or saving the same domains keeps it). See
 
 Any member can leave with `DELETE /api/orgs/:slug/members/<own user id>`, even
 when the org's second-factor policy or IP allowlist blocks them. The owner cannot leave
-(`409 OWNER_CANNOT_LEAVE`). Removing anyone else requires an org admin.
+(`409 OWNER_CANNOT_LEAVE`). Removing anyone else requires an org admin, and the
+owner can't be removed by anyone (`409 OWNER_CANNOT_BE_REMOVED`). The org's last
+admin can't leave or be removed either (`409 LAST_ORG_ADMIN`). A removed member
+also leaves every team of the org, so adding them back later gives them plain
+member access until they are put on a team again. A refused removal changes
+nothing.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
 `/api/orgs/{slug}/teams` — add and remove a member (by user id, or by username
 with `{ "username": "sam" }` and `DELETE /api/orgs/{slug}/members/by-username/sam`;
 an unknown username is `404 USER_NOT_FOUND`), change a member's role
 (`PATCH /api/orgs/{slug}/members/{uid}` with `{ "role": "admin" }`), create,
-list and delete a team, and add and remove a team's members. An org always
+list and delete a team, and add and remove a team's members. Only a member of
+the org can be added to one of its teams: anyone else, including an id no
+account has, is refused with `400 NOT_ORG_MEMBER`. An org always
 keeps at least one admin: making the last admin a member is refused with
-`409 LAST_ORG_ADMIN`, so make someone else an admin first. In the browser, org
+`409 LAST_ORG_ADMIN`, so make someone else an admin first. Only the owner can
+make themselves a member; another admin trying it gets
+`409 OWNER_CANNOT_BE_DEMOTED` (making the owner an admin again is open to any
+admin). In the browser, org
 admins add people by username and change roles on `/orgs/{slug}/members`, linked from **Settings** under
 Organizations. See the
 [OpenAPI specification](/reference/openapi/) for the exact routes and schemas.

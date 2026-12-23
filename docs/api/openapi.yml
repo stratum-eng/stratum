@@ -5929,8 +5929,9 @@ paths:
         `@sam`); exactly one is required (`400` otherwise). A username no
         account has answers `404 USER_NOT_FOUND`, which says nothing about any
         email. For an existing member this changes their role, and it can't
-        demote the org's last admin (`409 LAST_ORG_ADMIN`). To bring in someone
-        without an account, invite them by email.
+        demote the org's last admin (`409 LAST_ORG_ADMIN`), nor, for anyone but
+        the owner, the owner (`409 OWNER_CANNOT_BE_DEMOTED`). To bring in
+        someone without an account, invite them by email.
       requestBody:
         required: true
         content:
@@ -5968,6 +5969,13 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            A demotion of the org's last admin (code LAST_ORG_ADMIN), or of the
+            owner by another admin (code OWNER_CANNOT_BE_DEMOTED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -5987,8 +5995,10 @@ paths:
         Changes an existing member's role between `member` and `admin`. Team
         memberships are unchanged. Refused with `409 LAST_ORG_ADMIN` when it
         would leave the org with no admin; an admin may demote themselves only
-        while another admin remains. User credentials only (agent tokens get
-        401). Audited as `org.member.role_changed` with the old and new role.
+        while another admin remains. Only the owner can make themselves a
+        member: another admin gets `409 OWNER_CANNOT_BE_DEMOTED`. User
+        credentials only (agent tokens get 401). Audited as
+        `org.member.role_changed` with the old and new role.
       requestBody:
         required: true
         content:
@@ -6019,7 +6029,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The org's last admin (code LAST_ORG_ADMIN)
+          description: >-
+            The org's last admin (code LAST_ORG_ADMIN), or the owner demoted by
+            another admin (code OWNER_CANNOT_BE_DEMOTED)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -6030,7 +6042,10 @@ paths:
       description: >
         An org admin may remove any member. Any member may remove THEMSELVES
         (`{uid}` = own user id), and this is never blocked by the org's
-        second-factor policy. The owner cannot leave (`409 OWNER_CANNOT_LEAVE`).
+        second-factor policy. The owner cannot leave (`409 OWNER_CANNOT_LEAVE`)
+        or be removed (`409 OWNER_CANNOT_BE_REMOVED`), and the org's last admin
+        cannot leave or be removed (`409 LAST_ORG_ADMIN`). A removed member
+        also leaves every team of the org. A refused removal changes nothing.
       responses:
         "200":
           description: Member removed
@@ -6049,7 +6064,10 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The owner tried to leave (code OWNER_CANNOT_LEAVE)
+          description: >-
+            The owner tried to leave (code OWNER_CANNOT_LEAVE), an admin tried
+            to remove the owner (code OWNER_CANNOT_BE_REMOVED), or the removal
+            would leave the org with no admin (code LAST_ORG_ADMIN)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -6094,7 +6112,10 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The owner tried to leave (code OWNER_CANNOT_LEAVE)
+          description: >-
+            The owner tried to leave (code OWNER_CANNOT_LEAVE), an admin tried
+            to remove the owner (code OWNER_CANNOT_BE_REMOVED), or the removal
+            would leave the org with no admin (code LAST_ORG_ADMIN)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -6604,6 +6625,10 @@ paths:
       operationId: addTeamMember
       tags: [orgs]
       summary: Add a team member (admins only)
+      description: >-
+        Only a member of the team's org can be added. Anyone else, including an
+        id no account has, is refused with `400 NOT_ORG_MEMBER` and nothing is
+        written.
       requestBody:
         required: true
         content:

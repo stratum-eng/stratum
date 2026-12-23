@@ -15,7 +15,7 @@ import {
 } from "../storage/orgs";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import {
-  addTeamMember,
+  addOrgTeamMember,
   createTeam,
   deleteTeam,
   getTeam,
@@ -441,10 +441,21 @@ async function userByUsername(
 export const LAST_ADMIN_MESSAGE =
   "An organization needs at least one admin. Make someone else an admin first.";
 
+/** Said when another admin tries to make the org's owner a member. */
+export const OWNER_DEMOTION_MESSAGE = "Only the organization's owner can change their own role.";
+
+/** Said when a team add names someone who is not in the team's org. */
+export const NOT_ORG_MEMBER_MESSAGE =
+  "Only members of the organization can join its teams. Add them to the organization first.";
+
+/** Said when someone tries to remove the org's owner from it. */
+export const OWNER_REMOVAL_MESSAGE = "The organization's owner cannot be removed.";
+
 /**
  * Change a member's role through the last-admin guard, audit a real change,
  * and answer: 200 with the role, 404 for someone not in the org, 409 for the
- * org's last admin.
+ * org's last admin, and 409 when another admin tries to make the owner a
+ * member.
  */
 async function changeRole(
   c: Context<{ Bindings: Env }>,
@@ -453,7 +464,13 @@ async function changeRole(
 ): Promise<Response> {
   let outcome: Awaited<ReturnType<typeof setOrgMemberRole>>;
   try {
-    outcome = await setOrgMemberRole(c.env.DB, input.orgId, input.target, input.role);
+    outcome = await setOrgMemberRole(
+      c.env.DB,
+      input.orgId,
+      input.target,
+      input.role,
+      input.actorId,
+    );
   } catch (error) {
     logger.error(
       "Failed to change an org member's role",
@@ -468,6 +485,9 @@ async function changeRole(
   if (outcome === "not_member") return notFound("Member", input.target);
   if (outcome === "last_admin") {
     return c.json({ error: LAST_ADMIN_MESSAGE, code: "LAST_ORG_ADMIN" }, 409);
+  }
+  if (outcome === "owner") {
+    return c.json({ error: OWNER_DEMOTION_MESSAGE, code: "OWNER_CANNOT_BE_DEMOTED" }, 409);
   }
   if (outcome === "changed") {
     await recordAudit(c.env.DB, logger, {
@@ -565,7 +585,10 @@ app.delete("/:slug/members/by-username/:username", async (c) => {
  * Remove `target` from the org: the caller themselves (leaving), or anyone
  * when the caller is an org admin. Audited when it removed someone. The
  * invites `target` sent for this org and that are still unused are withdrawn
- * with the removal, each audited in the same batch (SI-274).
+ * with the removal, each audited in the same batch (SI-274), and their places
+ * on the org's teams go with it. The owner is never removed (409
+ * OWNER_CANNOT_LEAVE for themselves, OWNER_CANNOT_BE_REMOVED for anyone
+ * else), and neither is the org's last admin (409 LAST_ORG_ADMIN).
  */
 async function removeMember(
   c: Context<{ Bindings: Env }>,
@@ -601,6 +624,10 @@ async function removeMember(
       logger.warn("User not authorized to remove org member", { orgId: org.id, userId });
       return c.json({ error: "Forbidden" }, 403);
     }
+    // Checked after the admin check, so only an admin learns the answer.
+    if (uid === org.ownerId) {
+      return c.json({ error: OWNER_REMOVAL_MESSAGE, code: "OWNER_CANNOT_BE_REMOVED" }, 409);
+    }
   }
 
   const priorRole = await getOrgMemberRole(c.env.DB, logger, org.id, uid);
@@ -615,9 +642,16 @@ async function removeMember(
     logger.error("Failed to remove org member", removeResult.error, { orgId: org.id, userId: uid });
     return c.json({ error: "Failed to remove organization member" }, 500);
   }
+  const { outcome } = removeResult.data;
+  if (outcome === "owner") {
+    return c.json({ error: OWNER_REMOVAL_MESSAGE, code: "OWNER_CANNOT_BE_REMOVED" }, 409);
+  }
+  if (outcome === "last_admin") {
+    return c.json({ error: LAST_ADMIN_MESSAGE, code: "LAST_ORG_ADMIN" }, 409);
+  }
 
   // A DELETE for someone who was not a member changed nothing; don't record it.
-  if (!priorRole.success || priorRole.data !== null) {
+  if (outcome === "removed") {
     await recordAudit(c.env.DB, logger, {
       action: "org.member.removed",
       actorType: "user",
@@ -875,10 +909,15 @@ app.post("/:slug/teams/:id/members", async (c) => {
     return badRequest("userId is required");
   }
 
-  const addResult = await addTeamMember(c.env.DB, logger, id, body.userId);
+  // Only a member of the org can join its teams. The same answer whether or
+  // not such an account exists.
+  const addResult = await addOrgTeamMember(c.env.DB, logger, id, body.userId);
   if (!addResult.success) {
     logger.error("Failed to add team member", addResult.error, { teamId: id, userId: body.userId });
     return c.json({ error: "Failed to add team member" }, 500);
+  }
+  if (addResult.data === "not_org_member") {
+    return c.json({ error: NOT_ORG_MEMBER_MESSAGE, code: "NOT_ORG_MEMBER" }, 400);
   }
 
   await recordAudit(c.env.DB, logger, {

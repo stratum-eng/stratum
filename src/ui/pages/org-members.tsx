@@ -69,7 +69,8 @@ function noticeText(notice: OrgMembersNotice): string {
 /**
  * `GET /orgs/:slug/members` — an org admin sees who is in the org and changes
  * a member's role between member and admin (SI-247). The last admin can't be
- * made a member: someone else has to be made an admin first. Server-rendered
+ * made a member: someone else has to be made an admin first. Nor can the owner,
+ * by anyone but themselves. Server-rendered
  * with no script: each row's role is its own small form.
  */
 export const OrgMembersPage: FC<OrgMembersPageProps> = ({
@@ -163,6 +164,11 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({
             <tbody>
               {members.map((member) => {
                 const lastAdmin = member.role === "admin" && admins <= 1;
+                // Only the owner can make themselves a member.
+                const ownerLocked =
+                  member.role === "admin" &&
+                  member.userId === org.ownerId &&
+                  member.userId !== user.id;
                 return (
                   <tr key={member.userId}>
                     <td class="cell-primary">
@@ -174,6 +180,8 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({
                     <td data-label="Role">
                       {lastAdmin ? (
                         <span title="Make someone else an admin first">Admin (last admin)</span>
+                      ) : ownerLocked ? (
+                        <span title="Only the owner can change their own role">Admin</span>
                       ) : (
                         <form
                           method="post"

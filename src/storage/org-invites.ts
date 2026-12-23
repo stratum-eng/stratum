@@ -523,16 +523,29 @@ export interface SentInviteWithdrawalAudit {
  * insert and the withdrawing update share it, so they always name the same
  * invites.
  */
-function sentByPredicate(
-  invitedBy: string,
-  orgId: string | undefined,
-): { sql: string; values: string[] } {
-  const scoped = orgId !== undefined;
+function sentByPredicate(invitedBy: string, opts: SentByScope): { sql: string; values: string[] } {
+  const { orgId } = opts;
+  // With `onlyIfSenderLeft`, an invite is withdrawn only once its sender is
+  // no longer in its org, so a removal that was refused in the same batch
+  // leaves the sender's invites as they were.
+  const senderLeft = opts.onlyIfSenderLeft
+    ? `
+          AND NOT EXISTS (SELECT 1 FROM org_members m
+                           WHERE m.org_id = org_invites.org_id AND m.user_id = org_invites.invited_by)`
+    : "";
   return {
-    sql: `invited_by = ?${scoped ? " AND org_id = ?" : ""}
-          AND accepted_at IS NULL AND withdrawn_at IS NULL`,
-    values: scoped ? [invitedBy, orgId] : [invitedBy],
+    sql: `invited_by = ?${orgId !== undefined ? " AND org_id = ?" : ""}
+          AND accepted_at IS NULL AND withdrawn_at IS NULL${senderLeft}`,
+    values: orgId !== undefined ? [invitedBy, orgId] : [invitedBy],
   };
+}
+
+/** Which of one sender's invites the withdrawal statements cover. */
+export interface SentByScope {
+  /** Only this org's invites. */
+  orgId?: string;
+  /** Only invites whose sender is, by then, no longer in the invite's org. */
+  onlyIfSenderLeft?: boolean;
 }
 
 /**
@@ -552,11 +565,11 @@ function sentByPredicate(
 function auditWithdrawnInvitesSentByStatement(
   db: D1Database,
   invitedBy: string,
-  opts: { orgId?: string },
+  opts: SentByScope,
   audit: SentInviteWithdrawalAudit,
   now: Date = new Date(),
 ): D1PreparedStatement {
-  const where = sentByPredicate(invitedBy, opts.orgId);
+  const where = sentByPredicate(invitedBy, opts);
   const detail = Object.entries(audit.detail);
   return db
     .prepare(
@@ -586,10 +599,10 @@ function auditWithdrawnInvitesSentByStatement(
 function withdrawInvitesSentByStatement(
   db: D1Database,
   invitedBy: string,
-  opts: { orgId?: string } = {},
+  opts: SentByScope = {},
   now: Date = new Date(),
 ): D1PreparedStatement {
-  const where = sentByPredicate(invitedBy, opts.orgId);
+  const where = sentByPredicate(invitedBy, opts);
   return db
     .prepare(
       `UPDATE org_invites SET withdrawn_at = ?
@@ -607,7 +620,7 @@ function withdrawInvitesSentByStatement(
 export function withdrawInvitesSentByStatements(
   db: D1Database,
   invitedBy: string,
-  opts: { orgId?: string },
+  opts: SentByScope,
   audit: SentInviteWithdrawalAudit,
   now: Date = new Date(),
 ): [audit: D1PreparedStatement, withdraw: D1PreparedStatement] {
@@ -777,17 +790,30 @@ export async function joinOrgOnInvite(
   userId: string,
   now: Date = new Date(),
 ): Promise<InviteJoinOutcome> {
-  const result = await db
-    .prepare(
-      `INSERT INTO org_members (org_id, user_id, role, joined_at)
-       SELECT org_id, ?, role, ? FROM org_invites
-        WHERE id = ? AND accepted_user_id = ? AND withdrawn_at IS NULL
-          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
-       ON CONFLICT (org_id, user_id) DO NOTHING`,
-    )
-    .bind(userId, now.toISOString(), inviteId, userId)
-    .run();
-  if ((result.meta?.changes ?? 0) > 0) return "joined";
+  const [, result] = await db.batch([
+    // Team places left from an earlier membership don't come back with this
+    // one; see dropTeamPlacesOfNonMemberStatement.
+    db
+      .prepare(
+        `DELETE FROM team_members
+          WHERE user_id = ?
+            AND team_id IN (SELECT t.id FROM teams t JOIN org_invites i ON i.org_id = t.org_id
+                             WHERE i.id = ?)
+            AND NOT EXISTS (SELECT 1 FROM org_members m JOIN org_invites i ON i.org_id = m.org_id
+                             WHERE i.id = ? AND m.user_id = ?)`,
+      )
+      .bind(userId, inviteId, inviteId, userId),
+    db
+      .prepare(
+        `INSERT INTO org_members (org_id, user_id, role, joined_at)
+         SELECT org_id, ?, role, ? FROM org_invites
+          WHERE id = ? AND accepted_user_id = ? AND withdrawn_at IS NULL
+            AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
+         ON CONFLICT (org_id, user_id) DO NOTHING`,
+      )
+      .bind(userId, now.toISOString(), inviteId, userId),
+  ]);
+  if ((result?.meta?.changes ?? 0) > 0) return "joined";
   const member = await db
     .prepare(
       `SELECT 1 AS present FROM org_members

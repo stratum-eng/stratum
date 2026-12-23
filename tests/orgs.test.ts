@@ -45,7 +45,7 @@ vi.mock("../src/storage/teams", () => ({
   getTeam: vi.fn(),
   listTeams: vi.fn(),
   deleteTeam: vi.fn(),
-  addTeamMember: vi.fn(),
+  addOrgTeamMember: vi.fn(),
   removeTeamMember: vi.fn(),
   listTeamMembers: vi.fn(),
 }));
@@ -424,7 +424,7 @@ describe("DELETE /api/orgs/:slug/members/:uid", () => {
     });
     vi.mocked(removeOrgMember).mockResolvedValue({
       success: true,
-      data: { withdrawnInvites: [] },
+      data: { outcome: "removed", withdrawnInvites: [] },
     });
   });
 

@@ -500,6 +500,12 @@ describe("org admin routes (/api/orgs/:slug/*)", () => {
         "SELECT * FROM org_members WHERE user_id = 'usr_alice' AND org_id = (SELECT id FROM orgs WHERE slug = 'acme')",
       )
       .get() as Record<string, unknown>;
+    // A second admin, so alice is not the org's last admin, which can't leave.
+    raw
+      .prepare(
+        "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, 'usr_carol', 'admin', ?)",
+      )
+      .run(snapshot.org_id as string, "2026-01-01T00:00:00.000Z");
     try {
       const res = await call("/api/orgs/acme/members/usr_alice", {
         as: "session",
@@ -508,6 +514,9 @@ describe("org admin routes (/api/orgs/:slug/*)", () => {
       });
       expect(res.status).toBeLessThan(300);
     } finally {
+      raw
+        .prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = 'usr_carol'")
+        .run(snapshot.org_id as string);
       const cols = Object.keys(snapshot);
       raw
         .prepare(

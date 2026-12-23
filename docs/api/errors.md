@@ -144,6 +144,18 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `SSO_CONNECTION_NOT_ACTIVE` — `409`; `PUT /api/orgs/{slug}/security` asked to
   require single sign-on while the org's connection is not enabled with
   verified domains. `connection` says which: `none`, `unverified` or `disabled`
+- `OWNER_CANNOT_LEAVE` — `409`; an organization's owner asked to remove
+  themselves from it. The owner stays a member
+- `OWNER_CANNOT_BE_REMOVED` — `409`; an org admin asked to remove the
+  organization's owner from it. Nothing changed
+- `OWNER_CANNOT_BE_DEMOTED` — `409`; an org admin other than the owner asked
+  to make the organization's owner a member. Only the owner can change their
+  own role
+- `LAST_ORG_ADMIN` — `409`; making a member of an organization, or removing,
+  its last admin. Make someone else an admin first
+- `NOT_ORG_MEMBER` — `400`; adding someone to an organization's team who is not
+  a member of that organization (the same answer for an id no account has).
+  Add them to the organization first
 - `IP_ALLOWLIST_SELF_LOCKOUT` — `409`; `PUT /api/orgs/{slug}/security` would save
   an IP allowlist that excludes the caller's own address. Resend with
   `"allowSelfLockout": true` to save it anyway
