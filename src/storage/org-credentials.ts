@@ -154,6 +154,56 @@ function binds(orgId: string, id: string | undefined, limit: number): unknown[] 
   return id === undefined ? [orgId, orgId, limit] : [orgId, orgId, id, limit];
 }
 
+/** Where a page of a newest-first listing ends: the next page starts after this row. */
+interface PageEnd {
+  createdAt: string;
+  id: string;
+}
+
+/** Rows after `after` in `ORDER BY created_at DESC, id` order. */
+function afterFilter(alias: string, after: PageEnd | undefined): string {
+  return after === undefined
+    ? ""
+    : ` AND (${alias}.created_at < ? OR (${alias}.created_at = ? AND ${alias}.id > ?))`;
+}
+
+function afterBinds(after: PageEnd | undefined): unknown[] {
+  return after === undefined ? [] : [after.createdAt, after.createdAt, after.id];
+}
+
+/** How many pages a listing reads before it stops and reports itself truncated. */
+const MAX_LIVE_PAGES = 10;
+
+/**
+ * Read a newest-first listing page by page until `limit` rows pass `keep`
+ * (SI-442). Expiry is compared in JavaScript (see `isExpired`), so expired
+ * rows come back from SQL; reading on past them means they never fill the cap
+ * and push out a live credential. `truncated` means more kept rows exist than
+ * were returned, or the read stopped at `MAX_LIVE_PAGES` with rows left.
+ */
+async function readLive<R extends { id: string; created_at: string }>(
+  page: (after: PageEnd | undefined, size: number) => Promise<R[]>,
+  keep: (row: R) => boolean,
+  limit: number,
+): Promise<{ rows: R[]; truncated: boolean }> {
+  const kept: R[] = [];
+  let after: PageEnd | undefined;
+  for (let n = 0; n < MAX_LIVE_PAGES; n++) {
+    const rows = await page(after, limit + 1);
+    for (const row of rows) {
+      if (!keep(row)) continue;
+      kept.push(row);
+      if (kept.length > limit) return { rows: kept.slice(0, limit), truncated: true };
+    }
+    const last = rows[rows.length - 1];
+    if (rows.length <= limit || last === undefined) return { rows: kept, truncated: false };
+    after = { createdAt: last.created_at, id: last.id };
+  }
+  // Stopped at the page limit: truncated only if a row is left unread.
+  const rest = await page(after, 1);
+  return { rows: kept, truncated: rest.length > 0 };
+}
+
 /**
  * Read the credentials that reach org `orgId`, or, with `only`, the one
  * credential of that kind and id when it does (none otherwise: a credential
@@ -168,28 +218,48 @@ export async function readOrgCredentials(
   orgId: string,
   orgProjectIds: ReadonlySet<string>,
   only?: { kind: OrgCredentialKind; id: string },
+  rowLimit: number = ORG_CREDENTIALS_ROW_LIMIT,
 ): Promise<Result<OrgCredentialListing, AppError>> {
-  const limit = ORG_CREDENTIALS_ROW_LIMIT;
+  const limit = rowLimit;
   const wants = (kind: OrgCredentialKind) => only === undefined || only.kind === kind;
   const id = only?.id;
   // A legacy key is looked up by the account its id names; the fingerprint is
   // compared after, against the key the account holds now.
   const legacyOwner = only?.kind === "legacy_key" ? legacyKeyCredentialOwner(only.id) : undefined;
   try {
+    const projectIdsJson = JSON.stringify([...orgProjectIds]);
     const [tokens, agents, grants, legacyKeys] = await Promise.all([
       wants("api_token")
-        ? db
-            .prepare(
-              `${MEMBERS_CTE}
-               SELECT t.id, t.user_id, members.username, t.name, t.scope, t.created_at,
-                      t.last_used_at, t.expires_at, t.binding_kind, t.binding_id
-                 FROM api_tokens t JOIN members ON members.user_id = t.user_id
-                WHERE t.purpose = 'api' AND t.revoked_at IS NULL${idFilter("t.id", id)}
-                ORDER BY t.created_at DESC, t.id
-                LIMIT ?`,
-            )
-            .bind(...binds(orgId, id, limit + 1))
-            .all<TokenRow>()
+        ? readLive<TokenRow>(
+            (after, size) =>
+              db
+                .prepare(
+                  `${MEMBERS_CTE}
+                   SELECT t.id, t.user_id, members.username, t.name, t.scope, t.created_at,
+                          t.last_used_at, t.expires_at, t.binding_kind, t.binding_id
+                     FROM api_tokens t JOIN members ON members.user_id = t.user_id
+                    WHERE t.purpose = 'api' AND t.revoked_at IS NULL${idFilter("t.id", id)}
+                      AND ((t.binding_kind IS NULL AND t.binding_id IS NULL)
+                           OR (t.binding_kind = 'org' AND t.binding_id = ?)
+                           OR (t.binding_kind = 'project'
+                               AND t.binding_id IN (SELECT value FROM json_each(?))))${afterFilter("t", after)}
+                    ORDER BY t.created_at DESC, t.id
+                    LIMIT ?`,
+                )
+                .bind(
+                  orgId,
+                  orgId,
+                  ...(id === undefined ? [] : [id]),
+                  orgId,
+                  projectIdsJson,
+                  ...afterBinds(after),
+                  size,
+                )
+                .all<TokenRow>()
+                .then((r) => r.results ?? []),
+            (row) => !isExpired(row.expires_at),
+            limit,
+          )
         : null,
       wants("agent")
         ? db
@@ -205,21 +275,29 @@ export async function readOrgCredentials(
             .all<AgentRow>()
         : null,
       wants("oauth_grant")
-        ? db
-            .prepare(
-              `${MEMBERS_CTE}
-               SELECT t.id, t.user_id, members.username, c.client_name, t.scope, t.created_at,
-                      t.last_used_at, t.access_expires_at, t.refresh_expires_at,
-                      t.agent_id, a.name AS agent_name
-                 FROM oauth_tokens t JOIN members ON members.user_id = t.user_id
-                 JOIN oauth_clients c ON c.id = t.client_id
-                 LEFT JOIN agents a ON a.id = t.agent_id AND a.owner_id = t.user_id
-                WHERE t.revoked_at IS NULL${idFilter("t.id", id)}
-                ORDER BY t.created_at DESC, t.id
-                LIMIT ?`,
-            )
-            .bind(...binds(orgId, id, limit + 1))
-            .all<GrantRow>()
+        ? readLive<GrantRow>(
+            (after, size) =>
+              db
+                .prepare(
+                  `${MEMBERS_CTE}
+                   SELECT t.id, t.user_id, members.username, c.client_name, t.scope, t.created_at,
+                          t.last_used_at, t.access_expires_at, t.refresh_expires_at,
+                          t.agent_id, a.name AS agent_name
+                     FROM oauth_tokens t JOIN members ON members.user_id = t.user_id
+                     JOIN oauth_clients c ON c.id = t.client_id
+                     LEFT JOIN agents a ON a.id = t.agent_id AND a.owner_id = t.user_id
+                    WHERE t.revoked_at IS NULL${idFilter("t.id", id)}${afterFilter("t", after)}
+                    ORDER BY t.created_at DESC, t.id
+                    LIMIT ?`,
+                )
+                .bind(...binds(orgId, id, size).slice(0, -1), ...afterBinds(after), size)
+                .all<GrantRow>()
+                .then((r) => r.results ?? []),
+            (row) =>
+              !isExpired(laterOf(row.access_expires_at, row.refresh_expires_at)) &&
+              !(row.agent_id !== null && row.agent_name === null),
+            limit,
+          )
         : null,
       wants("legacy_key") && legacyOwner !== null
         ? db
@@ -236,7 +314,7 @@ export async function readOrgCredentials(
         : null,
     ]);
 
-    let truncated = false;
+    let truncated = tokens?.truncated === true || grants?.truncated === true;
     const capped = <T>(rows: T[] | undefined): T[] => {
       const all = rows ?? [];
       if (all.length > limit) truncated = true;
@@ -244,7 +322,7 @@ export async function readOrgCredentials(
     };
 
     const credentials: OrgCredential[] = [];
-    for (const row of capped(tokens?.results)) {
+    for (const row of tokens?.rows ?? []) {
       if (isExpired(row.expires_at)) continue;
       let reach: OrgCredentialReach;
       let limitedTo: OrgCredential["limitedTo"];
@@ -291,7 +369,7 @@ export async function readOrgCredentials(
         reach: "wider",
       });
     }
-    for (const row of capped(grants?.results)) {
+    for (const row of grants?.rows ?? []) {
       // A grant reaches the org until both its tokens have expired: an access
       // token issued before the refresh token ran out still works.
       const expiresAt = laterOf(row.access_expires_at, row.refresh_expires_at);
