@@ -333,6 +333,75 @@ describe("cutover:dry-run-setup arguments", () => {
     expect(outcome.output).not.toMatch(/curl/);
   });
 
+  describe("names from the staging names file (SI-444)", () => {
+    const LOCAL = "ops/cutover-staging.local.json";
+    const COMMITTED = "ops/cutover-staging.json";
+    const names = (repo: string, project = "@scratch/stratum-dry-run") =>
+      JSON.stringify({ stratumUrl: "https://staging.app.usestratum.dev", project, repo });
+    const placeholders = names("owner/scratch-repository", "@staging-namespace/scratch-project");
+    function depsWith(state: Fake, files: Record<string, string>): SetupDeps {
+      return {
+        gh: ghFor(state),
+        readWorkingFile: (path) =>
+          path === ".stratum/policy.yaml" ? POLICY : (files[path] ?? undefined),
+      };
+    }
+
+    it("takes the scratch repository and project from the local file when --scratch-repo is left out", () => {
+      const state = fake();
+      const outcome = runSetupCommand(
+        ["--staging-app-id", String(STAGING_APP)],
+        depsWith(state, { [LOCAL]: names(SCRATCH), [COMMITTED]: placeholders }),
+      );
+      expect(outcome.code, outcome.error ?? outcome.output).toBe(0);
+      expect(outcome.output).toContain(`for ${SCRATCH}, staging App ${STAGING_APP}`);
+      expect(outcome.output).toContain("/api/projects/@scratch/stratum-dry-run/import");
+      expect(writes(state)).toEqual([]);
+    });
+
+    it("keeps an explicit --scratch-repo over the file", () => {
+      const state = fake();
+      const outcome = runSetupCommand(
+        BASE,
+        depsWith(state, { [LOCAL]: names("acme-scratch/other-copy") }),
+      );
+      expect(outcome.output).toContain(`for ${SCRATCH},`);
+    });
+
+    const refused: Array<[string, Record<string, string>, RegExp]> = [
+      [
+        "the committed placeholders and no local file",
+        { [COMMITTED]: placeholders },
+        /placeholder/,
+      ],
+      [
+        "a local file naming production's repository",
+        { [LOCAL]: names(PRODUCTION_REPO), [COMMITTED]: placeholders },
+        /production/,
+      ],
+      [
+        "a local file with a token-like key",
+        {
+          [LOCAL]: JSON.stringify({ ...JSON.parse(names(SCRATCH)), token: TOKEN }),
+          [COMMITTED]: placeholders,
+        },
+        /names only/,
+      ],
+      ["no file at all", {}, /--scratch-repo/],
+    ];
+    it.each(refused)("refuses %s before any call", (_name, files, message) => {
+      const state = fake();
+      const outcome = runSetupCommand(
+        ["--staging-app-id", String(STAGING_APP)],
+        depsWith(state, files),
+      );
+      expect(outcome.code).toBe(2);
+      expect(outcome.error).toMatch(message);
+      expect(outcome.error).not.toContain(TOKEN);
+      expect(state.calls).toEqual([]);
+    });
+  });
+
   it("keeps a valid staging project", () => {
     const parsed = parseSetupArgs([...BASE, "--project", "@scratch/stratum-dry-run"]);
     if (!parsed.ok) throw new Error(parsed.message);

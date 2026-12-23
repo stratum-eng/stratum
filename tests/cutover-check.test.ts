@@ -6,6 +6,8 @@ import {
   blocksForcePushes,
   type CheckDeps,
   type CheckReport,
+  cronMatches,
+  cronTimesIn,
   cutoverLogRows,
   exitCodeFor,
   FORCE_PUSH_RULESET,
@@ -23,12 +25,18 @@ import {
   PRODUCTION_PROJECT,
   PRODUCTION_REPO,
   PRODUCTION_URL,
+  PROTECT_MAIN_BEFORE,
   parseArgs,
+  parseCron,
   parseGhInclude,
+  parseVariableList,
+  parseWindow,
+  REPO_VARIABLES_BEFORE,
   readToken,
   refPatternMatchesMain,
   resolveTarget,
   rulesetCoversMain,
+  rulesetDifferences,
   runChecks,
   STAGING_URL,
   sameName,
@@ -37,6 +45,7 @@ import {
   scratchPolicyEntries,
   type Target,
   updateRulesetIds,
+  workerCrons,
 } from "../scripts/cutover-check";
 import { fakeCredential } from "./helpers/fake-credential";
 
@@ -45,6 +54,8 @@ const MAIN = "a".repeat(40);
 const OLD = "b".repeat(40);
 const APP_ID = 4242;
 const CHANGE = "chg_0123abcd4567";
+/** Where the operator kept step 1's saved files, for the rolled-back check's messages. */
+const SAVED_DIR = "/home/operator/cutover";
 
 // This working tree's own files: production's policy and today's workflows.
 // fileURLToPath, not .pathname: a checkout path with a space stays a space.
@@ -75,6 +86,99 @@ const RUNBOOK_FIXTURE = [
   "## Gaps found while writing this",
   "",
 ].join("\n");
+const BREAK_GLASS_PATH = "docs/runbooks/break-glass-self-hosting.md";
+// The break-glass runbook as a fixture (SI-445): a status line until the first
+// rehearsal, then its rehearsal log table.
+const BREAK_GLASS_HEADER = [
+  "| Date | Operator | Project | Fix commit | Result | Notes / issue |",
+  "| --- | --- | --- | --- | --- | --- |",
+].join("\n");
+const BREAK_GLASS_STATUS =
+  "> **Status: not yet rehearsed.** The [rehearsal log](#rehearsal-log) is empty.";
+const BREAK_GLASS_ROW =
+  "| 2026-12-19 | jordan | @scratch/break-glass | 0123abcd | Pass | step 2 wording fixed |";
+function breakGlassRunbook(options: { status: boolean; rows: string[] }): string {
+  return [
+    "# Break-glass: when Stratum can't fix itself",
+    "",
+    ...(options.status ? [BREAK_GLASS_STATUS, ""] : []),
+    "## Rehearsal log",
+    "",
+    "Add a row for each rehearsal.",
+    "",
+    BREAK_GLASS_HEADER,
+    ...options.rows,
+    "",
+  ].join("\n");
+}
+/** The clock the checks read: Dec 23, 2026, noon UTC. */
+const NOW = Date.parse("2026-12-23T12:00:00.000Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DRILL_PATH = "/api/admin/restore/drill";
+/** A drill reply with one pass `daysAgo` days before NOW. */
+function drillReply(daysAgo: number | null, status = "passed", runsHere = true): Answer {
+  const passes =
+    daysAgo === null
+      ? []
+      : [
+          {
+            date: new Date(NOW - daysAgo * DAY_MS).toISOString(),
+            runTs: "2026-12-21T04:00:00.000Z",
+            status,
+            repos: [
+              {
+                projectId: "restore-drill-fixture",
+                path: "stratum.restore-drill-fixture",
+                fixture: true,
+                outcome: "verified",
+                verificationOk: true,
+                refsChecked: 4,
+                mismatches: 0,
+              },
+            ],
+            pinnedMissing: [],
+          },
+        ];
+  return [200, { drill: { runsHere, schedule: "Mondays", passes } }];
+}
+interface Person {
+  username: string;
+  access?: "admin" | "write";
+  self?: boolean;
+  kind?: string;
+  meetsSignInRules?: boolean;
+  secondFactor?: string;
+  missing?: string[];
+}
+/** The project's approvers reply (SI-445), with the org's rules. */
+function approversReply(
+  people: Person[],
+  rules: Record<string, boolean> = {
+    requireSecondFactor: true,
+    requireSso: false,
+    ipAllowlist: false,
+  },
+): Answer {
+  return [
+    200,
+    {
+      approvers: {
+        rules,
+        people: people.map((person) => ({
+          access: "write",
+          self: false,
+          kind: "person",
+          meetsSignInRules: true,
+          secondFactor: "passkey",
+          missing: [],
+          ...person,
+        })),
+      },
+    },
+  ];
+}
+const OPERATOR: Person = { username: "jordan", access: "admin", self: true };
+const MAINTAINER: Person = { username: "sam", access: "write" };
 
 // ---------------------------------------------------------------------------
 // A fake GitHub and Stratum
@@ -86,6 +190,8 @@ interface World {
   stratum: Record<string, Answer>;
   files: Record<string, string | undefined>;
   workflowFiles: string[];
+  /** Step 1's saved files, by name, for the rolled-back check (SI-446). */
+  saved?: Record<string, string | undefined>;
 }
 
 function stagingTarget(): Target {
@@ -214,6 +320,12 @@ function world(target: Target): World {
         },
       ],
       [`${repo}/commits/main`]: [200, { sha: MAIN }],
+      // The off switches the cutover window reads (SI-447): on until step 1.
+      [`${repo}/actions/variables/RELEASE_AUTOPILOT`]: [
+        200,
+        { name: "RELEASE_AUTOPILOT", value: "on" },
+      ],
+      [`${repo}/actions/variables/WORKSHOP`]: [200, { name: "WORKSHOP", value: "on" }],
       // In a dry run, production's own CI - Main Branch run (the deploy box's).
       ...(target.production
         ? {}
@@ -259,11 +371,37 @@ function world(target: Target): World {
       ],
       [`${project}/merge-freeze`]: [200, { frozen: false, reason: null, frozenBy: null }],
       [`${project}/mirror`]: [200, { mirror: null }],
+      [`${project}/approvers`]: approversReply([OPERATOR, MAINTAINER]),
+      [DRILL_PATH]: drillReply(3),
+      // The operator's own token (SI-448): a person's, read_write, a week left.
+      "/api/users/me": [
+        200,
+        {
+          id: "usr_jordan",
+          username: "jordan",
+          actingAs: "user",
+          orgs: [{ slug: target.namespace.slice(1), role: "admin" }],
+          credential: {
+            kind: "api_token",
+            scope: "read_write",
+            expiresAt: new Date(NOW + 7 * DAY_MS).toISOString(),
+            binding: "unbound",
+          },
+        },
+      ],
+      [`/api/orgs/${target.namespace.slice(1)}/security`]: [
+        200,
+        { requireSecondFactor: true, ipAllowlist: [], maxTokenLifetimeDays: null },
+      ],
     },
     files: {
       ".stratum/policy.yaml": POLICY,
       [RUNBOOK_PATH]: RUNBOOK_FIXTURE,
+      [BREAK_GLASS_PATH]: breakGlassRunbook({ status: false, rows: [BREAK_GLASS_ROW] }),
       ...Object.fromEntries(WORKFLOW_FILES.map((path) => [path, workingFile(path)])),
+      // The Worker's crons and Dependabot's schedule (SI-447), read only.
+      "wrangler.toml": workingFile("wrangler.toml"),
+      ".github/dependabot.yml": workingFile(".github/dependabot.yml"),
     },
     workflowFiles: [...WORKFLOW_FILES],
   };
@@ -299,7 +437,10 @@ function deps(w: World, calls: Calls, extra: Partial<CheckDeps> = {}): CheckDeps
     },
     readWorkingFile: (path) => w.files[path],
     listWorkflowFiles: () => w.workflowFiles,
+    readSavedFile: (name) => w.saved?.[name],
+    savedDir: SAVED_DIR,
     token: TOKEN,
+    now: () => NOW,
     ...extra,
   };
 }
@@ -1218,6 +1359,212 @@ describe("preflight", () => {
   });
 });
 
+describe("preflight: second maintainer, restore drill and break-glass rehearsal (SI-445)", () => {
+  const result = (report: CheckReport, check: string) =>
+    report.results.find((r) => r.check === check);
+  const approversPath = (target: Target) =>
+    `/api/projects/${target.namespace}/${target.slug}/approvers`;
+
+  it("passes a second maintainer who meets the org's sign-in rules, by username", async () => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const { report, calls } = await run("preflight", target, world(target));
+      expect(result(report, "Second maintainer")).toMatchObject({
+        status: "pass",
+        detail: expect.stringContaining("@sam"),
+        source: "Who must be present",
+      });
+      expect(result(report, "Second maintainer")?.detail).not.toContain("@jordan");
+      // Read from the instance being checked, with the token, by GET only.
+      const read = calls.fetch.find((call) => call.url.endsWith(approversPath(target)));
+      expect(read).toMatchObject({ method: "GET", auth: `Bearer ${TOKEN}` });
+      expect(read?.url.startsWith(target.stratumUrl)).toBe(true);
+    }
+  });
+
+  it("names every maintainer who can approve, and the org's network rule", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    w.stratum[approversPath(target)] = approversReply(
+      [OPERATOR, MAINTAINER, { username: "ana", access: "admin", secondFactor: "single sign-on" }],
+      { requireSecondFactor: true, requireSso: true, ipAllowlist: true },
+    );
+    const { report } = await run("preflight", target, w);
+    const line = result(report, "Second maintainer");
+    expect(line?.status).toBe("pass");
+    expect(line?.detail).toMatch(/@sam/);
+    expect(line?.detail).toMatch(/@ana/);
+    expect(line?.detail).toMatch(/allowed networks/);
+  });
+
+  type Case = [string, Answer, RegExp];
+  const failing: Case[] = [
+    ["only the operator", approversReply([OPERATOR]), /no one but you \(@jordan\)/],
+    [
+      "only an agent",
+      approversReply([OPERATOR, { username: "release-bot", kind: "agent" }]),
+      /no one but you \(@jordan\).*an agent cannot approve: @release-bot/,
+    ],
+    [
+      "a maintainer without the second factor the org requires",
+      approversReply([
+        OPERATOR,
+        {
+          username: "sam",
+          meetsSignInRules: false,
+          secondFactor: "none",
+          missing: ["a passkey (the org requires a second factor)"],
+        },
+      ]),
+      /@sam lacks a passkey \(the org requires a second factor\)/,
+    ],
+    [
+      "a maintainer the reply does not say meets the rules",
+      approversReply([OPERATOR, { username: "sam", meetsSignInRules: undefined }]),
+      /@sam lacks/,
+    ],
+    [
+      "an unreadable list",
+      [403, { code: "FORBIDDEN", message: "Project access denied" }],
+      /could not read the project's maintainers: HTTP 403/,
+    ],
+  ];
+  it.each(failing)("fails with %s", async (_name, answer, message) => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const w = world(target);
+      w.stratum[approversPath(target)] = answer;
+      const { report } = await run("preflight", target, w);
+      expect(result(report, "Second maintainer")).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("leaves the second maintainer by hand when no one listed can approve and the list is cut short", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    const reply = approversReply([OPERATOR]);
+    (reply[1] as { approvers: Record<string, unknown> }).approvers.truncated = true;
+    w.stratum[approversPath(target)] = reply;
+    const { report } = await run("preflight", target, w);
+    expect(result(report, "Second maintainer")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/the list is cut short/),
+    });
+  });
+
+  it("passes production's restore drill box on a pass 3 days old, with its date", async () => {
+    const target = productionTarget();
+    const { report, calls } = await run("preflight", target, world(target));
+    expect(result(report, "Restore drill")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining("2026-12-20"),
+    });
+    const read = calls.fetch.find((call) => call.url === `${PRODUCTION_URL}${DRILL_PATH}`);
+    expect(read).toMatchObject({ method: "GET", auth: `Bearer ${TOKEN}` });
+  });
+
+  it("fails production's restore drill box on a pass 20 days old, or none", async () => {
+    const target = productionTarget();
+    const cases: Array<[Answer, RegExp]> = [
+      [drillReply(20), /last pass 2026-12-03/],
+      [drillReply(2, "failed"), /last pass none/],
+      [drillReply(null), /last pass none/],
+      // Dated tomorrow: a pass that hasn't happened yet.
+      [drillReply(-1), /dated 2026-12-24.*after now: check the instance's clock/],
+    ];
+    for (const [answer, message] of cases) {
+      const w = world(target);
+      w.stratum[DRILL_PATH] = answer;
+      const { report } = await run("preflight", target, w);
+      expect(result(report, "Restore drill")).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("leaves the drill box by hand where it can't be read, never a pass", async () => {
+    const target = productionTarget();
+    const cases: Array<[Answer, RegExp]> = [
+      // Drills run on staging only: production keeps none.
+      [drillReply(null, "passed", false), /drills run on staging only/],
+      [[403, { error: "Administrator access required" }], /HTTP 403/],
+    ];
+    for (const [answer, message] of cases) {
+      const w = world(target);
+      w.stratum[DRILL_PATH] = answer;
+      const { report } = await run("preflight", target, w);
+      expect(result(report, "Restore drill")).toMatchObject({
+        status: "by hand",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("keeps the drill box informational in a dry run", async () => {
+    const target = stagingTarget();
+    const recent = await run("preflight", target, world(target));
+    expect(result(recent.report, "Restore drill")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining("2026-12-20"),
+    });
+    const w = world(target);
+    w.stratum[DRILL_PATH] = drillReply(20);
+    const { report } = await run("preflight", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(result(report, "Restore drill")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/last pass 2026-12-03/),
+    });
+  });
+
+  it("passes the break-glass box on a rehearsal row, and fails an empty log", async () => {
+    const target = productionTarget();
+    const { report } = await run("preflight", target, world(target));
+    expect(result(report, "Break-glass rehearsal")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining("2026-12-19"),
+    });
+    const cases: Array<[string | undefined, RegExp]> = [
+      [breakGlassRunbook({ status: true, rows: [] }), /no row in its rehearsal log/],
+      [breakGlassRunbook({ status: false, rows: [] }), /no row in its rehearsal log/],
+      [
+        breakGlassRunbook({ status: true, rows: [BREAK_GLASS_ROW] }),
+        /still says it is not yet rehearsed/,
+      ],
+      [undefined, /no docs\/runbooks\/break-glass-self-hosting\.md/],
+    ];
+    for (const [file, message] of cases) {
+      const w = world(target);
+      w.files[BREAK_GLASS_PATH] = file;
+      const { report: failed } = await run("preflight", target, w);
+      expect(result(failed, "Break-glass rehearsal")).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("keeps the break-glass box informational in a dry run", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    w.files[BREAK_GLASS_PATH] = breakGlassRunbook({ status: true, rows: [] });
+    const { report } = await run("preflight", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(result(report, "Break-glass rehearsal")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/no row in its rehearsal log/),
+    });
+  });
+
+  it("reads this checkout's real break-glass runbook", async () => {
+    const text = workingFile(BREAK_GLASS_PATH) as string;
+    expect(text).toContain("## Rehearsal log");
+    expect(text).toContain("| Date | Operator | Project | Fix commit | Result | Notes / issue |");
+  });
+});
+
 describe("the cutover log", () => {
   it("has a column for the staging project and scratch repository", () => {
     // The real runbook: its table header only, since its rows change as runs are recorded.
@@ -2117,5 +2464,968 @@ describe("step checks", () => {
     };
     const report = await runChecks("step-2", target, d);
     expect(failures(report)[0]).toMatch(/request failed: getaddrinfo ENOTFOUND/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// rolled-back: the whole cutover's rollback left the project in layer mode (SI-446)
+// ---------------------------------------------------------------------------
+
+describe("rolled-back (SI-446)", () => {
+  const SAVED_VARIABLES = [
+    "RELEASE_AUTOPILOT\ton\t2026-12-01T10:00:00Z",
+    "WORKSHOP\ton\t2026-12-02T10:00:00Z",
+    "CVE_SCAN\ton\t2026-11-30T10:00:00Z",
+    "",
+  ].join("\n");
+  const LIVE_VARIABLES = [
+    { name: "CVE_SCAN", value: "on" },
+    { name: "RELEASE_AUTOPILOT", value: "on" },
+    { name: "WORKSHOP", value: "on" },
+  ];
+
+  /** The state a complete rollback leaves, with step 1's saved files beside it. */
+  function rolledBackWorld(target: Target): World {
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const project = `/api/projects/${target.namespace}/${target.slug}`;
+    w.stratum[`${project}/mirror`] = [
+      200,
+      {
+        mirror: {
+          repo: target.repo,
+          enabled: false,
+          state: "ok",
+          pending: false,
+          lastPushedSha: MAIN,
+          acceptPullRequests: true,
+          requireContributorAgreement: true,
+        },
+      },
+    ];
+    w.stratum[`${project}/changes?status=external&limit=500`] = [200, { changes: [] }];
+    w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+      200,
+      { total_count: LIVE_VARIABLES.length, variables: LIVE_VARIABLES },
+    ];
+    // What `gh api repos/$REPO/rulesets/$RULESET_ID > protect-main-before.json`
+    // kept: GitHub's whole answer, links and all.
+    const saved = {
+      ...protectMain(),
+      source_type: "Repository",
+      source: target.repo,
+      _links: { self: { href: `https://api.github.com/${repo}/rulesets/1` } },
+    };
+    w.saved = {
+      [PROTECT_MAIN_BEFORE]: `${JSON.stringify(saved, null, 2)}\n`,
+      [REPO_VARIABLES_BEFORE]: SAVED_VARIABLES,
+    };
+    return w;
+  }
+
+  it("needs the token and takes --saved-dir, which no other point takes", () => {
+    expect(needsToken("rolled-back")).toBe(true);
+    const base = [
+      "--project",
+      "@scratch/stratum-dry-run",
+      "--repo",
+      "acme-scratch/stratum-copy",
+      "--stratum-url",
+      STAGING_URL,
+    ];
+    expect(parseArgs(["rolled-back", ...base, "--saved-dir", "/home/operator/cutover"])).toEqual({
+      ok: true,
+      value: expect.objectContaining({ point: "rolled-back", savedDir: "/home/operator/cutover" }),
+    });
+    const refused = parseArgs(["step-1", ...base, "--saved-dir", "/tmp"]);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.message).toMatch(/--saved-dir is only for rolled-back/);
+  });
+
+  it("passes a complete rollback, reading only, in a dry run and in production", async () => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const { report, calls, text } = await run("rolled-back", target, rolledBackWorld(target));
+      expect(failures(report)).toEqual([]);
+      expect(calls.unknown).toEqual([]);
+      expect(exitCodeFor(report.results)).toBe(0);
+      const status = (check: string) => report.results.find((r) => r.check === check)?.status;
+      for (const check of [
+        "Push mirror disabled",
+        "Mirror's last push",
+        "Merge freeze",
+        "Protect Main matches protect-main-before.json",
+        "Block force pushes on main ruleset",
+        "Variable RELEASE_AUTOPILOT",
+        "Variable WORKSHOP",
+        "Other repository variables",
+        "CI - Main Branch workflow",
+        "Release Autopilot workflow",
+        "Sync hasUpdates",
+        "External changes",
+      ]) {
+        expect(status(check), check).toBe("pass");
+      }
+      expect(text).toMatch(/^\[pass\] {4}Variable RELEASE_AUTOPILOT: "on", as saved/m);
+    }
+  });
+
+  type Breakage = [string, (w: World, repo: string, project: string) => void, string];
+  const breakages: Breakage[] = [
+    [
+      "the mirror still on",
+      (w, _repo, project) => {
+        const mirror = (w.stratum[`${project}/mirror`] as Answer)[1] as {
+          mirror: Record<string, unknown>;
+        };
+        mirror.mirror.enabled = true;
+      },
+      "Push mirror disabled: still enabled, so the project is still in forge mode: step 5's rollback disables it",
+    ],
+    [
+      "the mirror behind Stratum's main",
+      (w, _repo, project) => {
+        const mirror = (w.stratum[`${project}/mirror`] as Answer)[1] as {
+          mirror: Record<string, unknown>;
+        };
+        mirror.mirror.lastPushedSha = OLD;
+        w.github[`${_repo}/compare/${MAIN}...main`] = [200, { status: "behind" }];
+      },
+      "Mirror's last push: GitHub's main lacks commits on Stratum's main aaaaaaaaaaaa (behind): push them before GitHub merges again",
+    ],
+    [
+      "Block force pushes on main with an update rule added",
+      (w, repo) => {
+        w.github[`${repo}/rulesets/2`] = [
+          200,
+          {
+            id: 2,
+            ...forcePushRuleset(),
+            rules: [{ type: "non_fast_forward" }, { type: "update" }],
+          },
+        ];
+      },
+      'Block force pushes on main ruleset: enforcement "active", rules [non_fast_forward, update], 0 bypass actors, applies to main',
+    ],
+    [
+      "the freeze left on",
+      (w, _repo, project) => {
+        w.stratum[`${project}/merge-freeze`] = [
+          200,
+          { frozen: true, frozenBy: "jordan", frozenAt: "2026-12-28T16:00:00Z" },
+        ];
+      },
+      "Merge freeze: frozen by jordan at 2026-12-28T16:00:00Z; expected open",
+    ],
+    [
+      "Protect Main still locked to the App",
+      (w, repo) => {
+        w.github[`${repo}/rulesets/1`] = [
+          200,
+          protectMain({
+            bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+            rules: [
+              ...(protectMain().rules as unknown[]),
+              { type: "update", parameters: { update_allows_fetch_and_merge: false } },
+            ],
+          }),
+        ];
+      },
+      `Protect Main matches protect-main-before.json: rules: on GitHub but not saved: update; bypass_actors: saved [], on GitHub [{"actor_id":${APP_ID},"actor_type":"Integration","bypass_mode":"always"}]`,
+    ],
+    [
+      "a variable left off",
+      (w, repo) => {
+        w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+          200,
+          {
+            total_count: 3,
+            variables: [
+              { name: "CVE_SCAN", value: "on" },
+              { name: "RELEASE_AUTOPILOT", value: "on" },
+              { name: "WORKSHOP", value: "off" },
+            ],
+          },
+        ];
+      },
+      'Variable WORKSHOP: "off", saved "on": gh variable set WORKSHOP --body VALUE -R "$REPO" with the saved value',
+    ],
+    [
+      "an open external change",
+      (w, _repo, project) => {
+        w.stratum[`${project}/changes?status=external&limit=500`] = [
+          200,
+          { changes: [{ id: "chg_external1", status: "external" }] },
+        ];
+      },
+      "External changes: chg_external1 still open: reject each on its change page (its pull request stays open on GitHub)",
+    ],
+  ];
+
+  it.each(breakages)("fails with its own line: %s", async (_name, breakIt, line) => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    breakIt(
+      w,
+      `repos/${target.owner}/${target.name}`,
+      `/api/projects/${target.namespace}/${target.slug}`,
+    );
+    const { report } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([line]);
+    expect(exitCodeFor(report.results)).toBe(1);
+  });
+
+  it("fails a variable set now that was not set before, or gone now, and names other variables", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.saved = {
+      ...w.saved,
+      [REPO_VARIABLES_BEFORE]:
+        "WORKSHOP\ton\t2026-12-02T10:00:00Z\nCVE_SCAN\ton\t2026-11-30T10:00:00Z\n",
+    };
+    w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+      200,
+      { total_count: 1, variables: [{ name: "RELEASE_AUTOPILOT", value: "off" }] },
+    ];
+    expect(failures((await run("rolled-back", target, w)).report)).toEqual([
+      'Variable RELEASE_AUTOPILOT: "off", not set before: gh variable delete RELEASE_AUTOPILOT -R "$REPO"',
+      'Variable WORKSHOP: not set, saved "on": gh variable set WORKSHOP --body VALUE -R "$REPO" with the saved value',
+      'Other repository variables: CVE_SCAN not set, saved "on"',
+    ]);
+  });
+
+  it("reads every page of the repository's variables", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const many = Array.from({ length: 30 }, (_, i) => ({ name: `V${i}`, value: String(i) }));
+    w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+      200,
+      { total_count: 33, variables: many },
+    ];
+    w.github[`${repo}/actions/variables?per_page=30&page=2`] = [
+      200,
+      { total_count: 33, variables: LIVE_VARIABLES },
+    ];
+    w.saved = {
+      ...w.saved,
+      [REPO_VARIABLES_BEFORE]: [
+        ...many.map((v) => `${v.name}\t${v.value}\t2026-12-01T10:00:00Z`),
+        SAVED_VARIABLES,
+      ].join("\n"),
+    };
+    const { report, calls } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(calls.unknown).toEqual([]);
+  });
+
+  it("passes the mirror's last push once GitHub merged again and Stratum synced it", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const mirror = (
+      w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] as Answer
+    )[1] as {
+      mirror: Record<string, unknown>;
+    };
+    mirror.mirror.lastPushedSha = OLD;
+    w.github[`${repo}/compare/${MAIN}...main`] = [200, { status: "ahead" }];
+    const { report, calls } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(report.results.find((r) => r.check === "Mirror's last push")).toMatchObject({
+      status: "pass",
+    });
+    expect(calls.unknown).toEqual([]);
+  });
+
+  it("fails the mirror's last push when GitHub doesn't have Stratum's main at all", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const mirror = (
+      w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] as Answer
+    )[1] as {
+      mirror: Record<string, unknown>;
+    };
+    mirror.mirror.lastPushedSha = OLD;
+    const { report } = await run("rolled-back", target, w);
+    expect(report.results.find((r) => r.check === "Mirror's last push")).toMatchObject({
+      status: "fail",
+    });
+  });
+
+  it("fails the variables rather than compare a list GitHub hasn't finished", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    for (let page = 1; page <= 17; page++) {
+      w.github[`${repo}/actions/variables?per_page=30&page=${page}`] = [
+        200,
+        {
+          variables: Array.from({ length: 30 }, (_, i) => ({
+            name: `V${page}_${i}`,
+            value: "x",
+          })),
+        },
+      ];
+    }
+    const { report, calls } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([
+      "Repository variables: GitHub still had variables after 17 pages of 30, more than a repository can hold: compare them by hand",
+    ]);
+    expect(calls.unknown).toEqual([]);
+  });
+
+  it("fails each missing saved file with where step 1 saves it", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    w.saved = {};
+    const { report } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([
+      `Protect Main matches protect-main-before.json: protect-main-before.json is not in ${SAVED_DIR}. Step 1, item 3 saves it in the directory it ran in (gh api "repos/$REPO/rulesets/$RULESET_ID" > protect-main-before.json): run this from there, or pass --saved-dir`,
+      `Repository variables: repo-variables-before.txt is not in ${SAVED_DIR}. Step 1, item 3 saves it in the directory it ran in (gh variable list -R "$REPO" > repo-variables-before.txt): run this from there, or pass --saved-dir`,
+    ]);
+  });
+
+  it("fails saved files it can't read, rather than passing them", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    w.saved = {
+      [PROTECT_MAIN_BEFORE]: "not json",
+      [REPO_VARIABLES_BEFORE]: "NAME   VALUE   UPDATED\nWORKSHOP   on   about 1 day ago\n",
+    };
+    const lines = failures((await run("rolled-back", target, w)).report);
+    expect(lines[0]).toMatch(
+      /^Protect Main matches protect-main-before\.json: protect-main-before\.json is not a ruleset in JSON/,
+    );
+    expect(lines[1]).toMatch(
+      /^Repository variables: repo-variables-before\.txt lines 1, 2 have no tab between name and value/,
+    );
+    expect(lines).toHaveLength(2);
+  });
+
+  it("allows the sync's one true answer for Stratum's own main (gap 16), as a to do", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const project = `/api/projects/${target.namespace}/${target.slug}`;
+    w.stratum[`${project}/sync/status`] = [
+      200,
+      { lastSyncStatus: "success", hasUpdates: true, commitsBehind: 1, latestCommit: MAIN },
+    ];
+    const once = await run("rolled-back", target, w);
+    expect(failures(once.report)).toEqual([]);
+    expect(once.report.results.find((r) => r.check === "Sync hasUpdates")).toMatchObject({
+      status: "to do",
+      detail: expect.stringMatching(/gap 16.*sync again/),
+    });
+    w.stratum[`${project}/sync/status`] = [
+      200,
+      { lastSyncStatus: "success", hasUpdates: true, commitsBehind: 3, latestCommit: OLD },
+    ];
+    expect(failures((await run("rolled-back", target, w)).report)).toEqual([
+      "Sync hasUpdates: true, 3 commits behind, latest bbbbbbbbbbbb; GitHub has commits Stratum lacks: sync until it answers false and find out where they came from",
+    ]);
+  });
+
+  it("fails a missing force-push ruleset: step 4's rollback leaves it in place", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/rulesets?per_page=100`] = [200, [{ id: 1, name: "Protect Main" }]];
+    expect(failures((await run("rolled-back", target, w)).report)).toEqual([
+      `Block force pushes on main ruleset: not found: step 4's rollback leaves it in place. Create it with an empty bypass list, as ${RUNBOOK_PATH}, step 4, item 2 says`,
+    ]);
+  });
+
+  it("leaves a bypass list GitHub doesn't show to a person, never a pass", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const { bypass_actors: _unseen, ...live } = protectMain();
+    w.github[`${repo}/rulesets/1`] = [200, live];
+    const { report } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(
+      report.results.find((r) => r.check === "Protect Main matches protect-main-before.json"),
+    ).toMatchObject({ status: "by hand", detail: expect.stringMatching(/bypass_actors/) });
+  });
+});
+
+describe("rulesetDifferences and parseVariableList (SI-446)", () => {
+  it("compares the fields step 1's rollback puts back, rules in any order", () => {
+    const saved = protectMain();
+    const live = protectMain({ rules: [...(saved.rules as unknown[])].reverse(), id: 9 });
+    expect(rulesetDifferences(saved, live)).toEqual({ differences: [], unseen: [] });
+    const changed = protectMain({
+      enforcement: "disabled",
+      conditions: { ref_name: { include: ["refs/heads/main"], exclude: [] } },
+      rules: [{ type: "deletion" }, { type: "pull_request", parameters: { x: 1 } }],
+    });
+    expect(rulesetDifferences(saved, changed).differences).toEqual([
+      'enforcement: saved "active", on GitHub "disabled"',
+      'conditions: saved null, on GitHub {"ref_name":{"exclude":[],"include":["refs/heads/main"]}}',
+      "rules: on GitHub but not saved: pull_request; saved but not on GitHub: pull_request, required_status_checks",
+    ]);
+  });
+
+  it("reads gh variable list's tab-separated output, and names lines it can't read", () => {
+    expect(parseVariableList("A\t1\t2026-12-01\nb_two\tx y\t2026-12-01\n\n")).toEqual({
+      variables: new Map([
+        ["A", "1"],
+        ["B_TWO", "x y"],
+      ]),
+      unreadable: [],
+    });
+    expect(parseVariableList("").variables.size).toBe(0);
+    expect(parseVariableList("NAME  VALUE\nOK\t1\n").unreadable).toEqual([1]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// preflight --window: scheduled jobs that fire during the cutover (SI-447)
+// ---------------------------------------------------------------------------
+
+describe("cron expressions (SI-447)", () => {
+  const at = (iso: string) => new Date(iso);
+  const spec = (expr: string) => {
+    const parsed = parseCron(expr);
+    if (!parsed.ok) throw new Error(parsed.message);
+    return parsed.value;
+  };
+
+  it("matches *, numbers, lists, ranges and steps, in UTC", () => {
+    expect(cronMatches(spec("17 14 * * *"), at("2026-12-28T14:17:00Z"))).toBe(true);
+    expect(cronMatches(spec("17 14 * * *"), at("2026-12-28T14:18:00Z"))).toBe(false);
+    expect(cronMatches(spec("*/5 * * * *"), at("2026-12-28T14:25:00Z"))).toBe(true);
+    expect(cronMatches(spec("*/5 * * * *"), at("2026-12-28T14:26:00Z"))).toBe(false);
+    expect(cronMatches(spec("0,30 9-17 * * *"), at("2026-12-28T17:30:00Z"))).toBe(true);
+    expect(cronMatches(spec("0,30 9-17 * * *"), at("2026-12-28T18:00:00Z"))).toBe(false);
+    expect(cronMatches(spec("10-50/20 * * * *"), at("2026-12-28T03:30:00Z"))).toBe(true);
+    expect(cronMatches(spec("10-50/20 * * * *"), at("2026-12-28T03:40:00Z"))).toBe(false);
+    expect(cronMatches(spec("5/15 * * * *"), at("2026-12-28T03:50:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 1 1 *"), at("2027-01-01T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 1 1 *"), at("2027-02-01T00:00:00Z"))).toBe(false);
+  });
+
+  it("reads day of week 0 and 7 as Sunday, and takes either day field when both are set", () => {
+    // Dec 27, 2026 is a Sunday; Dec 28 a Monday.
+    expect(cronMatches(spec("0 0 * * 0"), at("2026-12-27T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 * * 7"), at("2026-12-27T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("41 9 * * 1"), at("2026-12-28T09:41:00Z"))).toBe(true);
+    expect(cronMatches(spec("41 9 * * 1-5"), at("2026-12-27T09:41:00Z"))).toBe(false);
+    // POSIX: with both day fields restricted, either one matching is enough.
+    expect(cronMatches(spec("0 0 15 * 1"), at("2026-12-15T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 15 * 1"), at("2026-12-28T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 15 * 1"), at("2026-12-29T00:00:00Z"))).toBe(false);
+    // With one of them *, the other decides alone.
+    expect(cronMatches(spec("0 0 15 * *"), at("2026-12-28T00:00:00Z"))).toBe(false);
+  });
+
+  it("refuses what is not a five-field cron, without throwing", () => {
+    for (const bad of [
+      "",
+      "* * * *",
+      "* * * * * *",
+      "60 * * * *",
+      "* 24 * * *",
+      "*/0 * * * *",
+      "5-1 * * * *",
+      "a * * * *",
+      "* * 0 * *",
+      "* * * 13 *",
+      "* * * * 8",
+    ]) {
+      expect(parseCron(bad).ok, bad).toBe(false);
+    }
+  });
+
+  it("lists a cron's times in a window, start included, end left out", () => {
+    const start = Date.parse("2026-12-28T13:00:00Z");
+    const times = cronTimesIn(spec("30 * * * *"), start, start + 2 * 60 * 60 * 1000);
+    expect(times.map((t) => new Date(t).toISOString())).toEqual([
+      "2026-12-28T13:30:00.000Z",
+      "2026-12-28T14:30:00.000Z",
+    ]);
+    expect(cronTimesIn(spec("0 13 * * *"), start, start + 1).length).toBe(1);
+  });
+});
+
+describe("parseWindow (SI-447)", () => {
+  it("reads <start>/<hours>, with now as a start, and refuses the rest", () => {
+    expect(parseWindow("2026-12-28T13:00:00Z/4", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2026-12-28T13:00:00Z"), hours: 4 },
+    });
+    expect(parseWindow("2026-12-28T07:00-06:00/2.5", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2026-12-28T13:00:00Z"), hours: 2.5 },
+    });
+    expect(parseWindow("now/6", NOW)).toEqual({ ok: true, value: { start: NOW, hours: 6 } });
+    for (const bad of [
+      "2026-12-28T13:00:00Z",
+      "2026-12-28T13:00:00/4",
+      "tomorrow/4",
+      "2026-12-28T13:00:00Z/0",
+      "2026-12-28T13:00:00Z/200",
+      "2026-12-28T13:00:00Z/x",
+      "2026-13-45T99:00:00Z/4",
+    ]) {
+      expect(parseWindow(bad, NOW).ok, bad).toBe(false);
+    }
+  });
+
+  it("refuses a calendar date that does not exist rather than rolling it over", () => {
+    for (const bad of [
+      "2026-02-31T13:00:00Z/4",
+      "2026-02-29T13:00:00Z/4",
+      "2026-04-31T13:00:00Z/4",
+      "2026-11-31T08:00-06:00/2",
+    ]) {
+      expect(parseWindow(bad, NOW).ok, bad).toBe(false);
+    }
+    expect(parseWindow("2028-02-29T13:00:00Z/4", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2028-02-29T13:00:00Z"), hours: 4 },
+    });
+    expect(parseWindow("2026-12-31T23:30-06:00/1", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2027-01-01T05:30:00Z"), hours: 1 },
+    });
+  });
+
+  it("is a preflight option only", () => {
+    const base = [
+      "--project",
+      "@scratch/stratum-dry-run",
+      "--repo",
+      "acme-scratch/stratum-copy",
+      "--stratum-url",
+      STAGING_URL,
+    ];
+    expect(parseArgs(["preflight", ...base, "--window", "now/4"])).toEqual({
+      ok: true,
+      value: expect.objectContaining({ window: "now/4" }),
+    });
+    const refused = parseArgs(["step-2", ...base, "--window", "now/4"]);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.message).toMatch(/--window is only for preflight/);
+    const malformed = parseArgs(["preflight", ...base, "--window", "soon"]);
+    expect(malformed.ok).toBe(false);
+  });
+});
+
+describe("workerCrons (SI-447)", () => {
+  it("reads each environment's own [triggers] crons, falling back to the top level", () => {
+    const toml = [
+      "[triggers]",
+      'crons = ["0 4 * * *"] # top level',
+      "",
+      "[env.production.triggers]",
+      "crons = [",
+      '  "0 4 * * *",',
+      '  "30 * * * *",',
+      "]",
+      "[[env.production.triggers.events]]",
+      'type = "x"',
+      "[env.staging]",
+      'name = "s"',
+    ].join("\n");
+    expect(workerCrons(toml, "production")).toEqual({
+      ok: true,
+      value: ["0 4 * * *", "30 * * * *"],
+    });
+    expect(workerCrons(toml, "staging")).toEqual({ ok: true, value: ["0 4 * * *"] });
+    expect(workerCrons("name = 'x'\n", "staging").ok).toBe(false);
+  });
+
+  it("reads this checkout's wrangler.toml", () => {
+    const toml = workingFile("wrangler.toml") as string;
+    for (const environment of ["production", "staging"] as const) {
+      const crons = workerCrons(toml, environment);
+      expect(crons.ok).toBe(true);
+      if (crons.ok) expect(crons.value).toContain("30 * * * *");
+    }
+  });
+});
+
+describe("preflight: scheduled jobs in the cutover window (SI-447)", () => {
+  /** A Monday whose 14:17 UTC is Release Autopilot's daily run. */
+  const MONDAY_WINDOW = "2026-12-28T13:00:00Z/4";
+
+  function windowWorld(target: Target, switches: { release?: string; workshop?: string } = {}) {
+    const w = world(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/actions/variables/RELEASE_AUTOPILOT`] = [
+      200,
+      { name: "RELEASE_AUTOPILOT", value: switches.release ?? "on" },
+    ];
+    w.github[`${repo}/actions/variables/WORKSHOP`] = [
+      200,
+      { name: "WORKSHOP", value: switches.workshop ?? "on" },
+    ];
+    return w;
+  }
+
+  async function scheduled(
+    target: Target,
+    w: World,
+    text: string,
+  ): Promise<{ lines: CheckReport["results"]; all: CheckReport; out: string }> {
+    const window = parseWindow(text, NOW);
+    if (!window.ok) throw new Error(window.message);
+    const {
+      report,
+      text: out,
+      calls,
+    } = await run("preflight", target, w, {
+      window: window.value,
+      timeZone: "America/Chicago",
+    });
+    expect(calls.unknown).toEqual([]);
+    return {
+      lines: report.results.filter((r) => r.source === "Before you start, the cutover window"),
+      all: report,
+      out,
+    };
+  }
+
+  it("warns for a Monday release run while RELEASE_AUTOPILOT is on, and passes when it is off", async () => {
+    const target = productionTarget();
+    const on = await scheduled(target, windowWorld(target), MONDAY_WINDOW);
+    const release = on.lines.find((r) => r.check.startsWith("Scheduled: Release Autopilot"));
+    expect(release).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(
+        /^2026-12-28 14:17 UTC \(2026-12-28 08:17 CST\), once in the window: release: .*; RELEASE_AUTOPILOT is on/,
+      ),
+    });
+    expect(on.lines.find((r) => r.check === "Weekly release day")).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(/Monday 2026-12-28 14:17 UTC.*RELEASE_AUTOPILOT is on/),
+    });
+    expect(on.out).toMatch(/^\[warn\] {4}Scheduled: Release Autopilot/m);
+    // A warning is for the operator to weigh: it never fails the preflight.
+    expect(exitCodeFor(on.lines)).toBe(0);
+    expect(on.out).toMatch(/\d+ pass, \d+ fail, \d+ to do, \d+ by hand, \d+ warn/);
+
+    const off = await scheduled(target, windowWorld(target, { release: "off" }), MONDAY_WINDOW);
+    expect(off.lines.find((r) => r.check.startsWith("Scheduled: Release Autopilot"))?.status).toBe(
+      "pass",
+    );
+    expect(off.lines.find((r) => r.check === "Weekly release day")).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/RELEASE_AUTOPILOT is off/),
+    });
+  });
+
+  it("lists the Workshop's :30 cron in any window an hour long or more, passing with WORKSHOP off", async () => {
+    const target = productionTarget();
+    for (const start of ["12:00", "12:31", "12:59", "13:30"]) {
+      for (const workshop of ["on", "off"]) {
+        const { lines } = await scheduled(
+          target,
+          windowWorld(target, { workshop, release: "off" }),
+          `2026-12-23T${start}:00Z/1`,
+        );
+        const line = lines.find((r) => r.check === "Scheduled: Worker cron 30 * * * *");
+        expect(line, `${start} ${workshop}`).toMatchObject({
+          status: workshop === "on" ? "warn" : "pass",
+          detail: expect.stringMatching(/merge: .*Workshop/),
+        });
+        expect(line?.detail).toMatch(`WORKSHOP is ${workshop}`);
+      }
+    }
+  });
+
+  it("on staging, the Worker's :30 cron starts no Workshop and Release Autopilot skips the scratch repository", async () => {
+    const target = stagingTarget();
+    const { lines } = await scheduled(target, windowWorld(target), MONDAY_WINDOW);
+    expect(lines.filter((r) => r.status === "warn")).toEqual([]);
+    expect(lines.find((r) => r.check === "Scheduled: Worker cron 30 * * * *")?.detail).toMatch(
+      /nothing that touches main/,
+    );
+    expect(lines.find((r) => r.check.startsWith("Scheduled: Release Autopilot"))?.detail).toMatch(
+      /run only in stratum-eng\/stratum/,
+    );
+  });
+
+  it("does not list a cron outside the window", async () => {
+    const target = productionTarget();
+    // 12:00 to 16:00 UTC on a Wednesday: CVE scan (10:41), CodeQL and Security
+    // (Mondays) and the 04:00 and 06:00 Worker crons all fire outside it.
+    const { lines } = await scheduled(target, windowWorld(target), "2026-12-23T12:00:00Z/4");
+    const names = lines.map((r) => r.check);
+    for (const outside of [
+      "CVE scan",
+      "CodeQL",
+      "Security",
+      "0 4 * * *",
+      "0 6 * * *",
+      "Dependabot",
+    ]) {
+      expect(
+        names.some((name) => name.includes(outside)),
+        outside,
+      ).toBe(false);
+    }
+    expect(names).toContain("Scheduled: Worker cron */5 * * * *");
+  });
+
+  it("lists an unknown scheduled workflow as unknown effect, and warns", async () => {
+    const target = productionTarget();
+    const w = windowWorld(target, { release: "off", workshop: "off" });
+    const path = ".github/workflows/nightly-push.yml";
+    w.files[path] = 'name: Nightly push\non:\n  schedule:\n    - cron: "0 15 * * *"\n';
+    w.workflowFiles = [...w.workflowFiles, path];
+    const { lines } = await scheduled(target, w, "2026-12-23T12:00:00Z/4");
+    expect(
+      lines.find((r) => r.check === "Scheduled: Nightly push (nightly-push.yml)"),
+    ).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(/^2026-12-23 15:00 UTC .*unknown effect/),
+    });
+  });
+
+  it("lists Dependabot's weekly run with the auto-import setting, never a warning", async () => {
+    const target = productionTarget();
+    const { lines } = await scheduled(
+      target,
+      windowWorld(target, { release: "off", workshop: "off" }),
+      MONDAY_WINDOW,
+    );
+    // Mondays at 08:00 in America/Chicago, 14:00 UTC in December.
+    expect(lines.find((r) => r.check.startsWith("Scheduled: Dependabot"))).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/^2026-12-28 14:00 UTC .*auto-import: no mirror/),
+    });
+  });
+
+  it("defaults to now and four hours, and says so", async () => {
+    const target = productionTarget();
+    const { report } = await run("preflight", target, windowWorld(target), {
+      timeZone: "UTC",
+    });
+    expect(report.results.find((r) => r.check === "Cutover window")).toMatchObject({
+      detail: expect.stringMatching(/^2026-12-23 12:00 UTC to 2026-12-23 16:00 UTC \(4 hours/),
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// preflight: the operator's token and the release token's lifetime (SI-448)
+// ---------------------------------------------------------------------------
+
+describe("preflight: the operator's token and the org's token lifetime (SI-448)", () => {
+  const HOUR = 60 * 60 * 1000;
+  function me(overrides: Record<string, unknown> = {}, credential: Record<string, unknown> = {}) {
+    return {
+      id: "usr_jordan",
+      email: "jordan@example.com",
+      username: "jordan",
+      actingAs: "user",
+      orgs: [
+        { slug: "scratch", role: "admin" },
+        { slug: "stratum", role: "owner" },
+      ],
+      credential: {
+        kind: "api_token",
+        scope: "read_write",
+        expiresAt: new Date(NOW + 7 * DAY_MS).toISOString(),
+        binding: "unbound",
+        ...credential,
+      },
+      ...overrides,
+    };
+  }
+  function tokenWorld(
+    target: Target,
+    reply: unknown = me(),
+    maxTokenLifetimeDays: number | null = null,
+  ): World {
+    const w = world(target);
+    w.stratum["/api/users/me"] = [200, reply];
+    w.stratum[`/api/orgs/${target.namespace.slice(1)}/security`] = [
+      200,
+      {
+        requireSecondFactor: true,
+        ipAllowlist: [],
+        maxTokenLifetimeDays,
+        requireSsoForVerifiedDomains: false,
+      },
+    ];
+    return w;
+  }
+  async function lines(target: Target, w: World, extra: Partial<CheckDeps> = {}) {
+    const { report, text, calls } = await run("preflight", target, w, extra);
+    expect(calls.unknown).toEqual([]);
+    const find = (check: string) => report.results.find((r) => r.check === check);
+    return { operator: find("Operator token"), release: find("Release token lifetime"), text };
+  }
+
+  it("passes a person's admin token that expires in a week", async () => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const { operator, release } = await lines(target, tokenWorld(target));
+      expect(operator).toMatchObject({
+        status: "pass",
+        detail: expect.stringMatching(
+          /^@jordan's personal API token, read_write, admin on .*, expires 2026-12-30 12:00 UTC/,
+        ),
+      });
+      expect(release).toMatchObject({
+        status: "pass",
+        detail: expect.stringMatching(/no maximum token lifetime/),
+      });
+    }
+  });
+
+  it("passes the legacy key and a token that never expires", async () => {
+    const target = productionTarget();
+    const never = await lines(target, tokenWorld(target, me({}, { expiresAt: null })));
+    expect(never.operator).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/never expires/),
+    });
+    const legacy = await lines(
+      target,
+      tokenWorld(target, me({}, { kind: "legacy_key", expiresAt: null, binding: undefined })),
+    );
+    expect(legacy.operator?.status).toBe("pass");
+  });
+
+  it("fails an agent credential, an OAuth grant and a read-only token, saying which", async () => {
+    const target = productionTarget();
+    const agent = await lines(
+      target,
+      tokenWorld(target, {
+        actingAs: "agent",
+        agent: { id: "agt_1", name: "builder" },
+        owner: { id: "usr_jordan", username: "jordan" },
+        credential: { kind: "oauth_grant", scope: "read_write" },
+      }),
+    );
+    expect(agent.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/an agent's credential \(builder\), not a person's/),
+    });
+    const grant = await lines(
+      target,
+      tokenWorld(target, me({}, { kind: "oauth_grant", expiresAt: undefined })),
+    );
+    expect(grant.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/an OAuth grant, not a personal API token/),
+    });
+    const read = await lines(target, tokenWorld(target, me({}, { scope: "read" })));
+    expect(read.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/scope read, not read_write/),
+    });
+  });
+
+  it("fails a token without admin on the project", async () => {
+    const target = productionTarget();
+    const w = tokenWorld(target);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/approvers`] = [
+      403,
+      { error: "Forbidden", code: "FORBIDDEN" },
+    ];
+    expect((await lines(target, w)).operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/no admin on @stratum\/stratum/),
+    });
+  });
+
+  it("fails a token that expires inside the window, or within 24 hours of its end", async () => {
+    const target = productionTarget();
+    const inside = await lines(
+      target,
+      tokenWorld(target, me({}, { expiresAt: new Date(NOW + 2 * HOUR).toISOString() })),
+    );
+    expect(inside.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(
+        /expires 2026-12-23 14:00 UTC, before the window ends at 2026-12-23 16:00 UTC: make a new one/,
+      ),
+    });
+    const soon = await lines(
+      target,
+      tokenWorld(target, me({}, { expiresAt: new Date(NOW + 20 * HOUR).toISOString() })),
+    );
+    expect(soon.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(
+        /expires 2026-12-24 08:00 UTC, not more than 24 hours after the window ends/,
+      ),
+    });
+    // Exactly 24 hours after the window ends is not more than 24 hours.
+    const exact = await lines(
+      target,
+      tokenWorld(target, me({}, { expiresAt: new Date(NOW + 28 * HOUR).toISOString() })),
+    );
+    expect(exact.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/expires 2026-12-24 16:00 UTC, not more than 24 hours/),
+    });
+    // A later window, from --window: a week's token no longer lasts it.
+    const later = await lines(target, tokenWorld(target), {
+      window: { start: NOW + 6 * DAY_MS, hours: 4 },
+    });
+    expect(later.operator?.status).toBe("fail");
+  });
+
+  it("warns when the org's lifetime is under 30 days, with the date to renew by", async () => {
+    const target = productionTarget();
+    const { release } = await lines(target, tokenWorld(target, me(), 14), {
+      window: { start: Date.parse("2027-01-04T15:00:00Z"), hours: 4 },
+      // The operator's token must outlast that window too.
+      now: () => NOW,
+    });
+    expect(release).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(
+        /maximum token lifetime is 14 days: a STRATUM_API_TOKEN made on cutover day \(2027-01-04\) expires by 2027-01-18, inside the 30 days after step 7\. Renew it by 2027-01-18.*Releases/,
+      ),
+    });
+  });
+
+  it("passes no lifetime, 30 days or 90 days", async () => {
+    const target = productionTarget();
+    for (const days of [null, 30, 90]) {
+      const { release } = await lines(target, tokenWorld(target, me(), days));
+      expect(release?.status, String(days)).toBe("pass");
+    }
+  });
+
+  it("passes a personal project, which no org's lifetime covers, without reading an org", async () => {
+    const target = stagingTarget();
+    const personal = resolveTarget({
+      project: "@jordan/stratum-dry-run",
+      repo: target.repo,
+      stratumUrl: STAGING_URL,
+      production: false,
+    });
+    if (!personal.ok) throw new Error(personal.message);
+    const { "/api/orgs/jordan/security": _unread, ...stratum } = tokenWorld(personal.value).stratum;
+    const w = { ...tokenWorld(personal.value), stratum };
+    const { release } = await lines(personal.value, w);
+    expect(release).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/personal project/),
+    });
+  });
+
+  it("leaves both to a person when the instance doesn't report them, never a pass", async () => {
+    const target = productionTarget();
+    const { credential: _old, ...older } = me();
+    const w = tokenWorld(target, older);
+    w.stratum["/api/orgs/stratum/security"] = [404, { error: "Org not found" }];
+    const { operator, release } = await lines(target, w);
+    expect(operator).toMatchObject({ status: "by hand", detail: expect.stringMatching(/SI-448/) });
+    expect(release?.status).toBe("by hand");
+  });
+
+  it("never prints the token", async () => {
+    const target = productionTarget();
+    const { text } = await lines(target, tokenWorld(target, me({ username: `jordan ${TOKEN}` })));
+    expect(text).not.toContain(TOKEN);
   });
 });

@@ -69,6 +69,7 @@ export const POINTS = [
   "step-5",
   "step-6",
   "step-7",
+  "rolled-back",
 ] as const;
 export type Point = (typeof POINTS)[number];
 
@@ -80,13 +81,20 @@ const POINTS_USING_STRATUM: ReadonlySet<Point> = new Set([
   "step-3",
   "step-5",
   "step-7",
+  "rolled-back",
 ]);
 
 export function needsToken(point: Point): boolean {
   return POINTS_USING_STRATUM.has(point);
 }
 
-export const USAGE = `usage: npm run cutover:check -- <preflight|step-0..step-7> --project @namespace/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID]
+export const USAGE = `usage: npm run cutover:check -- <preflight|step-0..step-7|rolled-back> --project @namespace/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH] [--window START/HOURS]
+
+preflight lists the scheduled jobs that fire in --window START/HOURS (an ISO
+time with its zone, or now; default now/4).
+
+rolled-back reads step 1's protect-main-before.json and repo-variables-before.txt
+from --saved-dir, or else the directory npm run was started in.
 
 The Stratum token is read from --token-file PATH (a file only you can read, such
 as the runbook's $STRATUM_AUTH) or the STRATUM_TOKEN environment variable,
@@ -104,11 +112,23 @@ export interface Options {
   production: boolean;
   tokenFile?: string;
   changeId?: string;
+  /** Where step 1's saved files are, for `rolled-back` (SI-446). */
+  savedDir?: string;
+  /** `--window <start>/<hours>` as typed, for `preflight` (SI-447); `parseWindow` reads it. */
+  window?: string;
 }
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; message: string };
 
-const VALUE_OPTIONS = new Set(["project", "repo", "stratum-url", "token-file", "change"]);
+const VALUE_OPTIONS = new Set([
+  "project",
+  "repo",
+  "stratum-url",
+  "token-file",
+  "change",
+  "saved-dir",
+  "window",
+]);
 /** Options that would put a token on the command line: refused by name. */
 export const TOKEN_OPTIONS: ReadonlySet<string> = new Set([
   "token",
@@ -197,10 +217,22 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
   if (changeId !== undefined && !CHANGE_ID_RE.test(changeId)) {
     return { ok: false, message: "--change must be a change id like chg_0123abcd" };
   }
+  const savedDir = values.get("saved-dir");
+  if (savedDir !== undefined && point !== "rolled-back") {
+    return { ok: false, message: "--saved-dir is only for rolled-back" };
+  }
+  const window = values.get("window");
+  if (window !== undefined) {
+    if (point !== "preflight") return { ok: false, message: "--window is only for preflight" };
+    const read = parseWindow(window, 0);
+    if (!read.ok) return read;
+  }
   const options: Options = { point: point as Point, project, repo, stratumUrl, production };
   const tokenFile = values.get("token-file");
   if (tokenFile !== undefined) options.tokenFile = tokenFile;
   if (changeId !== undefined) options.changeId = changeId;
+  if (savedDir !== undefined) options.savedDir = savedDir;
+  if (window !== undefined) options.window = window;
   return { ok: true, value: options };
 }
 
@@ -404,7 +436,8 @@ export function readToken(
 // Results
 // ---------------------------------------------------------------------------
 
-export type Status = "pass" | "fail" | "to do" | "by hand";
+/** `warn` is for a person to weigh before going on (SI-447); only `fail` exits 1. */
+export type Status = "pass" | "fail" | "to do" | "by hand" | "warn";
 
 export interface CheckResult {
   status: Status;
@@ -447,9 +480,10 @@ export function formatReport(
     );
   }
   const count = (status: Status) => report.results.filter((r) => r.status === status).length;
+  const warned = count("warn");
   lines.push(
     "",
-    `${count("pass")} pass, ${count("fail")} fail, ${count("to do")} to do, ${count("by hand")} by hand`,
+    `${count("pass")} pass, ${count("fail")} fail, ${count("to do")} to do, ${count("by hand")} by hand${warned > 0 ? `, ${warned} warn` : ""}`,
   );
   for (const note of report.notes) lines.push("", note);
   return redact(lines.join("\n"), token);
@@ -474,7 +508,28 @@ export interface CheckDeps {
   listWorkflowFiles: () => string[];
   token?: string;
   changeId?: string;
+  /** The clock, in milliseconds since the epoch; `Date.now` when absent. */
+  now?: () => number;
+  /**
+   * One of step 1's saved files (`SAVED_FILES`), by name, or undefined if it
+   * isn't there. Only `rolled-back` reads them (SI-446).
+   */
+  readSavedFile?: (name: SavedFile) => string | undefined;
+  /** Where `readSavedFile` looks, for the messages. */
+  savedDir?: string;
+  /** The planned cutover window, for `preflight` (SI-447); now and 4 hours when absent. */
+  window?: CutoverWindow;
+  /** The operator's IANA time zone, for local times; the system's when absent. */
+  timeZone?: string;
 }
+
+/** Step 1, item 3's saved Protect Main ruleset: GitHub's whole answer. */
+export const PROTECT_MAIN_BEFORE = "protect-main-before.json";
+/** Step 1, item 3's saved repository variables: `gh variable list` output. */
+export const REPO_VARIABLES_BEFORE = "repo-variables-before.txt";
+/** The only files `readSavedFile` is ever asked for. */
+export const SAVED_FILES = [PROTECT_MAIN_BEFORE, REPO_VARIABLES_BEFORE] as const;
+export type SavedFile = (typeof SAVED_FILES)[number];
 
 export interface Reply {
   status: number;
@@ -1037,11 +1092,12 @@ async function checkPhaseBoxes(ctx: Context): Promise<void> {
   emit("by hand", "Own Cloudflare account", "Stratum runs on it (SI-170)", BEFORE);
   emit(
     "by hand",
-    "Backup and restore drill",
-    "pinned backup project and a passed restore drill (SI-165)",
+    "Pinned backup project",
+    `${PRODUCTION_PROJECT} is in production's BACKUP_PINNED_PROJECTS (SI-165)`,
     BEFORE,
   );
-  emit("by hand", "Break-glass rehearsal", "a row in its rehearsal log (SI-164)", BEFORE);
+  await checkRestoreDrill(ctx);
+  checkBreakGlassRehearsal(ctx);
   emit("by hand", "Release pipeline", "runs on Stratum (SI-166)", BEFORE);
   emit(
     "by hand",
@@ -1049,11 +1105,204 @@ async function checkPhaseBoxes(ctx: Context): Promise<void> {
     "reach Stratum as mirror pull requests (SI-120); decide the auto-import setting at step 6",
     BEFORE,
   );
-  emit(
-    "by hand",
-    "Second maintainer",
-    "someone other than the author can approve step 7's change",
-    "Who must be present",
+  await checkSecondMaintainer(ctx);
+}
+
+/** How recent the restore drill's last pass must be for the box (SI-445). */
+export const RESTORE_DRILL_MAX_AGE_DAYS = 14;
+/** How far ahead of this machine's clock a drill's date may be and still count. */
+const DRILL_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The restore drill box (SI-165, SI-445): a drill whose status is `passed`
+ * in the last `RESTORE_DRILL_MAX_AGE_DAYS` days, read from the instance's
+ * `GET /api/admin/restore/drill` (instance admins only). The weekly drill runs
+ * on staging only, so production answers `runsHere: false` with no passes:
+ * that is for a person, read in the dry run's preflight, never a pass or a
+ * fail. In a dry run the box is production's, so the line is a pass or by
+ * hand, never a fail, like the deploy box.
+ */
+async function checkRestoreDrill(ctx: Context): Promise<void> {
+  const check = "Restore drill";
+  const box = `a restore drill passed in the last ${RESTORE_DRILL_MAX_AGE_DAYS} days (SI-165)`;
+  const reply = await stratumGet(ctx.deps, ctx.target, "/api/admin/restore/drill");
+  const drill = asObject(field(reply.body, "drill"));
+  if (reply.status !== 200 || !drill) {
+    ctx.emit(
+      "by hand",
+      check,
+      `${describeFailure(reply, "the restore drill's passes")}; check ${box}`,
+      BEFORE,
+    );
+    return;
+  }
+  const passes = asArray(drill.passes);
+  if (drill.runsHere === false && passes.length === 0) {
+    ctx.emit(
+      "by hand",
+      check,
+      `drills run on staging only, and ${ctx.target.stratumUrl} keeps none; the dry run's preflight reads staging's. Check ${box}`,
+      BEFORE,
+    );
+    return;
+  }
+  const now = (ctx.deps.now ?? Date.now)();
+  // Newest first, as the route keeps them; sorted anyway, by time.
+  const passed = passes
+    .filter((pass) => field(pass, "status") === "passed")
+    .map((pass) => ({ pass, time: Date.parse(asString(field(pass, "date")) ?? "") }))
+    .filter((entry) => !Number.isNaN(entry.time))
+    .sort((a, b) => b.time - a.time)[0];
+  // A pass dated after now hasn't happened: only a few minutes of clock skew are allowed.
+  const future = passed !== undefined && passed.time > now + DRILL_CLOCK_SKEW_MS;
+  const fresh =
+    passed !== undefined && !future && now - passed.time <= RESTORE_DRILL_MAX_AGE_DAYS * DAY_MS;
+  if (passed !== undefined && fresh) {
+    const verified = asArray(field(passed.pass, "repos")).filter(
+      (repo) => field(repo, "outcome") === "verified",
+    ).length;
+    ctx.emit(
+      "pass",
+      check,
+      `passed on ${new Date(passed.time).toISOString().slice(0, 10)} (${verified} ${verified === 1 ? "repository" : "repositories"} restored and verified)`,
+      BEFORE,
+    );
+    return;
+  }
+  const last = passed ? new Date(passed.time).toISOString().slice(0, 10) : "none";
+  const lastNote = future
+    ? `the newest pass is dated ${new Date(passed.time).toISOString()}, after now: check the instance's clock`
+    : `last pass ${last}`;
+  ctx.emit(
+    ctx.target.production ? "fail" : "by hand",
+    check,
+    `no drill passed in the last ${RESTORE_DRILL_MAX_AGE_DAYS} days; ${lastNote}${ctx.target.production ? "" : `. The box counts staging's drill, so tick it once one passes`}`,
+    BEFORE,
+  );
+}
+
+export const BREAK_GLASS_RUNBOOK = "docs/runbooks/break-glass-self-hosting.md";
+/** The runbook's line until its first rehearsal is logged. */
+const NOT_YET_REHEARSED_RE = /status:\s*not yet rehearsed/i;
+
+/**
+ * The break-glass rehearsal box (SI-164, SI-445), from this checkout's
+ * runbook: its rehearsal log has a row and its "not yet rehearsed" status
+ * line is gone. In a dry run a pass or by hand, never a fail.
+ */
+function checkBreakGlassRehearsal(ctx: Context): void {
+  const check = "Break-glass rehearsal";
+  const miss = ctx.target.production ? "fail" : "by hand";
+  const runbook = ctx.deps.readWorkingFile(BREAK_GLASS_RUNBOOK);
+  if (runbook === undefined) {
+    ctx.emit(miss, check, `this checkout has no ${BREAK_GLASS_RUNBOOK}`, BEFORE);
+    return;
+  }
+  const rows = markdownTableRows(runbook, "Rehearsal log").filter((row) =>
+    Object.values(row).some((cell) => cell !== ""),
+  );
+  if (rows.length === 0) {
+    ctx.emit(miss, check, `no row in its rehearsal log in ${BREAK_GLASS_RUNBOOK} (SI-164)`, BEFORE);
+    return;
+  }
+  if (NOT_YET_REHEARSED_RE.test(runbook)) {
+    ctx.emit(
+      miss,
+      check,
+      `${BREAK_GLASS_RUNBOOK} has a rehearsal row but still says it is not yet rehearsed: take that status line out`,
+      BEFORE,
+    );
+    return;
+  }
+  const last = rows[rows.length - 1] as Record<string, string>;
+  const result = last.Result ? `, ${clip(last.Result, 60)}` : "";
+  ctx.emit(
+    "pass",
+    check,
+    `${rows.length} ${rows.length === 1 ? "row" : "rows"} in its rehearsal log, the last on ${clip(last.Date ?? "?", 40)}${result}`,
+    BEFORE,
+  );
+}
+
+/**
+ * The second maintainer (SI-445): someone other than the token's own user,
+ * a person and not an agent, with write access to the project or more, who
+ * meets the org's sign-in rules for the change page today (a second factor
+ * where the org requires one, single sign-on where it requires that), so they
+ * can approve step 7's change. Read from `GET .../approvers`, which only the
+ * project's admins can call. The org's IP allowlist can't be checked from
+ * here: the line says so when the org has one.
+ */
+async function checkSecondMaintainer(ctx: Context): Promise<void> {
+  const check = "Second maintainer";
+  const source = "Who must be present";
+  const reply = await ctx.read.stratum("/approvers");
+  const approvers = asObject(field(reply.body, "approvers"));
+  if (reply.status !== 200 || !approvers) {
+    ctx.emit(
+      "fail",
+      check,
+      `${describeFailure(reply, "the project's maintainers")}. Check that someone other than the author can approve step 7's change`,
+      source,
+    );
+    return;
+  }
+  const people = asArray(approvers.people).map((person) => ({
+    username: asString(field(person, "username")) ?? "?",
+    self: field(person, "self") === true,
+    person: field(person, "kind") === "person",
+    ready: field(person, "meetsSignInRules") === true,
+    missing: asArray(field(person, "missing")).filter((m): m is string => typeof m === "string"),
+  }));
+  const ipNote =
+    field(approvers.rules, "ipAllowlist") === true
+      ? "; they must also approve from one of the org's allowed networks"
+      : "";
+  const others = people.filter((p) => !p.self && p.person);
+  const ready = others.filter((p) => p.ready);
+  if (ready.length > 0) {
+    ctx.emit(
+      "pass",
+      check,
+      `${ready.map((p) => `@${p.username}`).join(", ")} can approve step 7's change: write access and the org's sign-in rules met${ipNote}`,
+      source,
+    );
+    return;
+  }
+  if (approvers.truncated === true) {
+    ctx.emit(
+      "by hand",
+      check,
+      `none of the first ${people.length} listed can approve step 7's change, and the list is cut short: check by hand that someone other than the author can${ipNote}`,
+      source,
+    );
+    return;
+  }
+  const you = people.find((p) => p.self);
+  const agents = people.filter((p) => !p.self && !p.person);
+  const agentNote =
+    agents.length > 0
+      ? `; an agent cannot approve: ${agents.map((p) => `@${p.username}`).join(", ")}`
+      : "";
+  if (others.length === 0) {
+    ctx.emit(
+      "fail",
+      check,
+      `no one but you${you ? ` (@${you.username})` : ""} has write access to ${ctx.target.project}${agentNote}. Give a second maintainer write access before step 7`,
+      source,
+    );
+    return;
+  }
+  const lacking = others.map(
+    (p) =>
+      `@${p.username} lacks ${p.missing.length > 0 ? p.missing.map((m) => clip(m, 120)).join(" and ") : "something the org's sign-in rules ask for"}`,
+  );
+  ctx.emit(
+    "fail",
+    check,
+    `no second maintainer can approve step 7's change today: ${lacking.join("; ")}${agentNote}${ipNote}`,
+    source,
   );
 }
 
@@ -1653,7 +1902,12 @@ async function checkCutoverLog(ctx: Context): Promise<void> {
 
 /** The rows of the runbook's "Cutover log" table, keyed by column heading. */
 export function cutoverLogRows(runbook: string): Array<Record<string, string>> {
-  const start = runbook.indexOf("\n## Cutover log");
+  return markdownTableRows(runbook, "Cutover log");
+}
+
+/** The table rows under a document's `## heading` (up to the next one), keyed by column heading. */
+export function markdownTableRows(runbook: string, heading: string): Array<Record<string, string>> {
+  const start = runbook.indexOf(`\n## ${heading}`);
   if (start === -1) return [];
   const section = runbook.slice(start + 1).split("\n## ")[0] ?? "";
   const tableLines = section.split("\n").filter((line) => line.trim().startsWith("|"));
@@ -1669,8 +1923,8 @@ export function cutoverLogRows(runbook: string): Array<Record<string, string>> {
   return body.map((line) => {
     const row: Record<string, string> = {};
     cells(line).forEach((cell, i) => {
-      const heading = headings[i];
-      if (heading) row[heading] = cell;
+      const name = headings[i];
+      if (name) row[name] = cell;
     });
     return row;
   });
@@ -1687,6 +1941,8 @@ async function preflight(ctx: Context): Promise<void> {
   await checkDeploysStillRun(ctx);
   await checkFreeze(ctx, false, BEFORE);
   await checkLayerMode(ctx);
+  await checkCutoverWindow(ctx);
+  await checkTokens(ctx);
   ctx.emit(
     ctx.target.production ? "by hand" : "to do",
     "End-to-end checks pull request",
@@ -2011,6 +2267,35 @@ async function checkForcePushLayout(
   protectMain: Record<string, unknown> | undefined,
 ): Promise<void> {
   const insideProtectMain = protectMain ? blocksForcePushes(protectMain) : false;
+  await checkForcePushRuleset(
+    ctx,
+    insideProtectMain
+      ? `not found: force pushes are blocked only inside Protect Main, where the App's bypass covers them. Create "${FORCE_PUSH_RULESET}" with an empty bypass list and take non_fast_forward out of Protect Main, as ${STEP_4_DOC}, items 2 and 3 say`
+      : `not found: nothing outside Protect Main's bypass blocks force pushes. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
+    "Step 4, item 2",
+  );
+  if (!protectMain) return;
+  ctx.emit(
+    insideProtectMain ? "fail" : "pass",
+    "Protect Main has no force-push rule",
+    insideProtectMain
+      ? `Protect Main carries non_fast_forward, and its App bypass covers every rule in it. Take the rule out of Protect Main so only "${FORCE_PUSH_RULESET}" holds it, as ${STEP_4_DOC}, item 3 says`
+      : `no non_fast_forward rule, so the App's bypass does not cover force pushes`,
+    "Step 4, item 3",
+  );
+}
+
+/**
+ * `FORCE_PUSH_RULESET` itself: active on main, `non_fast_forward`, an empty
+ * bypass list. `missing` is the line for a repository without it.
+ */
+async function checkForcePushRuleset(
+  ctx: Context,
+  missing: string,
+  source: string,
+  /** Rollback: the ruleset must hold non_fast_forward and nothing else, as the runbook makes it. */
+  onlyForcePush = false,
+): Promise<void> {
   const check = `${FORCE_PUSH_RULESET} ruleset`;
   const list = await ctx.read.gh(ctx.read.repoPath("/rulesets?per_page=100"));
   const force = asArray(list.body).find((item) => field(item, "name") === FORCE_PUSH_RULESET);
@@ -2019,12 +2304,8 @@ async function checkForcePushLayout(
     ctx.emit(
       "fail",
       check,
-      list.status !== 200
-        ? describeFailure(list, "the rulesets")
-        : insideProtectMain
-          ? `not found: force pushes are blocked only inside Protect Main, where the App's bypass covers them. Create "${FORCE_PUSH_RULESET}" with an empty bypass list and take non_fast_forward out of Protect Main, as ${STEP_4_DOC}, items 2 and 3 say`
-          : `not found: nothing outside Protect Main's bypass blocks force pushes. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
-      "Step 4, item 2",
+      list.status !== 200 ? describeFailure(list, "the rulesets") : missing,
+      source,
     );
   } else {
     const reply = await ctx.read.gh(ctx.read.repoPath(`/rulesets/${forceId}`));
@@ -2037,6 +2318,7 @@ async function checkForcePushLayout(
       reply.status === 200 &&
       rs.enforcement === "active" &&
       ruleTypes.includes("non_fast_forward") &&
+      (!onlyForcePush || ruleTypes.every((type) => type === "non_fast_forward")) &&
       coversMain !== false;
     const status: Status =
       !rest || (bypassSeen && bypassCount > 0)
@@ -2056,18 +2338,9 @@ async function checkForcePushLayout(
         : status === "by hand"
           ? `active${coversMain === true ? " on main" : ""}, non_fast_forward; ${unread.join("; ")}`
           : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain === true ? "applies to main" : coversMain === false ? "does not apply to main" : "a ref pattern can't be read"}`,
-      "Step 4, item 2",
+      source,
     );
   }
-  if (!protectMain) return;
-  ctx.emit(
-    insideProtectMain ? "fail" : "pass",
-    "Protect Main has no force-push rule",
-    insideProtectMain
-      ? `Protect Main carries non_fast_forward, and its App bypass covers every rule in it. Take the rule out of Protect Main so only "${FORCE_PUSH_RULESET}" holds it, as ${STEP_4_DOC}, item 3 says`
-      : `no non_fast_forward rule, so the App's bypass does not cover force pushes`,
-    "Step 4, item 3",
-  );
 }
 
 async function step4(ctx: Context): Promise<void> {
@@ -2376,6 +2649,1223 @@ async function step7(ctx: Context): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The cutover window: scheduled jobs that would push, merge or release (SI-447)
+// ---------------------------------------------------------------------------
+
+/** The planned cutover window: when it starts, in ms since the epoch, and how long it lasts. */
+export interface CutoverWindow {
+  start: number;
+  hours: number;
+}
+
+export const DEFAULT_WINDOW_HOURS = 4;
+/** The longest window `--window` takes: a week, so every weekly job shows. */
+export const MAX_WINDOW_HOURS = 168;
+const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+/** An ISO time with its zone: `Z` or an offset. Without one, the zone would be a guess. */
+const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * `--window <start>/<hours>`: an ISO time with its zone (`Z` or `-06:00`), or
+ * `now`, then the window's length in hours, more than 0 and at most a week.
+ */
+export function parseWindow(text: string, now: number): Parsed<CutoverWindow> {
+  const usage =
+    "--window must be <start>/<hours>: an ISO time with its zone, like 2026-12-28T14:00:00Z or 2026-12-28T08:00-06:00, or now, then the hours, like now/4";
+  const slash = text.lastIndexOf("/");
+  if (slash === -1) return { ok: false, message: usage };
+  const startText = text.slice(0, slash);
+  const hoursText = text.slice(slash + 1);
+  let start: number;
+  if (startText === "now") start = now;
+  else {
+    if (!ISO_TIME_RE.test(startText)) return { ok: false, message: usage };
+    start = Date.parse(startText);
+    // Date.parse rolls some impossible dates over; the text must round-trip its date.
+    if (Number.isNaN(start)) return { ok: false, message: usage };
+    const [y, mo, d, h, mi] = startText.split(/[-T:]/).map(Number) as number[];
+    if (
+      (mo as number) < 1 ||
+      (mo as number) > 12 ||
+      (d as number) < 1 ||
+      (d as number) > 31 ||
+      (h as number) > 23 ||
+      (mi as number) > 59 ||
+      (y as number) < 2000 ||
+      // The day must exist in that month: Feb 31 is refused, not read as early March.
+      (d as number) > new Date(Date.UTC(y as number, mo as number, 0)).getUTCDate()
+    ) {
+      return { ok: false, message: usage };
+    }
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(hoursText)) return { ok: false, message: usage };
+  const hours = Number(hoursText);
+  if (!(hours > 0) || hours > MAX_WINDOW_HOURS) {
+    return {
+      ok: false,
+      message: `--window's hours must be more than 0 and at most ${MAX_WINDOW_HOURS}`,
+    };
+  }
+  return { ok: true, value: { start, hours } };
+}
+
+/** The window this run checks: `--window`, or now and `DEFAULT_WINDOW_HOURS`. */
+function windowOf(ctx: Context): CutoverWindow {
+  return ctx.deps.window ?? { start: (ctx.deps.now ?? Date.now)(), hours: DEFAULT_WINDOW_HOURS };
+}
+
+/** A parsed five-field cron: the values each field allows. */
+export interface CronSpec {
+  minutes: ReadonlySet<number>;
+  hours: ReadonlySet<number>;
+  days: ReadonlySet<number>;
+  months: ReadonlySet<number>;
+  weekdays: ReadonlySet<number>;
+  /** Whether the day-of-month and day-of-week fields were `*`, for POSIX's either-day rule. */
+  anyDay: boolean;
+  anyWeekday: boolean;
+}
+
+/** One cron field: `*`, numbers, `a-b` ranges and `/n` steps, comma-separated. */
+function cronField(text: string, min: number, max: number): Set<number> | undefined {
+  const values = new Set<number>();
+  for (const part of text.split(",")) {
+    const match = /^(\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/.exec(part);
+    if (!match) return undefined;
+    const step = match[4] === undefined ? 1 : Number(match[4]);
+    if (step < 1) return undefined;
+    let low = min;
+    let high = max;
+    if (match[1] !== "*") {
+      low = Number(match[2]);
+      // `5/15` runs from 5 to the field's end; a bare `5` is just 5.
+      high = match[3] !== undefined ? Number(match[3]) : match[4] !== undefined ? max : low;
+    }
+    if (low < min || high > max || low > high) return undefined;
+    for (let value = low; value <= high; value += step) values.add(value);
+  }
+  return values;
+}
+
+/**
+ * A five-field cron (minute, hour, day of month, month, day of week), as
+ * GitHub's `schedule:` and Cloudflare's cron triggers write them: `*`,
+ * numbers, lists, ranges and steps. Day of week 7 is Sunday, as 0 is.
+ */
+export function parseCron(expression: string): Parsed<CronSpec> {
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length !== 5) {
+    return { ok: false, message: `"${clip(expression, 60)}" is not five cron fields` };
+  }
+  const [m, h, dom, mon, dow] = fields as [string, string, string, string, string];
+  const minutes = cronField(m, 0, 59);
+  const hours = cronField(h, 0, 23);
+  const days = cronField(dom, 1, 31);
+  const months = cronField(mon, 1, 12);
+  const weekdaysRaw = cronField(dow, 0, 7);
+  if (!minutes || !hours || !days || !months || !weekdaysRaw) {
+    return { ok: false, message: `"${clip(expression, 60)}" has a field this check can't read` };
+  }
+  const weekdays = new Set([...weekdaysRaw].map((day) => day % 7));
+  return {
+    ok: true,
+    value: {
+      minutes,
+      hours,
+      days,
+      months,
+      weekdays,
+      anyDay: dom === "*",
+      anyWeekday: dow === "*",
+    },
+  };
+}
+
+/** Whether a cron fires at this minute, read in UTC as GitHub and Cloudflare do. */
+export function cronMatches(spec: CronSpec, date: Date): boolean {
+  if (!spec.minutes.has(date.getUTCMinutes())) return false;
+  if (!spec.hours.has(date.getUTCHours())) return false;
+  if (!spec.months.has(date.getUTCMonth() + 1)) return false;
+  const day = spec.days.has(date.getUTCDate());
+  const weekday = spec.weekdays.has(date.getUTCDay());
+  // POSIX: with both day fields restricted, either may match; otherwise both must.
+  if (!spec.anyDay && !spec.anyWeekday) return day || weekday;
+  return day && weekday;
+}
+
+/** Each whole minute in [start, end) that matches `matches`, in ms since the epoch. */
+function minutesIn(start: number, end: number, matches: (date: Date) => boolean): number[] {
+  const times: number[] = [];
+  for (let t = Math.ceil(start / MINUTE_MS) * MINUTE_MS; t < end; t += MINUTE_MS) {
+    if (matches(new Date(t))) times.push(t);
+  }
+  return times;
+}
+
+/** When a cron fires in [start, end), each whole minute, in ms since the epoch. */
+export function cronTimesIn(spec: CronSpec, start: number, end: number): number[] {
+  return minutesIn(start, end, (date) => cronMatches(spec, date));
+}
+
+/**
+ * The Worker's cron triggers for one environment in `wrangler.toml`: its
+ * `[env.<name>.triggers]` table's `crons`, or the top-level `[triggers]`
+ * table's when the environment has none. Read with a few line rules, not a
+ * TOML parser: table headers, and one `crons = [ "..." ]` array of strings.
+ */
+export function workerCrons(toml: string, environment: "production" | "staging"): Parsed<string[]> {
+  const found = new Map<string, string[]>();
+  let table = "";
+  let collecting: string[] | undefined;
+  let buffer = "";
+  for (const raw of toml.split(/\r?\n/)) {
+    const line = raw.replace(/\s+#.*$/, "").replace(/^#.*$/, "");
+    if (collecting) {
+      buffer += line;
+      if (line.includes("]")) {
+        for (const match of buffer.matchAll(/"([^"]*)"/g)) collecting.push(match[1] as string);
+        collecting = undefined;
+        buffer = "";
+      }
+      continue;
+    }
+    const header = /^\s*(\[\[?)\s*([A-Za-z0-9_.-]+)\s*\]\]?\s*$/.exec(line);
+    if (header) {
+      // An array of tables (`[[...]]`) is never the triggers table itself.
+      table = header[1] === "[[" ? `${header[2]}[]` : (header[2] as string);
+      continue;
+    }
+    const crons = /^\s*crons\s*=\s*\[(.*)$/.exec(line);
+    if (crons && (table === "triggers" || table === `env.${environment}.triggers`)) {
+      const list: string[] = [];
+      found.set(table, list);
+      buffer = crons[1] as string;
+      if (buffer.includes("]")) {
+        for (const match of buffer.matchAll(/"([^"]*)"/g)) list.push(match[1] as string);
+        buffer = "";
+      } else collecting = list;
+    }
+  }
+  const crons = found.get(`env.${environment}.triggers`) ?? found.get("triggers");
+  if (!crons) {
+    return {
+      ok: false,
+      message: `wrangler.toml has no crons in [env.${environment}.triggers] or [triggers]`,
+    };
+  }
+  return { ok: true, value: crons };
+}
+
+type JobEffectKind = "merge" | "push" | "release" | "file issues" | "nothing that touches main";
+type JobSwitch = "RELEASE_AUTOPILOT" | "WORKSHOP" | "auto-import";
+
+/** What a scheduled job can do, and the switch that stops it. */
+interface JobEffect {
+  effect: JobEffectKind;
+  what: string;
+  switch?: JobSwitch;
+  /** Its jobs run only in production's repository, so a dry run's copy does nothing. */
+  productionRepoOnly?: boolean;
+}
+
+/** Each scheduled workflow this repository has, by file. A new one is "unknown effect" until listed. */
+const WORKFLOW_EFFECTS: Readonly<Record<string, JobEffect>> = {
+  ".github/workflows/release-autopilot.yml": {
+    effect: "release",
+    what: "cuts, merges and publishes a release (weekly from Monday, other days only for a Security entry)",
+    switch: "RELEASE_AUTOPILOT",
+    productionRepoOnly: true,
+  },
+  ".github/workflows/cve-scan.yml": {
+    effect: "file issues",
+    what: "files and closes CVE issues (its own switch is CVE_SCAN)",
+  },
+  ".github/workflows/codeql.yml": {
+    effect: "nothing that touches main",
+    what: "the weekly code scan",
+  },
+  ".github/workflows/security.yml": {
+    effect: "nothing that touches main",
+    what: "the weekly dependency audit and secret scan",
+  },
+  ".github/workflows/pr-preview.yml": {
+    effect: "nothing that touches main",
+    what: "deletes previews of closed pull requests",
+  },
+};
+
+/** The Worker's crons (src/scheduled.ts, `jobsForCron`), by environment. */
+const WORKER_CRON_EFFECTS: Readonly<Record<string, { production: JobEffect; staging: JobEffect }>> =
+  {
+    "*/5 * * * *": {
+      production: {
+        effect: "nothing that touches main",
+        what: "the sweeps; the mirror sweep pushes only an enabled push mirror, which step 5 turns on",
+      },
+      staging: {
+        effect: "nothing that touches main",
+        what: "the sweeps; the mirror sweep pushes only an enabled push mirror, which step 5 turns on",
+      },
+    },
+    "30 * * * *": {
+      production: {
+        effect: "merge",
+        what: "starts the Workshop (8 AM to 8 PM Central), which merges pull requests",
+        switch: "WORKSHOP",
+      },
+      staging: {
+        effect: "nothing that touches main",
+        what: "the hourly checks; staging starts no Workshop (workshop-dispatch is off there)",
+      },
+    },
+    "0 4 * * *": {
+      production: { effect: "nothing that touches main", what: "the daily backup" },
+      staging: {
+        effect: "nothing that touches main",
+        what: "the daily backup, with the restore drill on Mondays",
+      },
+    },
+    "0 6 * * *": {
+      production: {
+        effect: "nothing that touches main",
+        what: "housekeeping; its auto-sync brings GitHub's main into Stratum, which step 1's lock keeps still",
+      },
+      staging: {
+        effect: "nothing that touches main",
+        what: "housekeeping; its auto-sync brings GitHub's main into Stratum, which step 1's lock keeps still",
+      },
+    },
+  };
+
+const DEPENDABOT_EFFECT: JobEffect = {
+  effect: "nothing that touches main",
+  what: "opens update pull requests on GitHub; with the mirror's auto-import setting on, they come into Stratum as changes",
+  switch: "auto-import",
+};
+
+const WINDOW_SOURCE = `${BEFORE}, the cutover window`;
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** `2026-12-28 14:17 UTC`. */
+function utcTime(t: number): string {
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** The parts of a time in a zone: its date, hour, minute, weekday and the zone's short name. */
+function zoneParts(t: number, timeZone: string): Record<string, string> {
+  let format = ZONE_FORMATS.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "long",
+      hourCycle: "h23",
+      timeZoneName: "short",
+    });
+    ZONE_FORMATS.set(timeZone, format);
+  }
+  return Object.fromEntries(
+    format.formatToParts(new Date(t)).map((part) => [part.type, part.value]),
+  );
+}
+/** One formatter per zone: building one is far slower than using it. */
+const ZONE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+
+/** `2026-12-28 08:17 CST`, in the operator's zone. */
+function localTime(t: number, timeZone: string): string {
+  const p = zoneParts(t, timeZone);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${p.timeZoneName}`;
+}
+
+function operatorZone(ctx: Context): string {
+  const zone = ctx.deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return zone;
+  } catch {
+    return "UTC";
+  }
+}
+
+/** A scheduled job found in this checkout. */
+interface ScheduledJob {
+  check: string;
+  times: number[];
+  effect: JobEffect | undefined;
+  /** Why its times couldn't be read, when they couldn't. */
+  unread?: string;
+}
+
+/** The `schedule:` crons of every workflow in this checkout, by file. */
+function workflowSchedules(ctx: Context): Array<{ path: string; name: string; crons: string[] }> {
+  const found: Array<{ path: string; name: string; crons: string[] }> = [];
+  for (const path of ctx.deps.listWorkflowFiles()) {
+    const text = ctx.deps.readWorkingFile(path);
+    // Only a file with a `schedule` key can have one; parsing YAML is the slow part.
+    if (text === undefined || !/^\s*["']?schedule["']?\s*:/m.test(text)) continue;
+    let doc: Record<string, unknown> | undefined;
+    try {
+      doc = asObject(parseYaml(text));
+    } catch {
+      continue; // The workflow secrets check already fails a file that doesn't parse.
+    }
+    const schedule = asArray(field(asObject(doc?.on), "schedule"));
+    const crons = schedule
+      .map((entry) => asString(field(entry, "cron")))
+      .filter((cron): cron is string => cron !== undefined);
+    if (crons.length === 0) continue;
+    found.push({ path, name: asString(doc?.name) ?? path.split("/").pop() ?? path, crons });
+  }
+  return found;
+}
+
+/**
+ * Dependabot's runs from `.github/dependabot.yml`: each update's `interval`
+ * (daily on weekdays, weekly on its `day`, monthly on the 1st) at its `time`
+ * in its `timezone`. An update without a time runs when GitHub picks, so it
+ * is listed with no times.
+ */
+function dependabotJobs(ctx: Context, start: number, end: number): ScheduledJob[] {
+  const text = ctx.deps.readWorkingFile(".github/dependabot.yml");
+  if (text === undefined) return [];
+  let doc: Record<string, unknown> | undefined;
+  try {
+    doc = asObject(parseYaml(text));
+  } catch {
+    return [];
+  }
+  const jobs: ScheduledJob[] = [];
+  for (const update of asArray(doc?.updates)) {
+    const ecosystem = asString(field(update, "package-ecosystem")) ?? "?";
+    const schedule = asObject(field(update, "schedule")) ?? {};
+    const interval = asString(schedule.interval);
+    const time = asString(schedule.time);
+    const zone = asString(schedule.timezone) ?? "UTC";
+    const day = (asString(schedule.day) ?? "monday").toLowerCase();
+    const check = `Scheduled: Dependabot ${ecosystem} updates`;
+    const hm = time === undefined ? undefined : /^(\d{2}):(\d{2})$/.exec(time);
+    let valid = true;
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    } catch {
+      valid = false;
+    }
+    if (!hm || !valid || !interval || !["daily", "weekly", "monthly"].includes(interval)) {
+      jobs.push({
+        check,
+        times: [],
+        effect: DEPENDABOT_EFFECT,
+        unread: `its schedule (${clip(JSON.stringify(schedule), 80)}) gives no time this check can read`,
+      });
+      continue;
+    }
+    const times = minutesIn(start, end, (date) => {
+      const p = zoneParts(date.getTime(), zone);
+      if (`${p.hour}:${p.minute}` !== `${hm[1]}:${hm[2]}`) return false;
+      const weekday = (p.weekday ?? "").toLowerCase();
+      if (interval === "daily") return weekday !== "saturday" && weekday !== "sunday";
+      if (interval === "weekly") return weekday === day;
+      return p.day === "01";
+    });
+    jobs.push({ check, times, effect: DEPENDABOT_EFFECT });
+  }
+  return jobs;
+}
+
+/** The off switches, read once: `on`, `off` or why it couldn't be read. */
+async function readSwitch(ctx: Context, name: JobSwitch): Promise<{ on?: boolean; text: string }> {
+  if (name === "auto-import") {
+    const { mirror, error } = await readMirror(ctx);
+    if (mirror === undefined) return { text: `auto-import unknown: ${error ?? "unreadable"}` };
+    if (mirror === null) return { on: false, text: "auto-import: no mirror" };
+    const on = mirror.autoImportDependencyUpdates === true;
+    return { on, text: `auto-import is ${on ? "on" : "off"}` };
+  }
+  const reply = await ctx.read.gh(ctx.read.repoPath(`/actions/variables/${name}`));
+  if (reply.status === 404) return { on: true, text: `${name} is not set, so it is on` };
+  const value = asString(field(reply.body, "value"));
+  if (reply.status !== 200 || value === undefined) {
+    return { text: `${name} unknown: ${describeFailure(reply, name)}` };
+  }
+  return value === "off"
+    ? { on: false, text: `${name} is off` }
+    : { on: true, text: `${name} is ${value === "on" ? "on" : JSON.stringify(value)}` };
+}
+
+/**
+ * The cutover window (SI-447): every scheduled job that fires inside it, from
+ * this checkout's workflows, the Worker's crons for the target's environment
+ * in `wrangler.toml` and Dependabot's schedule, each with its first time in
+ * UTC and the operator's zone, what it can do (`WORKFLOW_EFFECTS`,
+ * `WORKER_CRON_EFFECTS`) and its off switch. A job that can merge, push or
+ * release with its switch on (or unread), or one this script doesn't know,
+ * is a warn. Release Autopilot's Monday run, which cuts the weekly release,
+ * gets a line of its own.
+ */
+async function checkCutoverWindow(ctx: Context): Promise<void> {
+  const window = windowOf(ctx);
+  const start = window.start;
+  const end = start + window.hours * HOUR_MS;
+  const zone = operatorZone(ctx);
+  const hours = `${window.hours} ${window.hours === 1 ? "hour" : "hours"}`;
+  const jobs: ScheduledJob[] = [];
+  const workflows = workflowSchedules(ctx);
+
+  for (const workflow of workflows) {
+    const file = workflow.path.split("/").pop() ?? workflow.path;
+    const check = `Scheduled: ${clip(workflow.name, 60)} (${file})`;
+    const times = new Set<number>();
+    const unread: string[] = [];
+    for (const cron of workflow.crons) {
+      const spec = parseCron(cron);
+      if (!spec.ok) unread.push(spec.message);
+      else for (const t of cronTimesIn(spec.value, start, end)) times.add(t);
+    }
+    jobs.push({
+      check,
+      times: [...times].sort((a, b) => a - b),
+      effect: WORKFLOW_EFFECTS[workflow.path],
+      ...(unread.length > 0 ? { unread: unread.join("; ") } : {}),
+    });
+  }
+
+  const environment = ctx.target.production ? "production" : "staging";
+  const toml = ctx.deps.readWorkingFile("wrangler.toml");
+  const crons = toml === undefined ? undefined : workerCrons(toml, environment);
+  if (!crons?.ok) {
+    ctx.emit(
+      "by hand",
+      "Worker crons",
+      `${crons ? crons.message : "this checkout has no wrangler.toml"}: check the ${environment} Worker's cron triggers for the window by hand`,
+      WINDOW_SOURCE,
+    );
+  } else {
+    for (const cron of crons.value) {
+      const spec = parseCron(cron);
+      const effect = WORKER_CRON_EFFECTS[cron]?.[environment];
+      jobs.push({
+        check: `Scheduled: Worker cron ${cron}`,
+        times: spec.ok ? cronTimesIn(spec.value, start, end) : [],
+        effect,
+        ...(spec.ok ? {} : { unread: spec.message }),
+      });
+    }
+  }
+  jobs.push(...dependabotJobs(ctx, start, end));
+
+  const listed = jobs.filter((job) => job.times.length > 0 || job.unread !== undefined);
+  ctx.emit(
+    "pass",
+    "Cutover window",
+    `${utcTime(start)} to ${utcTime(end)} (${hours}; ${localTime(start, zone)} to ${localTime(end, zone)} for you, ${zone}); ${listed.length} scheduled ${listed.length === 1 ? "job fires" : "jobs fire"} in it`,
+    WINDOW_SOURCE,
+  );
+
+  const switches = new Map<JobSwitch, { on?: boolean; text: string }>();
+  const switchState = async (name: JobSwitch) => {
+    let state = switches.get(name);
+    if (!state) {
+      state = await readSwitch(ctx, name);
+      switches.set(name, state);
+    }
+    return state;
+  };
+
+  for (const job of listed) {
+    const first = job.times[0];
+    const when =
+      first === undefined
+        ? (job.unread ?? "no time")
+        : `${utcTime(first)} (${localTime(first, zone)}), ${job.times.length === 1 ? "once" : `${job.times.length} times`} in the window`;
+    const effect = job.effect;
+    if (!effect) {
+      ctx.emit(
+        "warn",
+        job.check,
+        `${when}: unknown effect: this script's table doesn't say what it does. Read it, and turn it off for the window if it can push, merge or release`,
+        WINDOW_SOURCE,
+      );
+      continue;
+    }
+    const touchesMain = ["merge", "push", "release"].includes(effect.effect);
+    const parts = [`${when}: ${effect.effect}: ${effect.what}`];
+    let status: Status = "pass";
+    if (effect.productionRepoOnly && !ctx.target.production) {
+      parts.push(
+        `its jobs run only in ${PRODUCTION_REPO}, so the scratch repository's copy does nothing`,
+      );
+    } else if (effect.switch) {
+      const state = await switchState(effect.switch);
+      parts.push(state.text);
+      if (touchesMain && state.on !== false) {
+        status = "warn";
+        parts.push(
+          effect.switch === "auto-import"
+            ? "turn it off for the window"
+            : "set it to off for the window (step 1 does)",
+        );
+      }
+    } else if (touchesMain) {
+      status = "warn";
+      parts.push("it has no off switch: plan the window around it");
+    }
+    if (job.unread && first !== undefined) parts.push(job.unread);
+    ctx.emit(status, job.check, parts.join("; "), WINDOW_SOURCE);
+  }
+
+  // The weekly release: Release Autopilot's first run of the week, on Monday.
+  const autopilot = workflows.find(
+    (workflow) => workflow.path === ".github/workflows/release-autopilot.yml",
+  );
+  if (autopilot) {
+    const specs = autopilot.crons
+      .map((cron) => parseCron(cron))
+      .filter((spec): spec is { ok: true; value: CronSpec } => spec.ok)
+      .map((spec) => spec.value);
+    const runs = (from: number, to: number) =>
+      minutesIn(from, to, (date) => specs.some((spec) => cronMatches(spec, date)));
+    const monday = runs(start, end).find((t) => new Date(t).getUTCDay() === 1);
+    if (monday === undefined) {
+      const next = runs(end, end + 8 * 24 * HOUR_MS).find((t) => new Date(t).getUTCDay() === 1);
+      ctx.emit(
+        "pass",
+        "Weekly release day",
+        `no Monday run of Release Autopilot in the window${next === undefined ? "" : `; the next is ${utcTime(next)} (${localTime(next, zone)})`}`,
+        WINDOW_SOURCE,
+      );
+    } else {
+      const when = `${WEEKDAYS[new Date(monday).getUTCDay()]} ${utcTime(monday)} (${localTime(monday, zone)})`;
+      if (!ctx.target.production) {
+        ctx.emit(
+          "pass",
+          "Weekly release day",
+          `${when} is in the window, the run that cuts the weekly release; it runs only in ${PRODUCTION_REPO}`,
+          WINDOW_SOURCE,
+        );
+      } else {
+        const state = await switchState("RELEASE_AUTOPILOT");
+        ctx.emit(
+          state.on === false ? "pass" : "warn",
+          "Weekly release day",
+          `${when} is in the window, the run that cuts the weekly release; ${state.text}${state.on === false ? "" : ": set it to off for the window (step 1 does), or move the window"}`,
+          WINDOW_SOURCE,
+        );
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The operator's token and the release token's lifetime (SI-448)
+// ---------------------------------------------------------------------------
+
+/** How long after the window's end the operator's token must still work. */
+export const OPERATOR_TOKEN_MARGIN_HOURS = 24;
+/** The days after step 7 that every merge goes through Stratum (SI-167). */
+export const AFTER_SWITCH_DAYS = 30;
+
+function dateOnly(t: number): string {
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+/**
+ * The operator's token (SI-448), from `GET /api/users/me`'s `credential`
+ * (the calling credential's kind, scope and expiry, never its secret) and
+ * the project's approvers route, which only the project's admins can read: a
+ * person's API token or legacy key, `read_write`, admin on the project, and
+ * good for `OPERATOR_TOKEN_MARGIN_HOURS` past the window's end.
+ */
+async function checkOperatorToken(ctx: Context, me: Reply): Promise<void> {
+  const check = "Operator token";
+  const source = "Set up the shell";
+  const body = asObject(me.body);
+  if (me.status !== 200 || !body) {
+    ctx.emit("fail", check, describeFailure(me, "the token's own details"), source);
+    return;
+  }
+  const window = windowOf(ctx);
+  const windowEnd = window.start + window.hours * HOUR_MS;
+  const missing: string[] = [];
+  const unknown: string[] = [];
+  const credential = asObject(body.credential);
+  const username = asString(body.username);
+  if (body.actingAs !== "user") {
+    const agent = asString(field(body.agent, "name"));
+    missing.push(
+      `it is an agent's credential${agent ? ` (${clip(agent, 40)})` : ""}, not a person's: use your own API token`,
+    );
+  } else if (!credential) {
+    unknown.push(
+      "the instance doesn't report the token's kind, scope or expiry (GET /api/users/me has no credential, so it predates SI-448): check them on the token's settings page",
+    );
+  } else if (credential.kind === "oauth_grant" || credential.kind === "session") {
+    missing.push(
+      `it is ${credential.kind === "oauth_grant" ? "an OAuth grant" : "a browser session"}, not a personal API token: the merge freeze takes a personal token`,
+    );
+  } else if (credential.kind !== "api_token" && credential.kind !== "legacy_key") {
+    missing.push(
+      `it is a ${clip(String(credential.kind), 30)} credential, not a personal API token`,
+    );
+  }
+  if (credential && credential.scope !== "read_write" && body.actingAs === "user") {
+    missing.push(
+      `scope ${clip(String(credential.scope ?? "unknown"), 20)}, not read_write: steps 1, 2, 5 and 7 write`,
+    );
+  }
+  const approvers = await ctx.read.stratum("/approvers");
+  if (approvers.status === 403 || approvers.status === 404) {
+    missing.push(`no admin on ${ctx.target.project}: steps 1, 5 and 7 need a project admin`);
+  } else if (approvers.status === 401) {
+    missing.push(
+      `no admin on ${ctx.target.project}: the instance answers 401 for its admins' route`,
+    );
+  } else if (approvers.status !== 200) {
+    unknown.push(`${describeFailure(approvers, "whether it is an admin of the project")}`);
+  }
+  let expiry = "";
+  if (credential && body.actingAs === "user") {
+    const expiresAt = credential.expiresAt;
+    if (expiresAt === null) expiry = "never expires";
+    else if (typeof expiresAt === "string" && !Number.isNaN(Date.parse(expiresAt))) {
+      const at = Date.parse(expiresAt);
+      if (at <= windowEnd) {
+        missing.push(
+          `expires ${utcTime(at)}, before the window ends at ${utcTime(windowEnd)}: make a new one`,
+        );
+      } else if (at - windowEnd <= OPERATOR_TOKEN_MARGIN_HOURS * HOUR_MS) {
+        missing.push(
+          `expires ${utcTime(at)}, not more than ${OPERATOR_TOKEN_MARGIN_HOURS} hours after the window ends at ${utcTime(windowEnd)}: make one that lasts past the day`,
+        );
+      } else {
+        const days = Math.floor((at - windowEnd) / (24 * HOUR_MS));
+        expiry = `expires ${utcTime(at)}, ${days} ${days === 1 ? "day" : "days"} after the window ends`;
+      }
+    } else if (credential.kind !== "oauth_grant") {
+      unknown.push(
+        "the instance doesn't say when it expires: check it on the token's settings page",
+      );
+    }
+  }
+  if (missing.length > 0) {
+    ctx.emit("fail", check, missing.join("; "), source);
+    return;
+  }
+  if (unknown.length > 0) {
+    ctx.emit("by hand", check, unknown.join("; "), source);
+    return;
+  }
+  const kind = credential?.kind === "legacy_key" ? "legacy account key" : "personal API token";
+  ctx.emit(
+    "pass",
+    check,
+    `${username ? `@${clip(username, 40)}'s ` : ""}${kind}, read_write, admin on ${ctx.target.project}, ${expiry}`,
+    source,
+  );
+}
+
+/**
+ * The release token's lifetime (SI-448): the maximum token lifetime of the
+ * org that owns the project (SI-403), from `GET /api/orgs/:slug/security`.
+ * Under `AFTER_SWITCH_DAYS`, a `STRATUM_API_TOKEN` made on cutover day expires
+ * inside the 30 days and releases stop, so this warns with the date to renew
+ * it by. A personal project has no org, so no limit.
+ */
+async function checkReleaseTokenLifetime(ctx: Context, me: Reply): Promise<void> {
+  const check = "Release token lifetime";
+  const source = "Releases";
+  const slug = ctx.target.namespace.slice(1);
+  const username = asString(field(me.body, "username"));
+  const orgs = asArray(field(me.body, "orgs")).map((org) => asString(field(org, "slug")));
+  if (username !== undefined && username.toLowerCase() === slug && !orgs.includes(slug)) {
+    ctx.emit(
+      "pass",
+      check,
+      `${ctx.target.project} is a personal project: no org's maximum token lifetime applies to STRATUM_API_TOKEN`,
+      source,
+    );
+    return;
+  }
+  const reply = await stratumGet(ctx.deps, ctx.target, `/api/orgs/${slug}/security`);
+  const policy = asObject(reply.body);
+  if (reply.status !== 200 || !policy || !("maxTokenLifetimeDays" in policy)) {
+    ctx.emit(
+      "by hand",
+      check,
+      `${describeFailure(reply, `@${slug}'s security settings`)}; check the org's maximum token lifetime on its security settings page: under ${AFTER_SWITCH_DAYS} days, STRATUM_API_TOKEN expires inside the ${AFTER_SWITCH_DAYS} days after step 7`,
+      source,
+    );
+    return;
+  }
+  const days = policy.maxTokenLifetimeDays;
+  if (days === null) {
+    ctx.emit(
+      "pass",
+      check,
+      `@${slug} sets no maximum token lifetime: STRATUM_API_TOKEN can outlast the ${AFTER_SWITCH_DAYS} days after step 7`,
+      source,
+    );
+    return;
+  }
+  if (typeof days !== "number" || !Number.isFinite(days) || days <= 0) {
+    ctx.emit(
+      "by hand",
+      check,
+      `@${slug}'s maximum token lifetime reads ${clip(JSON.stringify(days), 40)}; check it on its security settings page`,
+      source,
+    );
+    return;
+  }
+  if (days >= AFTER_SWITCH_DAYS) {
+    ctx.emit(
+      "pass",
+      check,
+      `@${slug}'s maximum token lifetime is ${days} days: a STRATUM_API_TOKEN made on cutover day lasts the ${AFTER_SWITCH_DAYS} days after step 7`,
+      source,
+    );
+    return;
+  }
+  const cutoverDay = windowOf(ctx).start;
+  const renewBy = dateOnly(cutoverDay + days * 24 * HOUR_MS);
+  ctx.emit(
+    "warn",
+    check,
+    `@${slug}'s maximum token lifetime is ${days} days: a STRATUM_API_TOKEN made on cutover day (${dateOnly(cutoverDay)}) expires by ${renewBy}, inside the ${AFTER_SWITCH_DAYS} days after step 7. Renew it by ${renewBy}, and every ${days} days after, and add the date to SI-167's tracking: see the runbook's Releases section`,
+    source,
+  );
+}
+
+/** The two token lines, from one read of the token's own details. */
+async function checkTokens(ctx: Context): Promise<void> {
+  const me = await stratumGet(ctx.deps, ctx.target, "/api/users/me");
+  await checkOperatorToken(ctx, me);
+  await checkReleaseTokenLifetime(ctx, me);
+}
+
+// ---------------------------------------------------------------------------
+// rolled-back: the whole cutover's rollback is complete (SI-446)
+// ---------------------------------------------------------------------------
+
+const ROLLBACK = "Rolling back the whole cutover";
+
+/** Where step 1 saves each file, as the runbook writes the command. */
+const SAVED_BY: Record<SavedFile, string> = {
+  [PROTECT_MAIN_BEFORE]: `gh api "repos/$REPO/rulesets/$RULESET_ID" > ${PROTECT_MAIN_BEFORE}`,
+  [REPO_VARIABLES_BEFORE]: `gh variable list -R "$REPO" > ${REPO_VARIABLES_BEFORE}`,
+};
+
+/** One of step 1's saved files, or the line saying it isn't there and where it comes from. */
+function savedFile(ctx: Context, name: SavedFile): { text?: string; missing?: string } {
+  const text = ctx.deps.readSavedFile?.(name);
+  if (text !== undefined) return { text };
+  return {
+    missing: `${name} is not in ${ctx.deps.savedDir ?? "the current directory"}. Step 1, item 3 saves it in the directory it ran in (${SAVED_BY[name]}): run this from there, or pass --saved-dir`,
+  };
+}
+
+/** JSON with every object's keys sorted, so two equal values print the same. */
+function canonical(value: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    const object = asObject(v);
+    if (!object) return v === undefined ? null : v;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort()
+        .map((key) => [key, sort(object[key])]),
+    );
+  };
+  return JSON.stringify(sort(value)) ?? "null";
+}
+
+/** The ruleset fields step 1's rollback puts back from `PROTECT_MAIN_BEFORE`. */
+const RULESET_FIELDS = ["name", "target", "enforcement", "conditions", "rules", "bypass_actors"];
+
+/**
+ * How a ruleset on GitHub differs from the saved one, field by field, in the
+ * fields step 1's rollback sends back. Rules compare as a set, by their whole
+ * JSON. `unseen` names a bypass list either side lacks: GitHub leaves it out
+ * of a ruleset the caller can't edit.
+ */
+export function rulesetDifferences(
+  saved: Record<string, unknown>,
+  live: Record<string, unknown>,
+): { differences: string[]; unseen: string[] } {
+  const differences: string[] = [];
+  const unseen: string[] = [];
+  for (const key of RULESET_FIELDS) {
+    if (key === "bypass_actors" && (!Array.isArray(saved[key]) || !Array.isArray(live[key]))) {
+      unseen.push(
+        `${Array.isArray(saved[key]) ? "GitHub's reply" : `${PROTECT_MAIN_BEFORE}`} has no bypass_actors list, which GitHub leaves out when the gh sign-in can't edit the ruleset; compare the bypass list on the ruleset's settings page`,
+      );
+      continue;
+    }
+    if (key === "rules") {
+      const savedRules = asArray(saved.rules).map(canonical);
+      const liveRules = asArray(live.rules).map(canonical);
+      const type = (rule: string) => String(field(JSON.parse(rule), "type") ?? "?");
+      const added = liveRules.filter((rule) => !savedRules.includes(rule)).map(type);
+      const gone = savedRules.filter((rule) => !liveRules.includes(rule)).map(type);
+      const parts = [
+        ...(added.length > 0 ? [`on GitHub but not saved: ${added.join(", ")}`] : []),
+        ...(gone.length > 0 ? [`saved but not on GitHub: ${gone.join(", ")}`] : []),
+      ];
+      if (parts.length > 0) differences.push(`rules: ${parts.join("; ")}`);
+      continue;
+    }
+    const before = canonical(saved[key]);
+    const now = canonical(live[key]);
+    if (before !== now) {
+      differences.push(`${key}: saved ${clip(before, 200)}, on GitHub ${clip(now, 200)}`);
+    }
+  }
+  return { differences, unseen };
+}
+
+/** A GitHub variable name; GitHub keeps them upper case and compares them so. */
+const VARIABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * `gh variable list -R "$REPO" > repo-variables-before.txt`: written to a
+ * file, gh prints one variable a line, name, value and update time separated
+ * by tabs. `unreadable` holds the line numbers that aren't that (the table gh
+ * prints to a terminal, say), so they fail rather than read as "not set".
+ */
+export function parseVariableList(text: string): {
+  variables: Map<string, string>;
+  unreadable: number[];
+} {
+  const variables = new Map<string, string>();
+  const unreadable: number[] = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (line.trim() === "") return;
+    const cells = line.split("\t");
+    const name = cells[0]?.trim() ?? "";
+    if (cells.length < 2 || !VARIABLE_NAME_RE.test(name)) {
+      unreadable.push(index + 1);
+      return;
+    }
+    variables.set(name.toUpperCase(), cells[1] as string);
+  });
+  return { variables, unreadable };
+}
+
+async function checkMirrorRolledBack(ctx: Context): Promise<void> {
+  const { mirror, error } = await readMirror(ctx);
+  if (mirror === undefined) {
+    ctx.emit("fail", "Push mirror disabled", error ?? "unreadable", "Step 5 Rollback");
+    return;
+  }
+  if (mirror === null) {
+    ctx.emit("pass", "Push mirror disabled", "no mirror configured: layer mode", "Step 5 Rollback");
+    ctx.emit(
+      "by hand",
+      "Mirror's last push",
+      "no mirror, so no last push to compare: check that GitHub's main has every merge made in Stratum",
+      "Step 5 Rollback",
+    );
+    return;
+  }
+  ctx.emit(
+    mirror.enabled === true ? "fail" : "pass",
+    "Push mirror disabled",
+    mirror.enabled === true
+      ? "still enabled, so the project is still in forge mode: step 5's rollback disables it"
+      : "disabled, the project is back in layer mode",
+    "Step 5 Rollback",
+  );
+  const stratum = await ctx.read.stratumMain();
+  const pushed = asString(mirror.lastPushedSha);
+  if (!stratum.oid) {
+    ctx.emit("fail", "Mirror's last push", stratum.error ?? "unreadable", "Step 5 Rollback");
+    return;
+  }
+  if (pushed === stratum.oid) {
+    ctx.emit(
+      "pass",
+      "Mirror's last push",
+      `${pushed}, Stratum's main: every merge made in Stratum reached GitHub`,
+      "Step 5 Rollback",
+    );
+    return;
+  }
+  // GitHub can merge again once rolled back, and its merges sync into Stratum's
+  // main while the disabled mirror's last push stays put. What matters is that
+  // GitHub's main holds every commit on Stratum's main.
+  const reply = await ctx.read.gh(ctx.read.repoPath(`/compare/${stratum.oid}...main`));
+  const status = asString(field(reply.body, "status"));
+  if (reply.status === 200 && (status === "identical" || status === "ahead")) {
+    ctx.emit(
+      "pass",
+      "Mirror's last push",
+      `GitHub's main contains Stratum's main ${short(stratum.oid)} (lastPushedSha ${short(pushed)}, from before GitHub merged again)`,
+      "Step 5 Rollback",
+    );
+  } else if (reply.status === 200 || reply.status === 404) {
+    ctx.emit(
+      "fail",
+      "Mirror's last push",
+      `GitHub's main lacks commits on Stratum's main ${short(stratum.oid)}${status ? ` (${status})` : ""}: push them before GitHub merges again`,
+      "Step 5 Rollback",
+    );
+  } else {
+    ctx.emit(
+      "by hand",
+      "Mirror's last push",
+      `lastPushedSha ${short(pushed)}, Stratum main ${short(stratum.oid)}, and ${describeFailure(reply, "the comparison with GitHub's main")}: check that GitHub's main has every merge made in Stratum`,
+      "Step 5 Rollback",
+    );
+  }
+}
+
+async function checkProtectMainRolledBack(ctx: Context): Promise<void> {
+  const check = `Protect Main matches ${PROTECT_MAIN_BEFORE}`;
+  const source = "Step 1 Rollback";
+  const { text, missing } = savedFile(ctx, PROTECT_MAIN_BEFORE);
+  if (text === undefined) {
+    ctx.emit("fail", check, missing ?? "missing", source);
+    return;
+  }
+  let saved: Record<string, unknown> | undefined;
+  try {
+    saved = asObject(JSON.parse(text));
+  } catch {
+    saved = undefined;
+  }
+  if (!saved || !Array.isArray(saved.rules)) {
+    ctx.emit(
+      "fail",
+      check,
+      `${PROTECT_MAIN_BEFORE} is not a ruleset in JSON (GitHub's answer for Protect Main, with its rules): save it again only from a ruleset you know is the one before the cutover`,
+      source,
+    );
+    return;
+  }
+  const { ruleset, id, error } = await ctx.read.protectMain();
+  if (!ruleset) {
+    ctx.emit("fail", check, error ?? "missing", source);
+    return;
+  }
+  const { differences, unseen } = rulesetDifferences(saved, ruleset);
+  const savedId = saved.id;
+  const idNote =
+    typeof savedId === "number" && savedId !== id
+      ? `; the saved ruleset was id ${savedId}, GitHub's Protect Main is id ${id}`
+      : "";
+  if (differences.length > 0) {
+    ctx.emit("fail", check, `${differences.join("; ")}${idNote}`, source);
+  } else if (unseen.length > 0) {
+    ctx.emit("by hand", check, `the rest matches; ${unseen.join("; ")}${idNote}`, source);
+  } else {
+    ctx.emit(
+      "pass",
+      check,
+      `name, target, enforcement, conditions, rules and bypass list as saved${idNote}`,
+      source,
+    );
+  }
+}
+
+const VARIABLE_PAGES = 17;
+
+/** Every repository variable, name (upper case) to value, read page by page. */
+async function readVariables(
+  ctx: Context,
+): Promise<{ variables?: Map<string, string>; error?: string }> {
+  const variables = new Map<string, string>();
+  // GitHub lists at most 30 a page, and a repository holds at most 500: 17 pages.
+  let complete = false;
+  for (let page = 1; page <= VARIABLE_PAGES; page++) {
+    const reply = await ctx.read.gh(
+      ctx.read.repoPath(`/actions/variables?per_page=30&page=${page}`),
+    );
+    if (reply.status !== 200) {
+      return { error: describeFailure(reply, "the repository's variables") };
+    }
+    const list = asArray(field(reply.body, "variables"));
+    for (const variable of list) {
+      const name = asString(field(variable, "name"));
+      const value = asString(field(variable, "value"));
+      if (name !== undefined && value !== undefined) variables.set(name.toUpperCase(), value);
+    }
+    const total = field(reply.body, "total_count");
+    if (list.length < 30 || (typeof total === "number" && variables.size >= total)) {
+      complete = true;
+      break;
+    }
+  }
+  if (!complete) {
+    return {
+      error: `GitHub still had variables after ${VARIABLE_PAGES} pages of 30, more than a repository can hold: compare them by hand`,
+    };
+  }
+  return { variables };
+}
+
+/** One variable, now and as saved, in words. */
+function variableDifference(
+  name: string,
+  now: string | undefined,
+  before: string | undefined,
+): string | undefined {
+  if (now === before) return undefined;
+  if (now === undefined) return `${name} not set, saved ${JSON.stringify(before)}`;
+  if (before === undefined) return `${name} ${JSON.stringify(now)}, not set before`;
+  return `${name} ${JSON.stringify(now)}, saved ${JSON.stringify(before)}`;
+}
+
+async function checkVariablesRolledBack(ctx: Context): Promise<void> {
+  const source = "Step 1 Rollback";
+  const { text, missing } = savedFile(ctx, REPO_VARIABLES_BEFORE);
+  if (text === undefined) {
+    ctx.emit("fail", "Repository variables", missing ?? "missing", source);
+    return;
+  }
+  const saved = parseVariableList(text);
+  if (saved.unreadable.length > 0) {
+    ctx.emit(
+      "fail",
+      "Repository variables",
+      `${REPO_VARIABLES_BEFORE} ${saved.unreadable.length === 1 ? "line" : "lines"} ${saved.unreadable.slice(0, 5).join(", ")} ${saved.unreadable.length === 1 ? "has" : "have"} no tab between name and value, so it is not what ${SAVED_BY[REPO_VARIABLES_BEFORE]} writes: read the values from it by hand`,
+      source,
+    );
+    return;
+  }
+  const { variables, error } = await readVariables(ctx);
+  if (!variables) {
+    ctx.emit("fail", "Repository variables", error ?? "unreadable", source);
+    return;
+  }
+  const named = ["RELEASE_AUTOPILOT", "WORKSHOP"];
+  for (const name of named) {
+    const now = variables.get(name);
+    const before = saved.variables.get(name);
+    const check = `Variable ${name}`;
+    if (now === before) {
+      ctx.emit(
+        "pass",
+        check,
+        now === undefined ? "not set, as before" : `${JSON.stringify(now)}, as saved`,
+        source,
+      );
+    } else if (before === undefined) {
+      ctx.emit(
+        "fail",
+        check,
+        `${JSON.stringify(now)}, not set before: gh variable delete ${name} -R "$REPO"`,
+        source,
+      );
+    } else {
+      ctx.emit(
+        "fail",
+        check,
+        `${now === undefined ? "not set" : JSON.stringify(now)}, saved ${JSON.stringify(before)}: gh variable set ${name} --body VALUE -R "$REPO" with the saved value`,
+        source,
+      );
+    }
+  }
+  const others = [...new Set([...variables.keys(), ...saved.variables.keys()])]
+    .filter((name) => !named.includes(name))
+    .sort();
+  const differ = others
+    .map((name) => variableDifference(name, variables.get(name), saved.variables.get(name)))
+    .filter((line): line is string => line !== undefined);
+  ctx.emit(
+    differ.length === 0 ? "pass" : "fail",
+    "Other repository variables",
+    differ.length === 0
+      ? `${others.length} more, each as saved`
+      : differ.map((line) => clip(line, 120)).join("; "),
+    source,
+  );
+}
+
+async function checkSyncRolledBack(ctx: Context): Promise<void> {
+  const source = "Step 5 Rollback";
+  const reply = await ctx.read.stratum("/sync/status");
+  const status = asObject(reply.body);
+  if (reply.status !== 200 || !status) {
+    ctx.emit("fail", "Sync hasUpdates", describeFailure(reply, "the sync status"), source);
+    return;
+  }
+  if (status.hasUpdates === false) {
+    ctx.emit("pass", "Sync hasUpdates", "false: GitHub has nothing Stratum lacks", source);
+    return;
+  }
+  const latest = asString(status.latestCommit);
+  if (status.hasUpdates === true && status.commitsBehind === 1 && latest !== undefined) {
+    const stratum = await ctx.read.stratumMain();
+    if (stratum.oid === latest) {
+      ctx.emit(
+        "to do",
+        "Sync hasUpdates",
+        `true once, for Stratum's own main ${short(latest)}, as expected after merges in Stratum (gap 16): sync again, with step 2's command, until it answers false, then run this again`,
+        source,
+      );
+      return;
+    }
+  }
+  const behind =
+    typeof status.commitsBehind === "number" ? `, ${status.commitsBehind} commits behind` : "";
+  ctx.emit(
+    "fail",
+    "Sync hasUpdates",
+    status.hasUpdates === true
+      ? `true${behind}, latest ${short(latest)}; GitHub has commits Stratum lacks: sync until it answers false and find out where they came from`
+      : `${JSON.stringify(status.hasUpdates ?? null)}: no sync answer yet; sync with step 2's command until it answers false`,
+    source,
+  );
+}
+
+async function checkExternalChanges(ctx: Context): Promise<void> {
+  const source = "Step 5 Rollback";
+  const reply = await ctx.read.stratum("/changes?status=external&limit=500");
+  const changes = field(reply.body, "changes");
+  if (reply.status !== 200 || !Array.isArray(changes)) {
+    ctx.emit("fail", "External changes", describeFailure(reply, "external changes"), source);
+    return;
+  }
+  const ids = changes.map((change) => asString(field(change, "id")) ?? "?");
+  ctx.emit(
+    ids.length === 0 ? "pass" : "fail",
+    "External changes",
+    ids.length === 0
+      ? "none open"
+      : `${ids.slice(0, 20).join(", ")} still open: reject each on its change page (its pull request stays open on GitHub)`,
+    source,
+  );
+}
+
+/**
+ * `rolled-back` (SI-446): the end of "Rolling back the whole cutover". The
+ * project is back in layer mode and GitHub can merge again: the mirror is off
+ * after pushing Stratum's main, the freeze is lifted, Protect Main and the
+ * repository variables are as step 1 saved them, the force-push ruleset is as
+ * step 4's rollback leaves it, the workflows are active, the sync finds
+ * nothing new and no external change is left open.
+ */
+async function rolledBack(ctx: Context): Promise<void> {
+  await checkMirrorRolledBack(ctx);
+  await checkFreeze(ctx, false, "Step 1 Rollback");
+  await checkProtectMainRolledBack(ctx);
+  await checkForcePushRuleset(
+    ctx,
+    `not found: step 4's rollback leaves it in place. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
+    "Step 4 Rollback",
+    true,
+  );
+  await checkVariablesRolledBack(ctx);
+  await checkWorkflowState(ctx, "CI - Main Branch", "active", ROLLBACK);
+  await checkWorkflowState(ctx, "Release Autopilot", "active", ROLLBACK);
+  await checkSyncRolledBack(ctx);
+  await checkExternalChanges(ctx);
+}
+
 const STEPS: Record<Point, (ctx: Context) => Promise<void>> = {
   preflight,
   "step-0": step0,
@@ -2386,6 +3876,7 @@ const STEPS: Record<Point, (ctx: Context) => Promise<void>> = {
   "step-5": step5,
   "step-6": step6,
   "step-7": step7,
+  "rolled-back": rolledBack,
 };
 
 /** Run the read-only checks for one point of the runbook. */
@@ -2407,4 +3898,24 @@ export async function runChecks(
     emit("fail", "Check run", `stopped early: ${clip(reason)}`, point);
   }
   return { results, notes };
+}
+
+/**
+ * The preflight's GitHub App installation check alone (`checkAppInstallation`),
+ * for `cutover:dry-run-prepare` (SI-444): the same reads and the same verdict,
+ * `pass` once App `appId` is installed on the target's repository with the
+ * permissions and events the runbook asks for. Read-only.
+ */
+export async function checkAppInstalled(
+  target: Target,
+  deps: CheckDeps,
+  appId: number,
+): Promise<CheckResult[]> {
+  const results: CheckResult[] = [];
+  const emit: Emit = (status, check, detail, source) => {
+    results.push({ status, check, detail, source });
+  };
+  const ctx: Context = { read: new Reader(deps, target), target, deps, emit, notes: [] };
+  await checkAppInstallation(ctx, appId);
+  return results;
 }

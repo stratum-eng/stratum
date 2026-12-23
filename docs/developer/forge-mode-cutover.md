@@ -44,7 +44,19 @@ and the dry run itself). For the deploy box, the run that counts is production's
 the dry run.
 
 `npm run cutover:check -- preflight` reads what it can of this list for you.
-See [The check script](#the-check-script).
+See [The check script](#the-check-script). Run it with the planned window, the
+time step 0 starts as an ISO time with its zone and the hours you expect the
+cutover to take, so it lists every scheduled job that would push, merge or
+release during the cutover (SI-447):
+
+```bash
+npm run cutover:check -- preflight --project "$PROJECT" --repo "$REPO" \
+  --stratum-url "$STRATUM_URL" --token-file "$STRATUM_AUTH" --window 2027-01-05T15:00:00Z/4
+```
+
+Pick a window with no `warn` line, or turn off what it names first. Step 1
+turns off `RELEASE_AUTOPILOT` and `WORKSHOP`, but a window that starts before
+step 1 has the jobs they stop still on.
 
 - [ ] Jordan has given the Phase 2 go-ahead.
 - [ ] Stratum runs on its own Cloudflare account (SI-170).
@@ -67,13 +79,19 @@ Also ready before the day, found while writing this runbook:
 ### Who must be present
 
 - **Jordan.** Step 0 needs his signed-in promote (it edits `.stratum/`) and a merge on GitHub. Steps 1, 4 and 6 need admin on the GitHub repository, and steps 1, 2, 5 and 7 need an admin of the `@stratum/stratum` project in Stratum (step 1 freezes merges there and step 7 lifts the freeze). Jordan is both.
-- **A second maintainer with write access to the project.** The first change merged in step 7 needs an approval from someone other than its author: the author's own approval does not count toward `merge.requiredApprovals`.
+- **A second maintainer with write access to the project.** The first change merged in step 7 needs an approval from someone other than its author: the author's own approval does not count toward `merge.requiredApprovals`. They approve on the change page, so they must pass the organization's sign-in rules there (a passkey where it requires a second factor, its single sign-on where it requires that, from an allowed network). `preflight` names who can.
 
 ### After the switch
 
 For 30 days after step 7, every merge to `main` goes through Stratum and nothing
 else. SI-167 tracks this. Record there any merge that had to happen another way,
 for example a [break-glass resync](../runbooks/break-glass-self-hosting.md).
+
+If the preflight's **Release token lifetime** line warned, the organization's
+maximum token lifetime is shorter than those 30 days, so the
+`STRATUM_API_TOKEN` made for releases expires inside them. Add the renewal
+date it printed to SI-167's tracking, and renew the token by then (see
+[Releases](#releases)), or releases stop at the merge.
 
 What keeps running on GitHub, and needs watching there:
 
@@ -187,9 +205,9 @@ For production add `--production`. For step 7 add `--change <change id>`.
   under your own `gh` sign-in, always on github.com: it sets `GH_HOST` to
   `github.com` for `gh`, so a shell set up for GitHub Enterprise reads the
   right host.
-- It prints one line per check: `pass`, `fail`, `to do` or `by hand`, what it
-  checked, and the section of this runbook it comes from. It exits 1 if any
-  check fails, and 2 if it refuses the arguments.
+- It prints one line per check: `pass`, `fail`, `warn`, `to do` or `by hand`,
+  what it checked, and the section of this runbook it comes from. It exits 1
+  if any check fails, and 2 if it refuses the arguments. A `warn` alone exits 0.
 - `preflight` also reads every workflow in `.github/workflows/` that runs on
   `pull_request` or `pull_request_target`. Each secret one of them reads, other
   than `GITHUB_TOKEN`, must sit under an `if` that keeps it off drafts or off
@@ -209,6 +227,31 @@ For production add `--production`. For step 7 add `--change <change id>`.
   it on a line of its own with its two deploy jobs, since that is the run the
   deploy box counts. That line is `pass` or `by hand`, never `fail`: production's
   CI doesn't block the dry run, and the production `preflight` fails on it.
+- `preflight` reads three boxes it once left to you (SI-445):
+  - **Second maintainer.** It reads the project's
+    [approvers](../api/endpoints/projects.md#who-could-approve-a-change),
+    which only the project's admins can read: the people with write access or more, and whether each
+    meets the organization's sign-in rules for the change page today. It passes
+    when someone other than the token's own user, a person and not an agent,
+    can sign in there: with a passkey or the organization's single sign-on
+    where it requires a second factor, through its identity provider where it
+    requires single sign-on. It names them by username. Otherwise it fails and
+    says what is missing: no one else with write access, or who lacks a
+    passkey. The organization's IP allowlist depends on where the approver
+    signs in from, so the line only reminds you of it.
+  - **Restore drill** (SI-165). It reads `GET /api/admin/restore/drill`
+    (instance admins only) and passes on a drill with status `passed` in the
+    last 14 days, with its date; otherwise it fails with the last pass's date
+    or `none`. The weekly drill runs on staging only, so production keeps no
+    passes: there the line is `by hand` and points to the dry run's line,
+    which reads staging's. Whether `@stratum/stratum` is in production's
+    `BACKUP_PINNED_PROJECTS` stays by hand.
+  - **Break-glass rehearsal** (SI-164). It reads your checkout's
+    `docs/runbooks/break-glass-self-hosting.md` and passes when its rehearsal
+    log has a row and its "not yet rehearsed" status line is gone.
+
+  In a dry run the restore drill and break-glass boxes are production's, so
+  those two lines are `pass` or `by hand`, never `fail`, like the deploy box.
 - Steps 1 and 4 read which rulesets put the `update` rule on `main` (GitHub
   names each rule's `ruleset_id`). If one other than Protect Main carries it,
   its bypass list is checked the same way as Protect Main's: empty and
@@ -221,12 +264,68 @@ For production add `--production`. For step 7 add `--change <change id>`.
 - Step 7 with `--change` also checks that the `stratum/checks/<change id>`
   branch is gone: GitHub answers 404 for it while it can read `main`. A
   branch still there fails.
+- `preflight --window <start>/<hours>` lists the scheduled jobs that fire
+  inside the planned window (SI-447). `<start>` is an ISO time with its zone
+  (`2027-01-05T15:00:00Z`, `2027-01-05T09:00-06:00`) or `now`; without
+  `--window` it is `now/4`. It reads every `schedule:` cron in this checkout's
+  `.github/workflows/`, the Worker's cron triggers for the target's
+  environment in `wrangler.toml` (`[env.production.triggers]` or
+  `[env.staging.triggers]`), and Dependabot's schedule in
+  `.github/dependabot.yml`. For each job that fires in the window it prints
+  the first time in UTC and in your own time zone, how many times it fires,
+  what it can do (merge, push, release, file issues, or nothing that touches
+  `main`, from a table in the script) and its off switch: `RELEASE_AUTOPILOT`,
+  `WORKSHOP`, or the mirror's **Import dependency updates automatically**
+  setting. A job that can merge, push or release with its switch on, or not
+  readable, is `warn`; so is a scheduled workflow the table doesn't know
+  (`unknown effect`): add it to the table once you know what it does. The
+  Monday run of Release Autopilot, which cuts the weekly release, gets a line
+  of its own. A `warn` doesn't fail the check: it is for you to weigh before
+  step 0. In a dry run, Release Autopilot's jobs skip outside
+  `stratum-eng/stratum` and staging starts no Workshop, so those lines pass.
+- `preflight` checks the token you run it with (SI-448), from
+  `GET /api/users/me`, which reports the calling credential's kind, scope and
+  expiry, never the token itself, and the project's approvers route, which
+  only its admins can read. **Operator token** passes when it is a person's
+  API token (or legacy key), `read_write`, with admin on the project, and
+  expires more than 24 hours after the window's end (`--window`, or four hours
+  from now). Otherwise it fails and says which part is missing: an agent's
+  credential or an OAuth grant, a read-only scope, no admin, or an expiry
+  inside the window or within 24 hours of its end. **Release token lifetime**
+  reads the owning organization's maximum token lifetime
+  (from the organization's security settings, SI-403). None, or 30 days or more,
+  passes. Under 30 days it warns with the date by which a `STRATUM_API_TOKEN`
+  made on cutover day must be renewed: see [Releases](#releases). An instance
+  that doesn't report these leaves both lines by hand.
+- `rolled-back` checks that [Rolling back the whole cutover](#rolling-back-the-whole-cutover)
+  is complete (SI-446). It reads step 1's `protect-main-before.json` and
+  `repo-variables-before.txt` from the directory you started `npm run` in, or
+  from `--saved-dir PATH`, and fails, saying where step 1 saves them, when
+  either is missing. Each line passes or fails with what differs:
+  - the push mirror is disabled, and GitHub's `main` holds every commit on
+    Stratum's `main` (its `lastPushedSha` is Stratum's `main`, or GitHub has
+    merged again since and Stratum synced it);
+  - the project's merge freeze is off;
+  - Protect Main matches `protect-main-before.json`: name, target,
+    enforcement, conditions, rules and bypass list. A bypass list GitHub
+    leaves out of its answer, or out of the saved file, is by hand;
+  - **Block force pushes on main** is as step 4's rollback leaves it: in
+    place, active on `main`, `non_fast_forward` only, no bypass;
+  - the repository variables match `repo-variables-before.txt`, names and
+    values, with `RELEASE_AUTOPILOT` and `WORKSHOP` on lines of their own. A
+    file that isn't `gh variable list`'s tab-separated output fails, rather
+    than reading as "not set";
+  - **CI - Main Branch** and **Release Autopilot** are `active`;
+  - the project's last sync answered `"hasUpdates": false`. One `true` for
+    Stratum's own `main`, with `"commitsBehind": 1` (gap 16), is `to do`: sync
+    again and run it again. Any other `true` fails;
+  - no `external` change is left open.
 
 What it does not check, and prints as `by hand`: the boxes only a person can
-tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
-second maintainer), the App id against the App's settings page, the
-break-glass runbook's section for our mirror, `stratum policy check` (step 3), the saved
-files from step 1, and anything that would write. Step 5's sync refusal
+tick (the go-ahead, SI-170, the pinned backup project, SI-166, dependency
+updates), the App id against the App's settings page, the
+break-glass runbook's section for our mirror, `stratum policy check` (step 3), that
+step 1 saved its two files (`rolled-back` reads them later), and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
 the repository's owner, the App's permissions and events are by hand too. So
 is a ruleset's bypass list when GitHub's answer leaves `bypass_actors` out,
@@ -320,7 +419,9 @@ into the project in Stratum.
    ```
 
 3. Save the current ruleset and repository variables. The rollbacks restore
-   from these files, so keep them until the 30 days are over:
+   from these files, and `npm run cutover:check -- rolled-back` compares GitHub
+   with them, so keep them until the 30 days are over, in the directory you
+   run this in:
 
    ```bash
    RULESET_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Protect Main") | .id')
@@ -767,6 +868,12 @@ change and waits for it to be `accepted`. Then:
 - Merging takes a person's token. If `STRATUM_API_TOKEN` is an agent credential,
   or has no write access to the project, the merge is refused and the run stops
   saying so. Nothing widens merge rights for releases.
+- An organization's maximum token lifetime (SI-403) applies to
+  `STRATUM_API_TOKEN` too. If it is under 30 days, a token made on cutover day
+  expires inside the 30 days after step 7: the preflight warns with the date
+  to renew it by. Make the new token before that date, set it as the
+  repository secret, and record the next date in SI-167's tracking, as
+  [After the switch](#after-the-switch) says.
 - If `main` moves after the change is evaluated, the merge is refused as stale,
   the script rejects the change and deletes its workspace, and the next run cuts
   the release again.
@@ -909,10 +1016,77 @@ the sync after it brings in nothing new (after merges in Stratum it can answer
 `"hasUpdates": true` once first, as step 5's rollback says). If the mirror can't get there, the rollback
 stops at step 5, as its rollback says.
 
+4. Check that the rollback is complete, from the directory that holds step 1's
+   `protect-main-before.json` and `repo-variables-before.txt` (or pass
+   `--saved-dir` with that directory). For production add `--production`:
+
+   ```bash
+   npm run cutover:check -- rolled-back --project "$PROJECT" --repo "$REPO" \
+     --stratum-url "$STRATUM_URL" --token-file "$STRATUM_AUTH"
+   ```
+
+   Every line must pass. A half-done rollback (the mirror off but `main` still
+   locked to the App, the freeze left on, a variable not put back) leaves
+   GitHub unable to merge while Stratum doesn't merge either, and this is
+   where it shows. See [The check script](#the-check-script) for what each
+   line reads.
+
 ## Dry run on staging
 
 Run this whole runbook, end to end, against staging first, including every
 rollback, then the steps again.
+
+### Prepare it in one command
+
+From a checkout of `main`, in the shell from [Set up the shell](#set-up-the-shell)
+with your staging token in `$STRATUM_AUTH`, and with `gh` signed in as someone
+who can create repositories under the scratch repository's owner, run
+`scripts/cutover-dry-run-prepare-run.ts`. Put your scratch repository, staging
+project and the staging App's id (from the App's settings page) in place of
+the placeholders:
+
+```bash
+npm run cutover:dry-run-prepare -- --scratch-repo owner/scratch-repository \
+  --project @staging-namespace/scratch-project --staging-app-id <staging App id> --plan
+npm run cutover:dry-run-prepare -- --scratch-repo owner/scratch-repository \
+  --project @staging-namespace/scratch-project --staging-app-id <staging App id> \
+  --token-file "$STRATUM_AUTH"
+```
+
+- With your own `gh` sign-in it creates the scratch repository, private, under
+  the owner you give, if it does not exist, and pushes a copy of production's
+  `main` to it (`git` signs in through `gh auth git-credential`; pushing the
+  workflow files needs the `workflow` scope, `gh auth refresh -s workflow`).
+  Production is only read. A repository that exists must be private, and its
+  `main` must be production's `main` or an ancestor of it, which it
+  fast-forwards (never forced), or the setup's policy commit on top of one
+  from an earlier run. Anything else stops it before any push.
+- It checks that the staging App is installed on the repository with the
+  permissions and events in [Before you start](#before-you-start), with
+  `cutover:check`'s own preflight check. If it is not, it prints the step
+  (install the staging App on that repository from the App's settings page)
+  and waits for Enter, then checks again; `q` stops.
+- It runs `cutover:dry-run-setup`'s `--apply` path, described below,
+  in-process: the policy entries and the two rulesets.
+- It sends the staging import with your token, and waits for it, printing its
+  status, 10 seconds apart for at most 15 minutes. A failed or cancelled
+  import stops it.
+- Then it writes the two names to `ops/cutover-staging.local.json`. Git
+  ignores that file. `cutover:dry-run` and `cutover:dry-run-setup` read it in
+  place of `ops/cutover-staging.json` when it exists, under the same rules:
+  names only, and a token-like key, the placeholders and production's names
+  are refused. It ends with the one-line change to `ops/cutover-staging.json`
+  for whoever records the names afterwards ([gap 13](#gaps-found-while-writing-this)).
+- `--plan` prints every call and GitHub action it would make, and makes none.
+  Before any call it refuses `stratum-eng/stratum`, production's URL and
+  project, and the placeholders. Production's App id is recorded only in
+  production's Protect Main, so a staging App id that is production's is
+  refused right after that one read, before anything else. The token is read
+  as `cutover:check` reads it and is never printed.
+
+The manual steps below are what it does, and stay the reference.
+
+### The manual steps
 
 Start with `scripts/cutover-dry-run-setup-run.ts`, from a checkout of `main`,
 once the scratch repository holds a copy of `main` and the staging App is
@@ -961,6 +1135,9 @@ npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
   production's project, the placeholder values, and a staging App id that is
   production's App id. It never reads or prints a token, and production is only
   read.
+- Without `--scratch-repo` it takes the scratch repository, and the project
+  unless `--project` is given, from `ops/cutover-staging.local.json` when it
+  exists, otherwise from `ops/cutover-staging.json`, under the dry run's rules.
 
 Use:
 
@@ -995,10 +1172,12 @@ own policy file, and fails if the project's file differs. It ends with the two
 
 Once the scratch project is imported, `scripts/cutover-dry-run-run.ts` sends
 each step's Stratum calls for you, so nobody copies the `curl` calls above one
-by one. Name the staging project and the scratch repository once, in
-`ops/cutover-staging.json`: names only, never a token. It holds the runbook's
-placeholders until the first dry run puts the real names in. Then, from a
-checkout of `main`, in the shell from [Set up the shell](#set-up-the-shell):
+by one. It reads the staging project and the scratch repository from
+`ops/cutover-staging.local.json`, which `cutover:dry-run-prepare` writes,
+when it exists, and otherwise from `ops/cutover-staging.json`: names only,
+never a token. The committed file holds the runbook's placeholders until
+someone records the real names there. Then, from a checkout of `main`, in the
+shell from [Set up the shell](#set-up-the-shell):
 
 ```bash
 npm run cutover:dry-run -- 1 --plan
@@ -1032,7 +1211,8 @@ preflight have none: run their checks with `npm run cutover:check`.
   answer fails. Step 4's and step 1's GitHub rollbacks wait for Enter, and the
   freeze is lifted last.
 - After the calls it runs that step's `cutover:check`, in-process (the
-  rollbacks run `preflight`), and prints `pass` or `fail` for the step. A step
+  rollbacks run `rolled-back`, reading step 1's saved files from the directory
+  you ran the driver in), and prints `pass` or `fail` for the step. A step
   that fails or stops exits 1.
 - `--plan` prints every call the step would make, with its URL and body, and
   the GitHub items, and makes none. It needs no token.
@@ -1136,9 +1316,14 @@ printed. Fix anything this runbook got wrong before the cutover.
     App's id is read from the existing ruleset because the repository records it
     nowhere else.
 13. **The staging project and scratch repository are named in
-    `ops/cutover-staging.json` (SI-437).** The dry run needs both. Put the
-    real names in that file the first time, in place of the placeholders, and
-    record them in the cutover log's column for them (SI-318).
+    `ops/cutover-staging.json` (SI-437), or in `ops/cutover-staging.local.json`
+    (SI-444).** The dry run needs both. `npm run cutover:dry-run-prepare`
+    writes the local file, which git ignores and the dry run reads in place of
+    the committed one, so a dry run needs no change of its own first. It
+    prints the one-line change to `ops/cutover-staging.json`: whoever records
+    the names afterwards makes it in a change of its own, in place of the
+    placeholders, and records them in the cutover log's column for them
+    (SI-318).
 14. **Step 2's sync sent no `Content-Type`: fixed (SI-408).** The route took
     it for the settings page's form and answered `302` with an empty body, so
     "repeat until `hasUpdates: false`" could not be read. Every sync `curl`

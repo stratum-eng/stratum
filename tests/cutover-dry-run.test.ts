@@ -24,6 +24,7 @@ import {
   type DryRunIo,
   type DryRunStep,
   FREEZE_BODY,
+  LOCAL_CONFIG_PATH,
   MIRROR_TRIES,
   mirrorOffBody,
   mirrorOnBody,
@@ -85,6 +86,8 @@ function harness(
     answers?: Array<string | null>;
     env?: Record<string, string | undefined>;
     configText?: string | undefined;
+    /** ops/cutover-staging.local.json; absent unless given. */
+    localText?: string;
     results?: string;
     realCheck?: boolean;
     checkStatus?: "pass" | "fail";
@@ -106,7 +109,12 @@ function harness(
       stat: () => ({ mode: 0o100600, isFile: () => true }),
       read: () => TOKEN,
     },
-    readWorkingFile: (path) => (path === CONFIG_PATH ? configText : undefined),
+    readWorkingFile: (path) =>
+      path === CONFIG_PATH
+        ? configText
+        : path === LOCAL_CONFIG_PATH
+          ? options.localText
+          : undefined,
     listWorkflowFiles: () => [],
     gh: (args): GhRun => {
       gh.push([...args]);
@@ -461,7 +469,8 @@ describe("each step makes the runbook's calls, in order, then runs its check", (
     ]);
     // Step 4's and step 1's GitHub rollbacks wait for the person, before the freeze lifts.
     expect(h.prompts).toHaveLength(2);
-    expect(h.checks.map((c) => c.point)).toEqual(["preflight"]);
+    // It ends with the check that the rollback is complete (SI-446), not the preflight.
+    expect(h.checks.map((c) => c.point)).toEqual(["rolled-back"]);
   });
 
   it("rollback-7: the sync's once-true answer after Stratum merges is expected (gap 16)", async () => {
@@ -481,7 +490,46 @@ describe("each step makes the runbook's calls, in order, then runs its check", (
     });
     expect(await runDryRunCommand(["rollback-7"], h.io), h.out()).toBe(0);
     expect(h.calls.filter((c) => c.url === `${API}/sync`)).toHaveLength(2);
+    expect(h.checks.map((c) => c.point)).toEqual(["rolled-back"]);
   });
+
+  it.each(["rollback-5", "rollback-7"])(
+    "%s: hands the rolled-back check step 1's saved files, and plans it (SI-446)",
+    async (step) => {
+      const merged = step === "rollback-7" ? MERGE : MAIN;
+      const h = harness({
+        [`PUT ${API}/merge-freeze`]: [
+          [200, { frozen: true }],
+          [200, { frozen: false }],
+        ],
+        [`GET ${API}/mirror`]: OK_MIRROR(merged),
+        [`GET ${API}/branches`]: BRANCHES(merged),
+        [`PUT ${API}/mirror`]: [200, { mirror: { repo: REPO, enabled: false } }],
+        [`POST ${API}/sync`]: [200, { hasUpdates: false, lastSyncedCommit: merged }],
+        [`GET ${API}/changes?status=external`]: [200, { changes: [] }],
+      });
+      const asked: string[] = [];
+      h.io.readSavedFile = (name) => {
+        asked.push(name);
+        return "saved";
+      };
+      h.io.savedDir = "/home/operator/cutover";
+      let seen: CheckDeps | undefined;
+      const fake = h.io.runCheck;
+      h.io.runCheck = async (point, target, deps) => {
+        seen = deps;
+        return (fake as NonNullable<typeof fake>)(point, target, deps);
+      };
+      expect(await runDryRunCommand([step], h.io), h.out()).toBe(0);
+      expect(h.checks.map((c) => c.point)).toEqual(["rolled-back"]);
+      expect(seen?.savedDir).toBe("/home/operator/cutover");
+      expect(seen?.readSavedFile?.("protect-main-before.json")).toBe("saved");
+      expect(asked).toEqual(["protect-main-before.json"]);
+      const plan = harness({}, { env: {} });
+      await runDryRunCommand([step, "--plan"], plan.io);
+      expect(plan.out()).toContain("npm run cutover:check -- rolled-back");
+    },
+  );
 
   it("rollback-5: a true answer fails, since nothing merged in Stratum", async () => {
     const h = harness({
@@ -714,6 +762,64 @@ describe("staging only", () => {
     expect(await runDryRunCommand(["1", "--token-file", "/tmp/auth"], loose.io)).toBe(2);
     expect(loose.calls).toEqual([]);
   });
+
+  it("reads the local names file in place of the committed one when it exists (SI-444)", async () => {
+    const local = "@scratch/local-project";
+    const localRepo = "acme-scratch/local-copy";
+    const h = harness(
+      {},
+      {
+        // The committed file still holds the placeholders, which alone would be refused.
+        configText: config({
+          project: "@staging-namespace/scratch-project",
+          repo: "owner/scratch-repository",
+        }),
+        localText: config({ project: local, repo: localRepo }),
+        env: {},
+      },
+    );
+    const code = await runDryRunCommand(["1", "--plan"], h.io);
+    expect(code, h.out()).toBe(0);
+    expect(h.out()).toContain(`on ${local} and ${localRepo}`);
+    expect(h.out()).toContain(`${STAGING_URL}/api/projects/${local}/merge-freeze`);
+    expect(h.out()).not.toContain(PROJECT);
+  });
+
+  it("uses the committed file when there is no local one", async () => {
+    const h = harness({}, { env: {} });
+    expect(await runDryRunCommand(["1", "--plan"], h.io)).toBe(0);
+    expect(h.out()).toContain(`on ${PROJECT} and ${REPO}`);
+  });
+
+  const refusedLocal: Array<[string, string, RegExp]> = [
+    [
+      "a placeholder project",
+      config({ project: "@staging-namespace/scratch-project" }),
+      /placeholder/,
+    ],
+    ["a placeholder repository", config({ repo: "owner/scratch-repository" }), /placeholder/],
+    ["production's project", config({ project: "@stratum/stratum" }), /production/],
+    ["production's repository", config({ repo: "Stratum-Eng/Stratum" }), /production/],
+    ["production's URL", config({ stratumUrl: "https://app.usestratum.dev" }), /staging only/],
+    ["a token-like key", config({ apiToken: "abc" }), /names only/],
+    ["a key named secret", config({ secret: "abc" }), /names only/],
+    ["an unknown key", config({ extra: "x" }), /unknown key/],
+    ["not JSON", "{", /not valid JSON/],
+  ];
+  it.each(refusedLocal)(
+    "refuses a local names file with %s, naming it, before any call",
+    async (_name, text, message) => {
+      const h = harness({}, { localText: text });
+      const code = await runDryRunCommand(["1"], h.io);
+      expect(code, h.out()).toBe(2);
+      expect(h.out()).toMatch(message);
+      expect(h.out()).toContain(LOCAL_CONFIG_PATH);
+      expect(h.out()).not.toContain("abc");
+      expect(h.calls).toEqual([]);
+      expect(h.gh).toEqual([]);
+      expect(h.prompts).toEqual([]);
+    },
+  );
 
   it("reads the checked-in file, which holds only the URL, project and repository", () => {
     const text = readFileSync(join(ROOT, CONFIG_PATH), "utf8");

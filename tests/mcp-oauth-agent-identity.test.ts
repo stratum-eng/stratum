@@ -366,6 +366,8 @@ describe("a grant bound to a new agent", () => {
       owner: { id: "usr_1", username: "alice" },
       // The owner's organizations (SI-285); alice is in none here.
       orgs: [],
+      // The connection's own credential (SI-448): a grant, with its scope only.
+      credential: { kind: "oauth_grant", scope: "read_write" },
     });
     // Beside the identity, only what the server runs (SI-81), which is public.
     expect(Object.keys(server as object).sort()).toEqual([

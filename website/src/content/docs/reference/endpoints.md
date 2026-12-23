@@ -561,6 +561,69 @@ writes `project.merge_unfrozen`, with the freeze it ended: who set it, when and
 why. Each entry is written in the same transaction as the change to the freeze,
 so the freeze never changes without one.
 
+### Who could approve a change
+`GET /api/projects/{namespace}/{slug}/approvers`
+
+The people with write access to the project or more, and whether each meets the
+owning organization's sign-in rules for the change page today. An approval is
+given on that page, in a browser session, by someone other than the change's
+author, so a maintainer who can't sign in there can't approve.
+`npm run cutover:check -- preflight` reads this for its "Second maintainer" box.
+
+```json
+{
+  "approvers": {
+    "rules": { "requireSecondFactor": true, "requireSso": false, "ipAllowlist": false },
+    "people": [
+      {
+        "username": "jordan",
+        "access": "admin",
+        "self": true,
+        "kind": "person",
+        "meetsSignInRules": true,
+        "secondFactor": "passkey",
+        "singleSignOn": false,
+        "missing": []
+      },
+      {
+        "username": "sam",
+        "access": "write",
+        "self": false,
+        "kind": "person",
+        "meetsSignInRules": false,
+        "secondFactor": "none",
+        "singleSignOn": false,
+        "missing": ["a passkey (the org requires a second factor)"]
+      }
+    ],
+    "truncated": false
+  }
+}
+```
+
+- People listed: the project's owner, or for an organization's project its
+  owner, its admins (`access: "admin"`) and members on a team with write or
+  admin (`access: "write"`). Accounts that are disabled or being deleted are
+  left out. Agents can't approve and are never listed. `self` marks you.
+- At most 500 people are listed, by username. `truncated: true` says more
+  have write access or more, so a person missing from `people` may still be
+  able to approve.
+- `secondFactor` is how the person would pass a second factor: `passkey` when
+  the account has one, `single sign-on` when its own address is on one of the
+  organization's active, verified SSO domains (the identity provider's sign-in
+  counts), otherwise `none`. Where the organization requires a second factor,
+  `none` means `meetsSignInRules: false`, and `missing` says so.
+- `singleSignOn` says the person signs in through the organization's identity
+  provider when the organization requires single sign-on
+  (`rules.requireSso`). They can, so it is never missing.
+- The IP allowlist depends on where a person signs in from, so `rules.ipAllowlist`
+  reports it and no person is judged by it.
+
+People are named by username, never by address. Project admins only, since it
+says who has a passkey: a member who can see the project gets `403`, anyone
+else `404`, and an agent or a caller with no credential `401`. The
+organization's second-factor policy and IP allowlist apply to you too.
+
 ### Browsing a branch
 
 `GET .../files`, `.../content`, and `.../log` accept `?ref=<branch>`, defaulting
@@ -2277,6 +2340,23 @@ the agent and the owner it acts for instead. The owner's email is not included:
 ```
 
 A bare agent token (`stratum_agent_…`) gets `401`.
+
+Both answers carry `credential`: the credential the request was made with, so
+a script can tell before long work whether it will outlast it (the cutover
+preflight reads it, SI-448). It describes only the calling credential, never
+its secret, hash or id, and the account's other tokens are not listed:
+
+| `kind` | Also has |
+|---|---|
+| `api_token` | `scope` (`read` or `read_write`), `expiresAt` (null for a token that never expires), `binding` (`unbound`, `project` or `org`) |
+| `legacy_key` | `scope: read_write`, `expiresAt: null` (the legacy key never expires) |
+| `oauth_grant` | `scope` |
+| `session` | nothing more |
+
+```json
+{ "id": "usr_…", "username": "alice", "actingAs": "user",
+  "credential": { "kind": "api_token", "scope": "read_write", "expiresAt": "2027-01-30T15:00:00.000Z", "binding": "unbound" } }
+```
 
 ### Get Current Usage
 

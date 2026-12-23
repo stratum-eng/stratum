@@ -4,7 +4,8 @@
  * Runs one step of the forge mode cutover's dry run on staging
  * (docs/developer/forge-mode-cutover.md, "Dry run on staging"): the runbook's
  * Stratum calls for the step, the GitHub and browser items printed for you to
- * do and confirm with Enter, then that step's `cutover:check`. The staging
+ * do and confirm with Enter, then that step's `cutover:check` (the rollbacks'
+ * `rolled-back` reads step 1's saved files from the directory you ran it in). The staging
  * project and scratch repository come from ops/cutover-staging.json. Rules
  * live in scripts/cutover-dry-run.ts. The token is read from --token-file (the
  * runbook's $STRATUM_AUTH works) or STRATUM_TOKEN, never an argument; GitHub
@@ -19,13 +20,14 @@ import { join } from "node:path";
 import process from "node:process";
 import { createInterface, type Interface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { redact } from "./cutover-check";
+import { redact, SAVED_FILES, type SavedFile } from "./cutover-check";
 import { RESULTS_FILE, runDryRunCommand } from "./cutover-dry-run";
 import { ghRunner } from "./gh-exec";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 // `npm run` runs in the package root; INIT_CWD is the directory it was started from.
-const RESULTS = join(process.env.INIT_CWD ?? process.cwd(), RESULTS_FILE);
+const STARTED_IN = process.env.INIT_CWD ?? process.cwd();
+const RESULTS = join(STARTED_IN, RESULTS_FILE);
 const WORKFLOWS = ".github/workflows";
 
 // Keep any stray error text free of an environment token too. (A token read
@@ -98,6 +100,13 @@ const code = await runDryRunCommand(process.argv.slice(2), {
   now: () => new Date(),
   readResults: () => (existsSync(RESULTS) ? readFileSync(RESULTS, "utf8") : undefined),
   writeResults: (text) => writeFileSync(RESULTS, text, { mode: 0o600 }),
+  // Step 1 saves these where its commands ran: this shell's directory.
+  readSavedFile: (name: SavedFile) => {
+    if (!SAVED_FILES.includes(name)) return undefined;
+    const full = join(STARTED_IN, name);
+    return existsSync(full) ? readFileSync(full, "utf8") : undefined;
+  },
+  savedDir: STARTED_IN,
 });
 input?.close();
 process.exitCode = code;
