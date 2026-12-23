@@ -9,11 +9,9 @@
  * outsider nothing about which private projects are there. The conflict route
  * answers the same refusal with a 404, as its own comment says.
  *
- * `POST /api/projects/:namespace/:slug/sync` is ALSO served by routes/projects.ts,
- * which is mounted first, so through the Worker this router's copy never runs.
- * Its tests drive the router directly to keep it honest while it exists.
+ * `POST /api/projects/:namespace/:slug/sync` is served by routes/projects.ts;
+ * the tests below check through the Worker that a client's sync reaches it.
  */
-import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const syncMocks = vi.hoisted(() => ({
@@ -79,6 +77,7 @@ import { buildManualResolutionDiff, freshRepoToken, resolveConflict } from "../s
 import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { getProjectByPath, setProject, setWorkspace } from "../src/storage/state";
 import { getSyncStatus, recordSyncHistory, setSyncSettings } from "../src/storage/sync";
+import { releaseSyncClaim } from "../src/storage/sync-claims";
 import { addTeamMember, createTeam } from "../src/storage/teams";
 import type { BoundCredentialBinding, Env, ProjectEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
@@ -245,13 +244,6 @@ async function call(
   rawBody?: string,
 ): Promise<Response> {
   return await app.fetch(request(method, path, tokens[who], body, rawBody), env, ctx);
-}
-
-/** The router alone, mounted where index.ts mounts it — for its shadowed POST /sync. */
-async function callRouter(method: string, path: string, who: Caller): Promise<Response> {
-  const router = new Hono<{ Bindings: Env }>();
-  router.route("/api", syncManagementRouter);
-  return await router.fetch(request(method, path, tokens[who]), env, ctx);
 }
 
 async function storedProject(entry: ProjectEntry): Promise<ProjectEntry> {
@@ -687,106 +679,108 @@ describe("GET .../sync/stream", () => {
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/projects/:namespace/:slug/sync — this router's (shadowed) copy
+// POST /api/projects/:namespace/:slug/sync — answered by routes/projects.ts
 // ---------------------------------------------------------------------------
 
-describe("POST .../sync (the router's own handler)", () => {
-  const UPDATES = {
-    hasUpdates: true,
-    commitsBehind: 2,
-    currentCommit: "old0000",
-    latestCommit: "new1111",
-  };
-
-  it("pulls the new commits for the owner", async () => {
-    syncMocks.checkForSyncUpdates.mockResolvedValueOnce(ok(UPDATES));
-    syncMocks.updateProjectAfterSync.mockResolvedValueOnce(ok(PERSONAL));
-    const res = await callRouter("POST", pathFor("personal", "sync"), "owner");
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
-      synced: true,
-      commitsBehind: 2,
-      latestCommit: "new1111",
-    });
-    expect(syncMocks.updateProjectAfterSync).toHaveBeenCalledWith(
-      env.STATE,
-      expect.objectContaining({ id: PERSONAL.id }),
-      "new1111",
-      expect.anything(),
+// This router once had its own copy of the route, mounted after projects.ts and
+// so never run (SI-432). These pin that a client's sync reaches the projects
+// router's handler, by answers only it gives; tests/projects-route-branches-sync
+// covers that handler's branches in full.
+describe("POST .../sync through the Worker (the projects router's handler)", () => {
+  it("has no second copy in the sync management router (SI-432)", () => {
+    const copies = syncManagementRouter.routes.filter(
+      (route) => route.method === "POST" && route.path.endsWith("/:namespace/:slug/sync"),
     );
+    expect(copies).toEqual([]);
   });
 
-  it("reports up to date, and syncs nothing, when there is nothing new", async () => {
-    syncMocks.checkForSyncUpdates.mockResolvedValueOnce(
-      ok({ hasUpdates: false, currentCommit: "old0000" }),
-    );
-    const res = await callRouter("POST", pathFor("org", "sync"), "writer");
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ upToDate: true, lastSyncedCommit: "old0000" });
-    expect(syncMocks.updateProjectAfterSync).not.toHaveBeenCalled();
-  });
-
-  it("answers a project with nothing to sync from with the check's own 400", async () => {
-    // The real check: BLANK has no source URL, so it never reaches a provider.
-    const res = await callRouter("POST", pathFor("blank", "sync"), "owner");
+  it("refuses a project with no source up front, with no sync check and no code", async () => {
+    const res = await call("POST", pathFor("blank", "sync"), "owner", {});
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({
-      error: "Failed to check for updates",
-      code: "INVALID_STATE",
+    expect(await res.json()).toEqual({
+      error: "Project is not connected to a remote repository",
     });
-    expect(syncMocks.updateProjectAfterSync).not.toHaveBeenCalled();
-  });
-
-  it("answers a provider failure during the check with a 500", async () => {
-    syncMocks.checkForSyncUpdates.mockResolvedValueOnce(
-      err(new AppError("Failed to check for updates: boom", "SYNC_ERROR", 500)),
-    );
-    const res = await callRouter("POST", pathFor("personal", "sync"), "owner");
-    expect(res.status).toBe(500);
-    expect(await res.json()).toMatchObject({ code: "SYNC_ERROR" });
-  });
-
-  it("answers a failed write after the pull with a 500", async () => {
-    syncMocks.checkForSyncUpdates.mockResolvedValueOnce(
-      ok({ hasUpdates: true, currentCommit: "old0000" }),
-    );
-    syncMocks.updateProjectAfterSync.mockResolvedValueOnce(
-      err(new AppError("KV write failed", "STORAGE_ERROR", 500)),
-    );
-    const res = await callRouter("POST", pathFor("personal", "sync"), "owner");
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Sync failed", message: "KV write failed" });
-    // No latest commit reported: it syncs to the empty string rather than skipping.
-    expect(syncMocks.updateProjectAfterSync.mock.calls[0]?.[2]).toBe("");
-  });
-
-  it("404s a project that disappears after the access check", async () => {
-    const store = env.STATE.store;
-    let reads = 0;
-    // The access check reads the project; the handler's own read finds it gone.
-    vi.spyOn(env.STATE, "get").mockImplementation((async (key: string) => {
-      if (key === `project:${PERSONAL.namespace}:${PERSONAL.slug}` && ++reads > 1) return null;
-      return store.get(key) ?? null;
-    }) as never);
-    vi.spyOn(env.STATE, "list").mockResolvedValue({
-      keys: [],
-      list_complete: true,
-      cacheStatus: null,
-    } as never);
-    const res = await callRouter("POST", pathFor("personal", "sync"), "owner");
-    expect(res.status).toBe(404);
     expect(syncMocks.checkForSyncUpdates).not.toHaveBeenCalled();
   });
 
-  it.each(refused)("refuses %s with a 403 and checks nothing", async (_label, who, target) => {
-    const res = await callRouter("POST", pathFor(target, "sync"), who);
+  it("reports no new commits with the project's path, for an org writer", async () => {
+    syncMocks.checkForSyncUpdates.mockResolvedValueOnce(
+      ok({ hasUpdates: false, currentCommit: "old0000" }),
+    );
+    const res = await call("POST", pathFor("org", "sync"), "writer", {});
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      message: "No updates available",
+      namespace: ORG_PROJECT.namespace,
+      slug: ORG_PROJECT.slug,
+      hasUpdates: false,
+    });
+    expect(body).not.toHaveProperty("upToDate");
+    expect(syncMocks.updateProjectAfterSync).not.toHaveBeenCalled();
+  });
+
+  it("queues the new commits as a sync job rather than recording them as synced", async () => {
+    const send = vi.fn(async (_message: unknown) => {});
+    env.IMPORT_QUEUE = { send } as never;
+    let importId = "";
+    try {
+      syncMocks.checkForSyncUpdates.mockResolvedValueOnce(
+        ok({
+          hasUpdates: true,
+          commitsBehind: 2,
+          currentCommit: "old0000",
+          latestCommit: "new1111",
+        }),
+      );
+      const res = await call("POST", pathFor("personal", "sync"), "owner", {});
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { importId: string };
+      importId = body.importId;
+      expect(body).toMatchObject({
+        message: "Sync initiated",
+        status: "queued",
+        commitsBehind: 2,
+        latestCommit: "new1111",
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0]?.[0]).toMatchObject({ importId, slug: PERSONAL.slug });
+      expect(syncMocks.updateProjectAfterSync).not.toHaveBeenCalled();
+    } finally {
+      env.IMPORT_QUEUE = undefined as never;
+      // The queued job holds the project's sync claim; give it back so a later
+      // sync of the same project isn't refused as already running.
+      if (importId) {
+        await releaseSyncClaim(env.DB, PERSONAL.namespace, PERSONAL.slug, importId, logger);
+      }
+    }
+  });
+
+  it("answers a failed update check with a code-less 500 and records the failure on the project", async () => {
+    syncMocks.checkForSyncUpdates.mockResolvedValueOnce(
+      err(new AppError("Failed to check for updates: boom", "SYNC_ERROR", 500)),
+    );
+    const res = await call("POST", pathFor("personal", "sync"), "owner", {});
+    expect(res.status).toBe(500);
+    expect(await res.json()).not.toHaveProperty("code");
+    expect(await storedProject(PERSONAL)).toMatchObject({
+      lastSyncStatus: "failed",
+      lastSyncError: "Failed to check for updates: boom",
+    });
+  });
+
+  it("refuses an outsider with the namespace 403", async () => {
+    const res = await call("POST", pathFor("personal", "sync"), "outsider", {});
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual(FORBIDDEN_BODY);
+    expect(await res.json()).toEqual({
+      error:
+        "You can only sync projects in your own namespace or in an organization you have write access to",
+    });
     expect(syncMocks.checkForSyncUpdates).not.toHaveBeenCalled();
   });
 
   it("answers an agent token with 401", async () => {
-    expect((await callRouter("POST", pathFor("personal", "sync"), "agent")).status).toBe(401);
+    expect((await call("POST", pathFor("personal", "sync"), "agent", {})).status).toBe(401);
     expect(syncMocks.checkForSyncUpdates).not.toHaveBeenCalled();
   });
 });

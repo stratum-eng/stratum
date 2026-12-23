@@ -12,7 +12,7 @@ import { createLogger } from "../utils/logger";
 // The former unauthenticated `POST /projects/:name/sync` handler was removed: it
 // let any caller repoint a project's githubUrl and trigger a destructive
 // re-import with no auth check. The authenticated, namespaced equivalent lives
-// in sync-management.ts. This router is kept as an empty mount so the
+// in projects.ts. This router is kept as an empty mount so the
 // co-located syncAllProjects cron helper below keeps its import path.
 const app = new Hono<{ Bindings: Env }>();
 
