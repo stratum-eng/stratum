@@ -197,7 +197,25 @@ describe("project access refusals, on every webhook route", () => {
         expectNoWrites();
       });
 
-      it("403s a signed-in caller who cannot write the project", async () => {
+      it("403s a signed-in caller who can see the project but cannot write it", async () => {
+        vi.mocked(getUserByToken).mockResolvedValue({
+          success: true,
+          data: { ...USER, id: "user_mallory", username: "mallory" },
+        });
+        vi.mocked(getProjectByPath).mockResolvedValue({
+          success: true,
+          data: { ...PROJECT, visibility: "public" },
+        });
+
+        const res = await request();
+
+        expect(res.status).toBe(403);
+        expect(getWebhook).not.toHaveBeenCalled();
+        expect(listWebhooks).not.toHaveBeenCalled();
+        expectNoWrites();
+      });
+
+      it("404s a signed-in caller who cannot see the project (SI-433)", async () => {
         vi.mocked(getUserByToken).mockResolvedValue({
           success: true,
           data: { ...USER, id: "user_mallory", username: "mallory" },
@@ -205,7 +223,7 @@ describe("project access refusals, on every webhook route", () => {
 
         const res = await request();
 
-        expect(res.status).toBe(403);
+        expect(res.status).toBe(404);
         expect(getWebhook).not.toHaveBeenCalled();
         expect(listWebhooks).not.toHaveBeenCalled();
         expectNoWrites();

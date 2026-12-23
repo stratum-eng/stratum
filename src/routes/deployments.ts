@@ -65,6 +65,7 @@ import {
   credentialBindingFrom,
   isProjectAdmin,
   refuseProjectAccess,
+  refuseProjectAccessUnlessVisible,
 } from "../utils/authz";
 import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
@@ -208,9 +209,16 @@ async function requireSecretsAdmin(
 
   const identity = { userId, agentId: c.get("agentId"), binding: credentialBindingFrom(c) };
   if (!(await canManageSecrets(c.env.DB, loaded.project, identity))) {
+    // A person who can see the project learns they lack the role; anyone
+    // else gets the same 404 as a missing project, as on the other admin-only
+    // project routes (SI-433).
     return {
-      response: refuseProjectAccess(credentialBindingFrom(c), loaded.project, () =>
-        notFound("Project", `${loaded.project.namespace}/${loaded.project.slug}`),
+      response: await refuseProjectAccessUnlessVisible(
+        c.env.DB,
+        loaded.project,
+        identity.binding,
+        userId,
+        () => notFound("Project", `${loaded.project.namespace}/${loaded.project.slug}`),
       ),
     };
   }

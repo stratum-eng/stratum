@@ -16,7 +16,7 @@ import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
 import { queryAuditLog } from "../storage/audit";
 import { type EventCursor, type EventRecord, listEventsForProjects } from "../storage/events";
 import { asTokenLifetimeDays } from "../storage/org-token-lifetime";
-import { getOrgBySlug, isOrgAdmin, isOrgMember } from "../storage/orgs";
+import { getOrgBySlug, isOrgMember } from "../storage/orgs";
 import { listProjectsByNamespace } from "../storage/state";
 import { getUser } from "../storage/users";
 import type { Env, ProjectEntry } from "../types";
@@ -33,6 +33,7 @@ import { canReadProject, canWriteProject, credentialBindingFrom } from "../utils
 import { NotFoundError } from "../utils/errors";
 import { createLogger, type Logger } from "../utils/logger";
 import { eventsForViewer, WRITER_ONLY_EVENT_TYPES } from "../utils/reader-views";
+import { holdsOrgAdmin } from "./org-admin-access";
 import { changeTitlesById } from "./ui";
 
 type AppContext = Context<{ Bindings: Env }>;
@@ -86,7 +87,7 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
   if (!member.data) return notFoundResponse(c);
   const [userResult, admin] = await Promise.all([
     getUser(c.env.DB, userId, logger),
-    isOrgAdmin(c.env.DB, logger, org.data.id, userId),
+    holdsOrgAdmin(c.env.DB, logger, org.data, userId),
   ]);
   if (!userResult.success) return notFoundResponse(c);
   const user = {

@@ -29,7 +29,7 @@ difference is deliberate rather than an inconsistency to be normalized away:
 |---|---|---|
 | Anonymous / no credential | `401` | `401` |
 | Agent token (`stratum_agent_…`) | `403 Agent credentials cannot manage deploy secrets` | `401 Only authenticated users can approve a deployment` |
-| User without the required access | `403` | `403 Project access denied` |
+| User without the required access | `403` if they can see the project, otherwise `404` | `403 Project access denied` |
 
 A secret route checks `agentId` **first**, so an agent is a recognized principal
 being told what it may not do — "we know exactly who you are, and this is not
@@ -44,8 +44,9 @@ the same credential; both mean "use a user identity".
 `GET /api/projects/{namespace}/{slug}/secrets`
 
 Requires **project admin** and a non-agent identity: `403` for an agent token
-(and for a user who is not an admin), `401` for a caller with no user identity
-at all. Returns names and metadata only:
+(and for a user who can see the project but is not an admin), the same `404`
+as a missing project for a user who can't see it, and `401` for a caller with
+no user identity at all. Returns names and metadata only:
 
 ```json
 { "secrets": [

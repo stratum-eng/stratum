@@ -1953,7 +1953,7 @@ difference is deliberate rather than an inconsistency to be normalized away:
 |---|---|---|
 | Anonymous / no credential | `401` | `401` |
 | Agent token (`stratum_agent_…`) | `403 Agent credentials cannot manage deploy secrets` | `401 Only authenticated users can approve a deployment` |
-| User without the required access | `403` | `403 Project access denied` |
+| User without the required access | `403` if they can see the project, otherwise `404` | `403 Project access denied` |
 
 A secret route checks `agentId` **first**, so an agent is a recognized principal
 being told what it may not do — "we know exactly who you are, and this is not
@@ -1968,8 +1968,9 @@ the same credential; both mean "use a user identity".
 `GET /api/projects/{namespace}/{slug}/secrets`
 
 Requires **project admin** and a non-agent identity: `403` for an agent token
-(and for a user who is not an admin), `401` for a caller with no user identity
-at all. Returns names and metadata only:
+(and for a user who can see the project but is not an admin), the same `404`
+as a missing project for a user who can't see it, and `401` for a caller with
+no user identity at all. Returns names and metadata only:
 
 ```json
 { "secrets": [
@@ -2570,7 +2571,8 @@ member access until they are put on a team again. A refused removal changes
 nothing.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
-`/api/orgs/{slug}/teams` — add and remove a member (by user id, or by username
+`/api/orgs/{slug}/teams` by the org's admins: a member who isn't one gets
+`403`, and anyone else the same `404` as a missing org. Add and remove a member (by user id, or by username
 with `{ "username": "sam" }` and `DELETE /api/orgs/{slug}/members/by-username/sam`;
 an unknown username is `404 USER_NOT_FOUND`), change a member's role
 (`PATCH /api/orgs/{slug}/members/{uid}` with `{ "role": "admin" }`), create,
@@ -2581,7 +2583,8 @@ keeps at least one admin: making the last admin a member is refused with
 `409 LAST_ORG_ADMIN`, so make someone else an admin first. Only the owner can
 make themselves a member; another admin trying it gets
 `409 OWNER_CANNOT_BE_DEMOTED` (making the owner an admin again is open to any
-admin). In the browser, org
+admin). The owner keeps every admin power whatever role their membership
+shows, here and on every other org admin route. In the browser, org
 admins add people by username and change roles on `/orgs/{slug}/members`, linked from **Settings** under
 Organizations. See the
 [OpenAPI specification](/reference/openapi/) for the exact routes and schemas.
@@ -2604,9 +2607,9 @@ body, is tested on its own.
 This month's AI review count and cost (in UTC), for the org and each of its
 projects, as the org's usage page shows them. A review that recorded no
 dollars, on a project's own key or a model with no price, is counted in
-`notPriced` rather than as free. Only members with the `admin` role can read it;
-the org's owner can read it only while they hold that role. Anyone else, a
-member included, gets the same `404` as a missing org.
+`notPriced` rather than as free. Only the org's admins, its owner always
+among them, can read it. Anyone else, a member included, gets the same `404`
+as a missing org.
 
 ### Default policy (org admins/owner)
 

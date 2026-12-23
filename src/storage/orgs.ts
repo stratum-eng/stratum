@@ -569,14 +569,19 @@ export async function isOrgMember(
 export type OrgAccessLevel = "none" | "read" | "write" | "admin";
 
 interface AccessRow {
-  org_role: string;
+  /** Null for the org's owner when they have no member row. */
+  org_role: string | null;
+  /** 1 when the caller is the org's owner (`orgs.owner_id`). */
+  is_owner?: number | null;
   team_level: number | null;
   ip_allowlist?: string | null;
 }
 
 /**
  * A user's effective access to an org's projects:
- * - org owner/admin → admin
+ * - the org's owner (`orgs.owner_id`, whatever their member row says, or with
+ *   none) or a member with role admin → admin: the org admin rule of
+ *   `holdsOrgAdmin` (routes/org-admin-access.ts), here in SQL (SI-433)
  * - member of a team with write/admin permissions → write
  * - plain org member → read
  * - not a member → none
@@ -621,21 +626,23 @@ export async function getOrgAccess(
     const row = await db
       .prepare(
         `SELECT om.role AS org_role,
+                CASE WHEN o.owner_id = ? THEN 1 ELSE 0 END AS is_owner,
                 MAX(CASE t.permissions WHEN 'admin' THEN 3 WHEN 'write' THEN 2 WHEN 'read' THEN 1 ELSE 0 END) AS team_level,
                 o.ip_allowlist AS ip_allowlist
-         FROM org_members om
-         JOIN orgs o ON o.id = om.org_id
+         FROM orgs o
+         LEFT JOIN org_members om ON om.org_id = o.id AND om.user_id = ?
          LEFT JOIN team_members tm ON tm.user_id = om.user_id
-         LEFT JOIN teams t ON t.id = tm.team_id AND t.org_id = om.org_id
-         WHERE om.org_id = ? AND om.user_id = ?
-         GROUP BY om.role, o.ip_allowlist`,
+         LEFT JOIN teams t ON t.id = tm.team_id AND t.org_id = o.id
+         WHERE o.id = ? AND (om.user_id IS NOT NULL OR o.owner_id = ?)
+         GROUP BY om.role, o.owner_id, o.ip_allowlist`,
       )
-      .bind(orgId, userId)
+      .bind(userId, userId, orgId, userId)
       .first<AccessRow>();
 
     if (!row) return { level: "none", ipAllowlist: [] };
     const ipAllowlist = parseStoredIpAllowlist(row.ip_allowlist);
-    if (row.org_role === "owner" || row.org_role === "admin")
+    // The owner holds every admin power whatever their member row says (SI-433).
+    if (row.is_owner === 1 || row.org_role === "owner" || row.org_role === "admin")
       return { level: "admin", ipAllowlist };
     if ((row.team_level ?? 0) >= 2) return { level: "write", ipAllowlist };
     return { level: "read", ipAllowlist };
@@ -648,6 +655,11 @@ export async function getOrgAccess(
   }
 }
 
+/**
+ * Whether the caller's member row has role 'admin'. Only half of the org admin
+ * rule: routes decide admin with `holdsOrgAdmin` (routes/org-admin-access.ts),
+ * which also grants it to the org's owner whatever this row says.
+ */
 export async function isOrgAdmin(
   db: D1Database,
   logger: Logger,

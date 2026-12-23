@@ -100,7 +100,6 @@ import {
   getOrg,
   getOrgBySlug,
   getOrgMemberRole,
-  isOrgAdmin,
   isOrgMember,
   listOrgsForUser,
 } from "../storage/orgs";
@@ -229,6 +228,7 @@ import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
 import { mergeFreezeNotice } from "./merge-freeze";
 import { mirrorNotice, type PushMirrorView, toPushMirrorView } from "./mirror";
+import { holdsOrgAdmin } from "./org-admin-access";
 import { type MyOrgInvite, myOrgInvites, myRecentlyExpiredOrgInvites } from "./org-invites";
 import { type ResyncNotice, resyncNotice } from "./resync";
 import { SUBSCRIBABLE_EVENTS } from "./webhooks";
@@ -780,7 +780,7 @@ async function loadAdminOrgs(
   if (!orgs.success) return [];
   const admins: { slug: string; name: string }[] = [];
   for (const org of orgs.data) {
-    const admin = await isOrgAdmin(db, logger, org.id, userId);
+    const admin = await holdsOrgAdmin(db, logger, org, userId);
     if (admin.success && admin.data) admins.push({ slug: org.slug, name: org.name });
   }
   return admins;

@@ -341,12 +341,16 @@ describe("team routes (which team an admin may change)", () => {
 
   it("refuses anyone who is not an acme admin, even with acme's own team id", async () => {
     const acmeTeam = await team(db, acme, "writers", "write");
-    // bea belongs to beta only; dev is a plain acme member.
-    for (const as of ["usr_bea", "usr_dev"]) {
+    // bea belongs to beta only, so acme is hidden (SI-433); dev is a plain
+    // acme member, told they aren't an admin.
+    for (const [as, status] of [
+      ["usr_bea", 404],
+      ["usr_dev", 403],
+    ] as const) {
       const add = await call(as, "POST", `/acme/teams/${acmeTeam.id}/members`, {
         userId: as,
       });
-      expect(add.status).toBe(403);
+      expect(add.status).toBe(status);
     }
     expect(await listTeamMembers(db, logger, acmeTeam.id)).toEqual({ success: true, data: [] });
   });

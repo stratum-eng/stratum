@@ -19,11 +19,12 @@ import {
   writeOrgDefaultPolicy,
 } from "../services/org-default-policy";
 import { getOrgDefaultPolicy, type OrgDefaultPolicy } from "../storage/org-default-policy";
-import { getOrgBySlug, isOrgAdmin, isOrgMember, type Org } from "../storage/orgs";
+import { getOrgBySlug, type Org } from "../storage/orgs";
 import type { Env } from "../types";
 import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, internalError, notFound, ok, payloadTooLarge } from "../utils/response";
+import { orgStanding } from "./org-admin-access";
 
 type Variables = { userId?: string; agentId?: string; agentOwnerId?: string };
 type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
@@ -56,13 +57,10 @@ async function adminOf(
 
   const org = await getOrgBySlug(c.env.DB, logger, slug);
   if (!org.success) return { response: notFound("Org", slug) };
-  const admin = await isOrgAdmin(c.env.DB, logger, org.data.id, userId);
-  if ((admin.success && admin.data) || org.data.ownerId === userId) {
-    return { org: org.data, userId, logger };
-  }
-  const member = await isOrgMember(c.env.DB, logger, org.data.id, userId);
+  const standing = await orgStanding(c.env.DB, logger, org.data, userId);
+  if (standing === "admin") return { org: org.data, userId, logger };
   // A non-member, or a failed lookup, gets the missing-org 404: no existence leak.
-  if (!member.success || !member.data) return { response: notFound("Org", slug) };
+  if (standing === "none") return { response: notFound("Org", slug) };
   return {
     response: c.json(
       {
