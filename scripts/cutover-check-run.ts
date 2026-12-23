@@ -12,7 +12,15 @@
  * Exits 1 when any check fails, 2 on bad arguments or a refused target, 0
  * otherwise.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -97,8 +105,19 @@ if (options.point === "rolled-back") {
   deps.savedDir = savedDir;
   deps.readSavedFile = (name: SavedFile) => {
     if (!SAVED_FILES.includes(name)) return undefined;
-    const full = join(savedDir, name);
-    return existsSync(full) && statSync(full).isFile() ? readFileSync(full, "utf8") : undefined;
+    // Open once and check and read through the same descriptor, so the file
+    // checked is the file read.
+    let fd: number;
+    try {
+      fd = openSync(join(savedDir, name), "r");
+    } catch {
+      return undefined;
+    }
+    try {
+      return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : undefined;
+    } finally {
+      closeSync(fd);
+    }
   };
 }
 
