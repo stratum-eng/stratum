@@ -63,7 +63,10 @@ describe("docs' Last updated lines (SI-450)", () => {
         // Not committed yet: nothing to compare with.
         if (!committed) continue;
         const lag = lagDays(stated, committed);
-        if (lag > MAX_LAG_DAYS) {
+        // An impossible date (2026-13-23) can't be compared, so it fails too.
+        if (!Number.isFinite(lag)) {
+          stale.push(`${path}: "Last updated: ${stated}" is not a real date. Fix the line.`);
+        } else if (lag > MAX_LAG_DAYS) {
           stale.push(
             `${path}: "Last updated: ${stated}" is ${lag} days older than its newest commit (${committed}). Update the line.`,
           );
@@ -88,5 +91,6 @@ describe("docs' Last updated lines (SI-450)", () => {
     expect(lagDays("2026-11-02", "2026-12-23")).toBe(51);
     expect(lagDays("2026-12-09", "2026-12-23")).toBe(14);
     expect(lagDays("2026-12-23", "2026-12-20")).toBe(-3);
+    expect(Number.isFinite(lagDays("2026-13-23", "2026-12-20"))).toBe(false);
   });
 });

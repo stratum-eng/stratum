@@ -83,6 +83,39 @@ interface BoldPhrase {
 }
 
 /**
+ * The text with code fences and the stars inside inline code blanked out,
+ * every offset kept, so a `**` in code is never read as bold. A fence closes
+ * only on the same character, at least as many of them, and nothing after but
+ * spaces (CommonMark), so a fence can show a shorter one inside it.
+ */
+function maskCode(raw: string): string {
+  let open: { char: string; length: number } | null = null;
+  return raw
+    .split("\n")
+    .map((line) => {
+      const marker = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (open === null) {
+        if (marker?.[1] !== undefined) {
+          open = { char: marker[1][0] ?? "`", length: marker[1].length };
+          return " ".repeat(line.length);
+        }
+        return line.replace(/`[^`]*`/g, (code) => code.replace(/\*/g, " "));
+      }
+      const fence = marker?.[1];
+      if (
+        fence !== undefined &&
+        fence[0] === open.char &&
+        fence.length >= open.length &&
+        (marker?.[2] ?? "").trim() === ""
+      ) {
+        open = null;
+      }
+      return " ".repeat(line.length);
+    })
+    .join("\n");
+}
+
+/**
  * Every `**bold**` phrase in a guide outside code fences, with the line it
  * starts on. A phrase may wrap onto the next line, but not past a blank line.
  */
@@ -90,18 +123,7 @@ function boldPhrases(doc: string): BoldPhrase[] {
   const raw = readFileSync(join(ROOT, doc), "utf8");
   // Blank out code fences and the stars inside inline code, keeping every
   // offset, so a `**` in code is never read as bold.
-  let fenced = false;
-  const masked = raw
-    .split("\n")
-    .map((line) => {
-      if (/^\s*(```|~~~)/.test(line)) {
-        fenced = !fenced;
-        return " ".repeat(line.length);
-      }
-      if (fenced) return " ".repeat(line.length);
-      return line.replace(/`[^`]*`/g, (code) => code.replace(/\*/g, " "));
-    })
-    .join("\n");
+  const masked = maskCode(raw);
   const out: BoldPhrase[] = [];
   for (const match of masked.matchAll(/\*\*((?:(?!\n[ \t]*\n)[^*])+?)\*\*/g)) {
     const start = match.index ?? 0;
@@ -160,6 +182,15 @@ function labelPatterns(label: string): RegExp[] {
 function shownOnOnePage(label: string, pages: readonly string[]): boolean {
   const patterns = labelPatterns(label);
   return pages.some((text) => patterns.every((pattern) => pattern.test(text)));
+}
+
+/**
+ * The paths a route table has endpoints on. Middleware (`app.use`) is in the
+ * same table with the method `ALL`, often on `*`, and would serve every path,
+ * so it is left out.
+ */
+function endpointPaths(routes: ReadonlyArray<{ method: string; path: string }>): string[] {
+  return [...new Set(routes.filter((route) => route.method !== "ALL").map((route) => route.path))];
 }
 
 /** In-app paths a guide names in code spans: `/orgs/{slug}/settings`. */
@@ -264,7 +295,7 @@ describe("the guides name only labels and paths the app has (SI-450)", () => {
         instance.routes.some((route) => route.path === "/api/projects/:namespace/:slug"),
     );
     if (root === undefined) throw new Error("could not find the root Hono app");
-    const routes = [...new Set(root.routes.map((route) => route.path))];
+    const routes = endpointPaths(root.routes);
     const missing = GUIDES.flatMap(guidePaths)
       .filter(({ path }) => !routes.some((route) => routeServes(route, path)))
       .map(
@@ -275,6 +306,30 @@ describe("the guides name only labels and paths the app has (SI-450)", () => {
 });
 
 describe("the label check itself", () => {
+  it("closes a code fence only on a matching fence", () => {
+    const doc = ["````md", "```", "**Inside**", "````", "**Missing button**"].join("\n");
+    const masked = maskCode(doc);
+    expect(masked).not.toContain("Inside");
+    expect(masked).toContain("**Missing button**");
+    // A fence with text after it doesn't close the block.
+    expect(maskCode(["```", "``` not a close", "**In**", "```", "**Out**"].join("\n"))).toBe(
+      ["   ", "               ", "      ", "   ", "**Out**"].join("\n"),
+    );
+    // Tildes don't close backticks.
+    expect(maskCode(["```", "~~~", "**In**"].join("\n"))).not.toContain("In");
+  });
+
+  it("doesn't count middleware as serving a path", () => {
+    const routes = endpointPaths([
+      { method: "ALL", path: "*" },
+      { method: "ALL", path: "/api/workspaces/*" },
+      { method: "GET", path: "/orgs/:slug" },
+    ]);
+    expect(routes).toEqual(["/orgs/:slug"]);
+    expect(routes.some((route) => routeServes(route, "/missing-page"))).toBe(false);
+    expect(routes.some((route) => routeServes(route, "/orgs/acme"))).toBe(true);
+  });
+
   it("reads bold phrases and skips code fences", () => {
     expect(proseByShape("Fork a workspace.")).toBe(true);
     expect(proseByShape("Invited by email:")).toBe(true);
