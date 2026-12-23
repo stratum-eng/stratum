@@ -427,6 +427,20 @@ export class WorkTree {
   }
 
   /**
+   * Clones a simulator remote into `into` (a new folder beside this work
+   * tree) with `git clone`. The token goes to git as in {@link push}.
+   */
+  async clone(remote: string, token: string, into: string): Promise<void> {
+    assertLocalRemote(remote);
+    const basic = Buffer.from(`x:${tokenSecret(token)}`).toString("base64");
+    await this.git(["clone", "-q", remote, join(dirname(this.dir), into)], {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.extraHeader",
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+    });
+  }
+
+  /**
    * Pushes `HEAD` to `main` on a simulator remote. The token goes to git as an
    * `http.extraHeader` through `GIT_CONFIG_*` environment variables, never on
    * the command line or in the URL.
