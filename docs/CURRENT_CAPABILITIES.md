@@ -1,10 +1,11 @@
 # Stratum Current Capabilities
 
-Last updated: 2026-11-02 — reflects completion of the master-plan feature roadmap
+Last updated: 2026-12-23 — reflects completion of the master-plan feature roadmap
 (Phases 0–3 plus the code-level Phase 4 hardening items), plus post-merge
-deployments, scoped API tokens, the MCP server and browser-based CLI login,
-enterprise OIDC SSO + SCIM provisioning (#253), and the Git LFS and submodule
-limitations recorded below.
+deployments and deploy pipelines, scoped API tokens, the MCP server and
+browser-based CLI login, check runs, the push mirror to GitHub and break-glass
+resync, enterprise OIDC SSO + SCIM provisioning (#253) with org-required single
+sign-on, and the Git LFS and submodule limitations recorded below.
 
 > **Read the caveats, not just the bullets.** Two capabilities below exist in
 > code but cannot be used on a stock instance, because the Cloudflare Sandboxes
