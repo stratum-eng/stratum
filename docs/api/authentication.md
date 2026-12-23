@@ -68,8 +68,9 @@ browser session, or a token created in the browser with permission to delete
 the account (`"canDeleteAccount": true` when you create it, or the "Can delete
 your account" box on the settings page). That permission is never given by
 default, only an account-wide `read_write` token can carry it, and the legacy
-key, agent tokens and OAuth grants never have it. Any other credential gets
-`403 ACCOUNT_DELETE_NEEDS_SESSION`.
+key, agent tokens and OAuth grants never have it. Any other write-capable
+credential gets `403 ACCOUNT_DELETE_NEEDS_SESSION`; a `read` token is refused
+earlier, as on every write, with `403 TOKEN_SCOPE_INSUFFICIENT`.
 
 A `read` token is refused on **every** request that is not a `GET` or a `HEAD`,
 with `403` and the code `TOKEN_SCOPE_INSUFFICIENT`. The check runs before

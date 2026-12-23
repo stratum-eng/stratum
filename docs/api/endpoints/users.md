@@ -208,7 +208,8 @@ account. Any other credential gets `403` with the code
 `ACCOUNT_DELETE_NEEDS_SESSION` and a `confirmUrl` (`/settings#danger`) where you
 can confirm the deletion in the browser, and nothing changes. That includes a
 `read_write` token without the permission, the legacy key, an agent token, an
-OAuth grant and a SCIM token.
+OAuth grant and a SCIM token. A `read` token never reaches this check: like any
+write, the request is refused first with `403 TOKEN_SCOPE_INSUFFICIENT`.
 
 Requires confirmation with the caller's own username:
 

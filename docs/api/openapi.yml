@@ -7885,7 +7885,8 @@ paths:
         `canDeleteAccount: true`, may call it. Any other credential (a
         `read_write` token without that permission, the legacy key, an agent
         token, an OAuth grant, a SCIM token) gets
-        `403 ACCOUNT_DELETE_NEEDS_SESSION` and nothing changes.
+        `403 ACCOUNT_DELETE_NEEDS_SESSION` and nothing changes. A `read` token
+        is refused first, as on every write, with `403 TOKEN_SCOPE_INSUFFICIENT`.
       requestBody:
         required: true
         content:

@@ -75,6 +75,19 @@ describe("StratumClient", () => {
     });
   });
 
+  it("points a read token to the browser too", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ error: "read-only token", code: "TOKEN_SCOPE_INSUFFICIENT" }),
+          { status: 403 },
+        ),
+    );
+    await expect(client.deleteAccount("alice")).rejects.toThrow(
+      "This token can't delete your account. Confirm the deletion in your browser instead: https://stratum.example.com/settings#danger",
+    );
+  });
+
   it("passes other account deletion errors through", async () => {
     fetchMock.mockImplementation(
       async () =>
