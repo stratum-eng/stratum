@@ -370,7 +370,12 @@ pull request ready when you press **Mark ready for review**, and through it
 can act as you only where the Stratum app is installed and you already have
 access. The branch is still pushed by the app. Disconnect at any time from the
 same settings card, or by revoking the app in your GitHub settings; pull
-requests already opened as you stay yours.
+requests already opened as you stay yours. Whenever Stratum removes a stored
+authorization (you disconnect or connect again, the GitHub account your
+Stratum account is linked to changes, or your account is deleted), it also asks
+GitHub to revoke that token, so it does not stay valid until it expires. When
+you revoke the app in your GitHub settings, GitHub has already ended the token,
+so Stratum only removes its copy.
 
 Stratum creates the pull request with the instance's own GitHub credential
 instead, exactly as it would have if you had never connected, when:

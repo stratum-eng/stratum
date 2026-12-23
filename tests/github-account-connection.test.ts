@@ -37,7 +37,7 @@ vi.mock("../src/utils/logger", () => {
 });
 
 import app from "../src/index";
-import { resolvePrAuthor } from "../src/services/github-pr-author";
+import { dropRejectedConnection, resolvePrAuthor } from "../src/services/github-pr-author";
 import { deleteAccountCascade } from "../src/storage/deletion";
 import { REFRESH_LEASE_SECONDS } from "../src/storage/github-user-connections";
 import { createSession } from "../src/storage/sessions";
@@ -373,6 +373,36 @@ describe("disconnecting", () => {
     });
   });
 
+  it("asks GitHub to revoke nothing when there is no connection to remove", async () => {
+    const res = await call("/github/app/disconnect", { method: "POST", cookie: cookies.bob ?? "" });
+    expect(settingsNotice(res)).toBe("github-disconnected");
+    expect(stub.callsTo("/applications/")).toEqual([]);
+  });
+
+  it("still removes the connection when GitHub will not revoke its token", async () => {
+    await connectAs("alice", ALICE);
+    // The deployment's client secret no longer matches: GitHub answers 401.
+    env = { ...env, GITHUB_APP_CLIENT_SECRET: "no-longer-the-secret" } as unknown as Env;
+    const res = await call("/github/app/disconnect", {
+      method: "POST",
+      cookie: cookies.alice ?? "",
+    });
+    expect(settingsNotice(res)).toBe("github-disconnected");
+    expect(rows()).toEqual([]);
+    expect(stub.callsTo("/applications/")).toHaveLength(1);
+    expect(stub.revoked).toEqual([]);
+    const log = recorded.lines.join("\n");
+    expect(log).toContain("GitHub did not revoke a user token");
+    for (const secret of issuedSecrets()) expect(log).not.toContain(secret);
+  });
+
+  it("revokes the token of a connection GitHub rejected during a promotion", async () => {
+    await connectAs("alice", ALICE);
+    await dropRejectedConnection(env, "usr_alice", logger);
+    expect(rows()).toEqual([]);
+    expect(stub.revoked).toEqual([stub.tokens[0]]);
+  });
+
   it("still removes a connection the deployment can no longer decrypt", async () => {
     await connectAs("alice", ALICE);
     env = { ...env, GITHUB_USER_TOKEN_SECRET: "a-different-secret-entirely" } as unknown as Env;
@@ -561,6 +591,10 @@ describe("the token a promotion is given", () => {
       reason: "connection_expired",
     });
     expect(rows()).toEqual([]);
+    // Its revocation is still asked for; GitHub's 404 counts as done.
+    expect(stub.callsTo("/applications/")).toHaveLength(2);
+    expect(stub.revoked).toEqual([revoked]);
+    expect(recorded.lines.join("\n")).toContain("GitHub reports a user token already invalid");
   });
 
   it("keeps the connection when GitHub could not be asked", async () => {
@@ -603,6 +637,8 @@ describe("the token a promotion is given", () => {
     });
     expect(rows()).toEqual([]);
     expect(stub.callsTo("/login/oauth/access_token")).toHaveLength(1);
+    // The access token may still have minutes of life at GitHub: revoked.
+    expect(stub.revoked).toEqual([stub.tokens[0]]);
   });
 
   it("never expires when the app issues tokens that do not", async () => {

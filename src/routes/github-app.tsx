@@ -48,7 +48,11 @@ import {
 import { ipNotAllowedResponse } from "../middleware/org-ip-allowlist";
 import { secondFactorRequired } from "../middleware/org-second-factor";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
-import { toConnectionTokens, userConnectionConfig } from "../services/github-pr-author";
+import {
+  revokeDroppedConnections,
+  toConnectionTokens,
+  userConnectionConfig,
+} from "../services/github-pr-author";
 import { ipDenialFor, orgIpAllowsFor } from "../services/org-ip-allowlist";
 import { orgBlockedFor } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
@@ -67,11 +71,7 @@ import {
   type StratumOwnerRef,
   unlinkInstallation,
 } from "../storage/github-installations";
-import {
-  deleteConnection,
-  readConnection,
-  saveConnection,
-} from "../storage/github-user-connections";
+import { deleteConnection, saveConnection } from "../storage/github-user-connections";
 import { getOrg, getOrgBySlug, listAdminOrgsForUser } from "../storage/orgs";
 import { getUser } from "../storage/users";
 import type { Env, User } from "../types";
@@ -773,9 +773,9 @@ async function finishConnect(
     return abandon("github-connect-mismatch");
   }
 
-  // Read before it is overwritten: once replaced, nothing on record names the
-  // old pair, and it would stay alive at GitHub with no way left to revoke it.
-  const previous = await readConnection(c.env.DB, config.secret, user.id, logger);
+  // The person's earlier connection, and any stale one another account left
+  // for this GitHub account, are read back as they are removed and revoked
+  // once the write commits: nothing on record names them after it.
   const saved = await saveConnection(
     c.env.DB,
     config.secret,
@@ -786,6 +786,7 @@ async function finishConnect(
       ...toConnectionTokens(tokens, Math.floor(Date.now() / 1000)),
     },
     logger,
+    revokeDroppedConnections(c.env, logger, getWaitUntil(c)),
   );
   if (!saved.success) {
     // CONFLICT: the account's linked GitHub identity changed since the check
@@ -794,10 +795,6 @@ async function finishConnect(
       saved.error.code === "CONFLICT" ? "github-connect-mismatch" : "github-connect-failed",
     );
   }
-  if (previous.success && previous.data && previous.data.accessToken !== tokens.accessToken) {
-    await revokeInBackground(c, config.oauth, previous.data.accessToken, logger);
-  }
-
   await recordAudit(c.env.DB, logger, {
     action: "github.account_connected",
     actorType: "user",
@@ -817,18 +814,16 @@ app.post("/github/app/disconnect", async (c) => {
     return c.json({ error: "A browser session is required" }, 403);
   }
 
-  // Read for the token to revoke, but removal does not wait on that: a row
-  // that no longer decrypts, or a deployment whose secret has since been
-  // unset, must still be removable.
-  const config = userConnectionConfig(c.env);
-  const stored = config
-    ? await readConnection(c.env.DB, config.secret, user.id, logger)
-    : undefined;
-  const removed = await deleteConnection(c.env.DB, user.id, logger);
+  // The token is read back as the row is removed and revoked after, but the
+  // removal does not wait on that: a row that no longer decrypts, or a
+  // deployment whose secret has since been unset, must still be removable.
+  const removed = await deleteConnection(
+    c.env.DB,
+    user.id,
+    logger,
+    revokeDroppedConnections(c.env, logger, getWaitUntil(c)),
+  );
   if (!removed.success) return backToSettings(c, "github-disconnect-failed");
-  if (config && stored?.success && stored.data) {
-    await revokeInBackground(c, config.oauth, stored.data.accessToken, logger);
-  }
   if (removed.data) {
     await recordAudit(c.env.DB, logger, {
       action: "github.account_disconnected",

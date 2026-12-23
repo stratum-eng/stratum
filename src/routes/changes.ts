@@ -3022,7 +3022,8 @@ app.post("/changes/:id/github-pr/ready", async (c) => {
       userId: author.userId,
       status: marked.status,
     });
-    if (marked.status === 401) await dropRejectedConnection(c.env, author.userId, logger);
+    if (marked.status === 401)
+      await dropRejectedConnection(c.env, author.userId, logger, getWaitUntil(c));
     author = { kind: "app", reason: "github_refused" };
     marked = undefined;
   }
@@ -4012,7 +4013,8 @@ async function promoteToGitHub(
       userId: author.userId,
       status: result.status,
     });
-    if (result.status === 401) await dropRejectedConnection(c.env, author.userId, logger);
+    if (result.status === 401)
+      await dropRejectedConnection(c.env, author.userId, logger, getWaitUntil(c));
     author = { kind: "app", reason: "github_refused" };
     result = undefined;
   }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CurrentGitHubAccess,
   checkInstallationAccess,
@@ -425,6 +425,19 @@ describe("revokeGitHubAppUserToken", () => {
       "DELETE /applications/Iv1.unit/token",
       "DELETE /applications/Iv1.unit/token",
     ]);
+  });
+
+  it("counts a 404 or 422 as a token already invalid, not a failure (SI-441)", async () => {
+    const recorded = { ...logger, info: vi.fn(), warn: vi.fn() };
+    for (const status of [404, 422]) {
+      answerWith(() => json({ message: "Not Found" }, status));
+      await revokeGitHubAppUserToken(CONFIG, TOKEN, recorded);
+      expect(recorded.info).toHaveBeenLastCalledWith(
+        "GitHub reports a user token already invalid",
+        { status },
+      );
+    }
+    expect(recorded.warn).not.toHaveBeenCalled();
   });
 });
 

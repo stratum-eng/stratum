@@ -4,7 +4,11 @@
  */
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { staleConnectionDelete } from "../storage/github-user-connections";
+import {
+  type DroppedConnectionsHandler,
+  handOverDroppedFromBatch,
+  staleConnectionDelete,
+} from "../storage/github-user-connections";
 import { decryptToken, encryptToken } from "../utils/crypto";
 import type { Logger } from "../utils/logger";
 
@@ -368,7 +372,9 @@ export async function storeGitHubToken(
   githubUsername: string,
   encryptionSecret: string,
   logger: Logger,
+  onDropped: DroppedConnectionsHandler,
 ): Promise<boolean> {
+  let removed: { results?: unknown[] } | undefined;
   try {
     const encryptedToken = await encryptToken(token.accessToken, encryptionSecret);
     // Encrypt refresh token if present
@@ -376,8 +382,9 @@ export async function storeGitHubToken(
       ? await encryptToken(token.refreshToken, encryptionSecret)
       : null;
     // A stored GitHub connection made as another GitHub account ends with the
-    // link to it, in the same batch.
-    await db.batch([
+    // link to it, in the same batch, and its token is revoked once that
+    // batch has committed.
+    [, removed] = await db.batch([
       db
         .prepare(
           `UPDATE users SET github_access_token = ?, github_refresh_token = ?,
@@ -394,13 +401,14 @@ export async function storeGitHubToken(
       staleConnectionDelete(db, userId, githubUserId),
     ]);
     logger.info("GitHub token stored", { userId, githubUsername });
-    return true;
   } catch (error) {
     logger.error("Failed to store GitHub token", error instanceof Error ? error : undefined, {
       userId,
     });
     return false;
   }
+  await handOverDroppedFromBatch(removed, onDropped, logger);
+  return true;
 }
 
 /** A page of a GitHub list endpoint, items unparsed (untrusted JSON). */

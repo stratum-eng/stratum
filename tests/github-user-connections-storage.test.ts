@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   claimRefresh,
+  type DroppedConnection,
   deleteConnection,
   deleteConnectionsForGitHubUser,
   getConnectionSummary,
@@ -35,6 +36,9 @@ const logger = {
 
 type Raw = ReturnType<typeof makeSqliteD1>["raw"];
 
+/** What each write handed over as removed; revocation itself is tested elsewhere. */
+const dropped = vi.fn(async (_rows: DroppedConnection[]) => {});
+
 const SECRET = "a-long-random-secret-for-user-tokens";
 const ROTATED = "a-different-secret-after-rotation";
 const SALT = "stratum-github-user-connection-salt";
@@ -56,7 +60,7 @@ const aliceConnection = {
 };
 
 async function save(connection: Parameters<typeof saveConnection>[2]): Promise<void> {
-  const result = await saveConnection(db, SECRET, connection, logger);
+  const result = await saveConnection(db, SECRET, connection, logger, dropped);
   if (!result.success) throw result.error;
 }
 
@@ -156,6 +160,24 @@ describe("connecting", () => {
     expect(count.n).toBe(1);
   });
 
+  it("hands over the replaced connection's token for revocation", async () => {
+    await save(aliceConnection);
+    dropped.mockClear();
+    await save({ ...aliceConnection, accessToken: "ghu_second" });
+    expect(dropped).toHaveBeenCalledTimes(1);
+    const [rows] = dropped.mock.calls[0] as [DroppedConnection[]];
+    expect(rows.map((row) => row.userId)).toEqual([ALICE]);
+  });
+
+  it("does not hand over a replaced connection holding the same access token it stores", async () => {
+    await save(aliceConnection);
+    dropped.mockClear();
+    await save({ ...aliceConnection, refreshToken: "ghr_new_refresh" });
+    expect(dropped).not.toHaveBeenCalled();
+    const read = await readConnection(db, SECRET, ALICE, logger);
+    expect(read.success && read.data?.accessToken).toBe(aliceConnection.accessToken);
+  });
+
   // users.github_id is UNIQUE, and storage stores a connection only for the
   // account linked to that GitHub id, so a second account cannot hold one.
   it("refuses a GitHub account already connected to another Stratum account", async () => {
@@ -165,6 +187,7 @@ describe("connecting", () => {
       SECRET,
       { ...aliceConnection, userId: BOB, accessToken: "ghu_bob_access" },
       logger,
+      dropped,
     );
     expect(second.success).toBe(false);
     if (second.success) return;
@@ -295,8 +318,14 @@ describe("disconnecting", () => {
   it("removes the person's connection once, and only theirs", async () => {
     await save(aliceConnection);
     await save({ userId: BOB, githubUserId: "5151", githubLogin: "bob-gh", accessToken: "ghu_b" });
-    expect(await deleteConnection(db, ALICE, logger)).toEqual({ success: true, data: true });
-    expect(await deleteConnection(db, ALICE, logger)).toEqual({ success: true, data: false });
+    expect(await deleteConnection(db, ALICE, logger, dropped)).toEqual({
+      success: true,
+      data: true,
+    });
+    expect(await deleteConnection(db, ALICE, logger, dropped)).toEqual({
+      success: true,
+      data: false,
+    });
     expect(await getConnectionSummary(db, ALICE, logger)).toEqual({ success: true, data: null });
     expect(await readConnection(db, SECRET, ALICE, logger)).toEqual({ success: true, data: null });
     const bob = await getConnectionSummary(db, BOB, logger);
@@ -326,12 +355,12 @@ describe("when D1 fails", () => {
     it(`returns a storage error that carries no token, for ${label}`, async () => {
       const failing = makeThrowingD1(thrown);
       const results = [
-        await saveConnection(failing, SECRET, aliceConnection, logger),
+        await saveConnection(failing, SECRET, aliceConnection, logger, dropped),
         await getConnectionSummary(failing, ALICE, logger),
         await readConnection(failing, SECRET, ALICE, logger),
         await claimRefresh(failing, ALICE, NOW, NOW, logger),
         await storeRefreshedTokens(failing, SECRET, ALICE, { accessToken: "ghu_x" }, logger),
-        await deleteConnection(failing, ALICE, logger),
+        await deleteConnection(failing, ALICE, logger, dropped),
         await deleteConnectionsForGitHubUser(failing, "4242", logger),
       ];
       for (const result of results) {
@@ -363,7 +392,10 @@ describe("when D1 fails", () => {
       success: true,
       data: false,
     });
-    expect(await deleteConnection(sparse, ALICE, logger)).toEqual({ success: true, data: false });
+    expect(await deleteConnection(sparse, ALICE, logger, dropped)).toEqual({
+      success: true,
+      data: false,
+    });
     expect(await deleteConnectionsForGitHubUser(sparse, "4242", logger)).toEqual({
       success: true,
       data: 0,

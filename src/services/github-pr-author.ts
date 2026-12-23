@@ -28,6 +28,8 @@ import {
 import {
   type ConnectionTokens,
   claimRefresh,
+  type DroppedConnectionsHandler,
+  decryptDroppedTokens,
   deleteConnection,
   deleteStaleConnection,
   linkedGitHubId,
@@ -90,6 +92,61 @@ export function userConnectionConfig(env: ConnectionEnv): UserConnectionConfig |
 }
 
 /**
+ * The handler every write that removes stored connections is given: it asks
+ * GitHub to revoke each removed connection's access token, so a token Stratum
+ * no longer holds does not stay valid at GitHub until it expires (SI-441).
+ *
+ * It is called only after the write has committed, with the rows it removed,
+ * so a token still on record is never revoked. Revocation is best effort and
+ * never throws: a GitHub error or timeout is logged with its status and no
+ * token, and GitHub calling a token already invalid counts as done. Without the
+ * app's credentials or the encryption secret nothing can be revoked, and that
+ * is logged too.
+ *
+ * @param env - Worker environment
+ * @param logger - Request logger
+ * @param waitUntil - Where to run the revocation after the response, when the
+ *   caller has an ExecutionContext; without one it is awaited
+ * @returns The handler
+ */
+export function revokeDroppedConnections(
+  env: ConnectionEnv,
+  logger: Logger,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): DroppedConnectionsHandler {
+  return async (dropped) => {
+    if (dropped.length === 0) return;
+    const revoking = (async (): Promise<void> => {
+      try {
+        const config = userConnectionConfig(env);
+        if (!config) {
+          logger.warn(
+            "Removed GitHub connections cannot be revoked: the feature is not configured",
+            {
+              removed: dropped.length,
+            },
+          );
+          return;
+        }
+        const tokens = await decryptDroppedTokens(dropped, config.secret, logger);
+        await Promise.all(
+          tokens.map((token) => revokeGitHubAppUserToken(config.oauth, token, logger)),
+        );
+      } catch (error) {
+        // Nothing above should throw; if it does, the name alone is logged,
+        // since a message is not checked for what it carries.
+        logger.warn("Could not revoke removed GitHub connections", {
+          removed: dropped.length,
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    })();
+    if (waitUntil) waitUntil(revoking);
+    else await revoking;
+  };
+}
+
+/**
  * Turns the lifetimes GitHub reports into the expiry times that are stored.
  *
  * @param tokens - What the token endpoint answered
@@ -132,6 +189,7 @@ export async function resolvePrAuthor(
   const config = userConnectionConfig(env);
   if (!config) return { kind: "app", reason: "not_configured" };
   if (actingUserId === undefined) return { kind: "app", reason: "not_connected" };
+  const revokeDropped = revokeDroppedConnections(env, logger);
 
   const stored = await readConnection(env.DB, config.secret, actingUserId, logger);
   if (!stored.success) return { kind: "app", reason: "unavailable" };
@@ -145,8 +203,7 @@ export async function resolvePrAuthor(
   if (!linked.success) return { kind: "app", reason: "unavailable" };
   const linkedId = linked.data;
   if (connection.githubUserId !== linkedId) {
-    await deleteStaleConnection(env.DB, actingUserId, linkedId, logger);
-    await revokeGitHubAppUserToken(config.oauth, connection.accessToken, logger);
+    await deleteStaleConnection(env.DB, actingUserId, linkedId, logger, revokeDropped);
     logger.warn("GitHub connection was made as an account no longer linked; removed", {
       userId: actingUserId,
     });
@@ -165,8 +222,10 @@ export async function resolvePrAuthor(
     return asUser(connection.accessToken);
   }
 
+  // A lapsed access token may still have up to EXPIRY_MARGIN_SECONDS of life
+  // at GitHub, so it is revoked with the row like any other.
   const lapsed = async (): Promise<PrAuthor> => {
-    await deleteConnection(env.DB, actingUserId, logger);
+    await deleteConnection(env.DB, actingUserId, logger, revokeDropped);
     logger.info("GitHub connection lapsed; removed", { userId: actingUserId });
     return { kind: "app", reason: "connection_expired" };
   };
@@ -224,17 +283,21 @@ export async function resolvePrAuthor(
 /**
  * Removes a connection GitHub has just answered 401 for: the token is dead,
  * and keeping it would send every later promotion through the same failure.
+ * Its revocation is asked for all the same, like every removal's; GitHub
+ * calling it already invalid is the expected answer, and counts as done.
  *
  * @param env - Worker environment
  * @param userId - Whose connection it was
  * @param logger - Request logger
+ * @param waitUntil - Where the revocation runs after the response, when there is one
  */
 export async function dropRejectedConnection(
-  env: Pick<Env, "DB">,
+  env: ConnectionEnv & Pick<Env, "DB">,
   userId: string,
   logger: Logger,
+  waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<void> {
-  await deleteConnection(env.DB, userId, logger);
+  await deleteConnection(env.DB, userId, logger, revokeDroppedConnections(env, logger, waitUntil));
   logger.info("GitHub rejected a stored user token; connection removed", { userId });
 }
 
@@ -253,11 +316,11 @@ export async function forgetConnection(
   userId: string,
   logger: Logger,
 ): Promise<boolean> {
-  const config = userConnectionConfig(env);
-  const stored = config ? await readConnection(env.DB, config.secret, userId, logger) : undefined;
-  const removed = await deleteConnection(env.DB, userId, logger);
-  if (config && stored?.success && stored.data) {
-    await revokeGitHubAppUserToken(config.oauth, stored.data.accessToken, logger);
-  }
+  const removed = await deleteConnection(
+    env.DB,
+    userId,
+    logger,
+    revokeDroppedConnections(env, logger),
+  );
   return removed.success;
 }
