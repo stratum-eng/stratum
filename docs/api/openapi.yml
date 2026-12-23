@@ -5550,13 +5550,17 @@ paths:
           any mix, with `message`.
         - **A whole diff**: `diff` (the output of `git diff --binary <base>`)
           with `base` and `message`, and optionally `sha256` of the diff text.
-          Sent alone, with none of the file-edit fields.
+          Sent alone: no `upload`, and no file-edit field with an entry.
         - **A finished upload**: `upload`, `parts` and `sha256`, after sending
           a large diff or a git bundle with
-          `POST /api/workspaces/{name}/commit-parts`. Sent alone. A diff upload
+          `POST /api/workspaces/{name}/commit-parts`. Sent alone: no `diff`,
+          and no file-edit field with an entry. A diff upload
           also needs `base` and `message`; a bundle upload lands its own
           commits, so `message` is not used, and `ref` names the bundle's ref
           to land when it has more than one.
+
+        A request that mixes forms is refused with `400`, and the request
+        schema accepts exactly one form.
       requestBody:
         required: true
         content:
@@ -5564,17 +5568,51 @@ paths:
             schema:
               type: object
               required: [projectId]
-              # File edits (at least one, and not an empty one: the server
-              # refuses a commit with no entries), a whole diff, or a finished
-              # commit-parts upload.
-              anyOf:
-                - { required: [message, files], properties: { files: { minProperties: 1 } } }
-                - { required: [message, patch], properties: { patch: { minProperties: 1 } } }
-                - { required: [message, delete], properties: { delete: { minItems: 1 } } }
-                - { required: [message, rename], properties: { rename: { minProperties: 1 } } }
-                - { required: [message, mode], properties: { mode: { minProperties: 1 } } }
-                - { required: [message, diff, base] }
-                - { required: [upload, parts, sha256] }
+              # Exactly one of three forms (SI-415), matching what the server
+              # refuses with 400:
+              # - file edits: at least one of files, patch, delete, rename and
+              #   mode with an entry (the server refuses a commit with none),
+              #   and neither diff nor upload;
+              # - a whole diff: diff and base, no upload, and no file-edit
+              #   field with an entry (an empty map or list is accepted);
+              # - a finished commit-parts upload: upload, parts and sha256, no
+              #   diff, and no file-edit field with an entry.
+              # Fields another form uses but the server ignores here (sha256,
+              # base, parts or ref beside file edits, ref or parts beside a
+              # diff) are not refused, so the schema does not refuse them.
+              oneOf:
+                - title: File edits
+                  required: [message]
+                  anyOf:
+                    - { required: [files], properties: { files: { minProperties: 1 } } }
+                    - { required: [patch], properties: { patch: { minProperties: 1 } } }
+                    - { required: [delete], properties: { delete: { minItems: 1 } } }
+                    - { required: [rename], properties: { rename: { minProperties: 1 } } }
+                    - { required: [mode], properties: { mode: { minProperties: 1 } } }
+                  not:
+                    anyOf:
+                      - { required: [diff] }
+                      - { required: [upload] }
+                - title: A whole diff
+                  required: [message, diff, base]
+                  not:
+                    anyOf:
+                      - { required: [upload] }
+                      - { required: [files], properties: { files: { minProperties: 1 } } }
+                      - { required: [patch], properties: { patch: { minProperties: 1 } } }
+                      - { required: [delete], properties: { delete: { minItems: 1 } } }
+                      - { required: [rename], properties: { rename: { minProperties: 1 } } }
+                      - { required: [mode], properties: { mode: { minProperties: 1 } } }
+                - title: A finished upload
+                  required: [upload, parts, sha256]
+                  not:
+                    anyOf:
+                      - { required: [diff] }
+                      - { required: [files], properties: { files: { minProperties: 1 } } }
+                      - { required: [patch], properties: { patch: { minProperties: 1 } } }
+                      - { required: [delete], properties: { delete: { minItems: 1 } } }
+                      - { required: [rename], properties: { rename: { minProperties: 1 } } }
+                      - { required: [mode], properties: { mode: { minProperties: 1 } } }
               properties:
                 files:
                   type: object
