@@ -77,6 +77,7 @@ describe("CSP nonce sweep — pages", () => {
     const html = renderToString(
       <SyncPage
         project={{ namespace: "@alice", slug: "my-repo", name: "my-repo" }}
+        canChangeSettings
         syncStatus={{
           namespace: "@alice",
           slug: "my-repo",
@@ -117,6 +118,7 @@ describe("CSP nonce sweep — pages", () => {
       const html = renderToString(
         <SyncPage
           project={{ namespace: "@alice", slug: "my-repo", name: "my-repo" }}
+          canChangeSettings
           syncStatus={{
             namespace: "@alice",
             slug: "my-repo",

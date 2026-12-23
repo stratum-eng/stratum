@@ -3402,6 +3402,15 @@ app.get("/:namespace/:slug/sync", async (c) => {
     return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
+  // The auto-sync form, for whoever its route lets in: the project's admins,
+  // as people (SI-427).
+  const canChangeSyncSettings = await isProjectAdmin(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+  );
+
   const syncStatusResult = await getSyncStatus(c.env.STATE, namespace, slug, logger);
   const stored = syncStatusResult.success ? syncStatusResult.data : null;
   const syncStatus = {
@@ -3453,6 +3462,7 @@ app.get("/:namespace/:slug/sync", async (c) => {
       syncStatus={syncStatus}
       syncHistory={syncHistory}
       user={userResult}
+      canChangeSettings={canChangeSyncSettings}
       nonce={c.get("cspNonce") ?? ""}
     />,
   );

@@ -211,6 +211,7 @@ const MATRIX: Row[] = [
   ["PUT /api/projects/:namespace/:slug/merge-freeze",                       "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/resync",                            "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/workspace-cleanup",                 "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/sync/settings",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/issues/import/github",              "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   // Deploy secrets: admins, never agents. A member who isn't one is told so; anyone else gets 404.
   ["PUT /api/projects/:namespace/:slug/secrets/:name",                      "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
@@ -236,7 +237,6 @@ const MATRIX: Row[] = [
   ["POST /api/projects/:namespace/:slug/import/delete",                     "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/import/cancel",                     "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/sync",                              "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
-  ["POST /api/projects/:namespace/:slug/sync/settings",                     "write",       ok,   ok,   ok,    403,   403,     403,    401,  403,     401],
   ["POST /api/projects/conflicts/:id/resolve",                              "write",       ok,   ok,   ok,    404,   404,     404,    401,  404,     401, { body: { strategy: "accept-project" } }],
   // Branches.
   ["POST /api/projects/:namespace/:slug/branches",                          "write+agent", ok,   ok,   ok,    404,   404,     404,    ok,   404,     404],

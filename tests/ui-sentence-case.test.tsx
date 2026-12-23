@@ -37,6 +37,7 @@ function renderSync(overrides: Partial<typeof syncStatus> & Record<string, unkno
   return renderToString(
     <SyncPage
       project={project}
+      canChangeSettings
       syncStatus={{ ...syncStatus, ...overrides }}
       syncHistory={[
         {

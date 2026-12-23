@@ -484,6 +484,7 @@ export function renderAllPages(): RenderedPage[] {
             },
           ]}
           user={user}
+          canChangeSettings
           nonce="sweep"
         />
       ),

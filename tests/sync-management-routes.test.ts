@@ -305,12 +305,24 @@ describe("POST .../sync/settings", () => {
     expect((await storedProject(PERSONAL)).autoSyncEnabled).toBe(true);
   });
 
-  it("lets an org writer change an org project's settings", async () => {
-    const res = await call("POST", pathFor("org", "sync/settings"), "writer", {
+  it("lets an org admin change an org project's settings", async () => {
+    const res = await call("POST", pathFor("org", "sync/settings"), "owner", {
       autoSyncEnabled: false,
     });
     expect(res.status).toBe(200);
     expect((await storedProject(ORG_PROJECT)).autoSyncEnabled).toBe(false);
+  });
+
+  // Sync settings are a project setting, for its admins, as the other project
+  // settings are (SI-427): a writer who isn't one is told so.
+  it("tells an org writer, who isn't an org admin, that they lack the role", async () => {
+    const res = await call("POST", pathFor("org", "sync/settings"), "writer", {
+      autoSyncEnabled: false,
+    });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("Project access denied");
+    expect(setSyncSettings).not.toHaveBeenCalled();
+    expect((await storedProject(ORG_PROJECT)).autoSyncEnabled).toBeUndefined();
   });
 
   it("leaves the project entry alone when only the frequency changes", async () => {
@@ -346,12 +358,12 @@ describe("POST .../sync/settings", () => {
     });
   });
 
-  it.each(refused)("refuses %s with a 403 and writes nothing", async (_label, who, target) => {
+  // Anyone else who can't administer the project gets the missing-project 404.
+  it.each(refused)("refuses %s with a 404 and writes nothing", async (_label, who, target) => {
     const res = await call("POST", pathFor(target, "sync/settings"), who, {
       autoSyncEnabled: true,
     });
-    expect(res.status).toBe(403);
-    expect(await res.json()).toEqual(FORBIDDEN_BODY);
+    expect(res.status).toBe(404);
     expect([...env.STATE.store.keys()].some((k) => k.startsWith("sync-status:"))).toBe(false);
     expect(setSyncSettings).not.toHaveBeenCalled();
   });

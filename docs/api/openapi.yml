@@ -1787,6 +1787,11 @@ paths:
         happen, Stratum checks hourly for a missed push, and auto-sync runs a
         full sync daily at 06:00 UTC. `syncFrequency` is still accepted and
         stored for compatibility, but it is ignored: nothing reads it.
+
+        For the project's admins: its owner, or the owner or an admin of the
+        organization that owns it. A member with write through a team who
+        isn't an admin gets `403`; anyone else, a missing project included,
+        gets `404`. Agent credentials get `401`.
       requestBody:
         required: true
         content:
@@ -1828,6 +1833,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
 

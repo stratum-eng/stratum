@@ -106,7 +106,8 @@ reviews, issue edits): a stranger gets `403` there, but a bound token gets the
 not-found answer, so it cannot tell another private
 project from a missing one. (The `/api/projects/{namespace}/{slug}/sync/*`
 routes answer `403` for missing and inaccessible projects alike, and so for an
-out-of-binding one.) Over git, clone and push to an out-of-binding remote are
+out-of-binding one; `sync/settings` answers `404` for all three, like the
+project's other admin settings.) Over git, clone and push to an out-of-binding remote are
 the same `404`. `GET /api/projects` lists only the bound project (or
 the bound organization's projects).
 
