@@ -142,16 +142,17 @@ describe("each retention sweep on its boundary day", () => {
     expect(remaining(raw, "sessions")).toEqual([]);
   });
 
-  // trust.md: "Expired sessions | Deleted by the daily housekeeping cron one to
-  // two days after they expire". With the run at 06:00 UTC and a whole-day
-  // cutoff, a session that expired at 00:00 is kept by the run 30 hours later
-  // and removed by the next one, 54 hours after it expired.
-  it.skip("removes an expired session within two days of its expiry (trust.md wording differs from the 06:00 run)", async () => {
+  // trust.md: expired sessions go "one to three days after they expire". With
+  // the run at 06:00 UTC and a whole-day cutoff, a session that expired at 00:00
+  // is kept by the run 30 hours later and removed by the next one, 54 hours on.
+  it("removes an expired session within three days of its expiry, as trust.md says", async () => {
     const { db, raw } = makeSqliteD1();
     raw.exec("PRAGMA foreign_keys = OFF");
     INSERTS.sessions?.(raw, "s", "2026-12-11T00:00:00.000Z");
-    // The last run before the two-day mark (2026-12-13T00:00Z).
+    // The 06:00 run the next day keeps it (whole days), the one after removes it.
     await purgeExpiredRows(db, makeLogger(), new Date("2026-12-12T06:00:00.000Z"));
+    expect(remaining(raw, "sessions")).toEqual(["s"]);
+    await purgeExpiredRows(db, makeLogger(), new Date("2026-12-13T06:00:00.000Z"));
     expect(remaining(raw, "sessions")).toEqual([]);
   });
 });
