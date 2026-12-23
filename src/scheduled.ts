@@ -265,8 +265,11 @@ export function jobsForCron(cron: string): ScheduledJob[] {
  *   anyway without `WORKSHOP_DISPATCH_PROJECT`, which staging does not set.
  *
  * Every other job runs on staging as it does in production: housekeeping on
- * staging's own D1, KV, R2 and Artifacts, GitHub reads, and mail only to
- * staging's own accounts and operator alert address.
+ * staging's own D1, KV, R2 and Artifacts; GitHub reads; GitHub writes only
+ * for what staging itself set up (`mirror-sweep` pushes a project's enabled
+ * push mirror, and `check-deadline-sweep` deletes the checks branches of
+ * merged or rejected changes); and mail only to staging's own accounts and
+ * operator alert address. None of it is paid.
  */
 export const OFF_ON_STAGING: ReadonlySet<ScheduledJob> = new Set<ScheduledJob>([
   "evaluation-health",
