@@ -9,6 +9,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  apiTokenCanDeleteAccount,
   createApiToken,
   listApiTokens,
   MAX_ACTIVE_TOKENS_PER_USER,
@@ -484,5 +485,78 @@ describe("disableLegacyToken", () => {
     // nobody holds rather than cleared — indistinguishable from outside.
     expect((await getUserByToken(db, LEGACY_PLAINTEXT, logger)).success).toBe(false);
     expect((await resolveApiToken(db, scoped.data.plaintext, logger)).success).toBe(true);
+  });
+});
+
+describe("the account-deletion permission (SI-435)", () => {
+  it("is off by default and on only when asked for", async () => {
+    await seedUser();
+    const plain = await createApiToken(db, logger, {
+      userId: "usr_1",
+      name: "plain",
+      scope: "read_write",
+    });
+    const allowed = await createApiToken(db, logger, {
+      userId: "usr_1",
+      name: "offboard",
+      scope: "read_write",
+      canDeleteAccount: true,
+    });
+    if (!plain.success || !allowed.success) throw new Error("mint failed");
+    expect(plain.data.token.canDeleteAccount).toBeUndefined();
+    expect(allowed.data.token.canDeleteAccount).toBe(true);
+    const ask = (tokenId: string, userId = "usr_1") =>
+      apiTokenCanDeleteAccount(db, logger, { tokenId, userId });
+    expect(await ask(plain.data.token.id)).toEqual({ success: true, data: false });
+    expect(await ask(allowed.data.token.id)).toEqual({ success: true, data: true });
+    // Another user's id, a missing token, a revoked one and an expired one: no.
+    expect(await ask(allowed.data.token.id, "usr_2")).toEqual({ success: true, data: false });
+    expect(await ask("tok_missing")).toEqual({ success: true, data: false });
+    const listed = await listApiTokens(db, logger, "usr_1");
+    if (!listed.success) throw listed.error;
+    expect(listed.data.find((t) => t.id === allowed.data.token.id)?.canDeleteAccount).toBe(true);
+    expect(listed.data.find((t) => t.id === plain.data.token.id)?.canDeleteAccount).toBeUndefined();
+    raw
+      .prepare("UPDATE api_tokens SET expires_at = ? WHERE id = ?")
+      .run("2020-01-01T00:00:00.000Z", allowed.data.token.id);
+    expect(await ask(allowed.data.token.id)).toEqual({ success: true, data: false });
+    raw
+      .prepare("UPDATE api_tokens SET expires_at = NULL, revoked_at = ? WHERE id = ?")
+      .run("2026-01-01T00:00:00.000Z", allowed.data.token.id);
+    expect(await ask(allowed.data.token.id)).toEqual({ success: true, data: false });
+  });
+
+  it("is refused on a read token or a bound token, and nothing is stored", async () => {
+    await seedUser();
+    const read = await createApiToken(db, logger, {
+      userId: "usr_1",
+      name: "r",
+      scope: "read",
+      canDeleteAccount: true,
+    });
+    const bound = await createApiToken(db, logger, {
+      userId: "usr_1",
+      name: "b",
+      scope: "read_write",
+      binding: { kind: "project", projectId: "proj_1" },
+      canDeleteAccount: true,
+    });
+    expect(read.success).toBe(false);
+    expect(bound.success).toBe(false);
+    if (!read.success) expect(read.error.statusCode).toBe(400);
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM api_tokens").get()).toEqual({ n: 0 });
+  });
+
+  it("reports a read failure rather than allowing", async () => {
+    const failing = {
+      prepare: () => {
+        throw new Error("d1 down");
+      },
+    } as unknown as D1Database;
+    const result = await apiTokenCanDeleteAccount(failing, logger, {
+      tokenId: "tok_1",
+      userId: "usr_1",
+    });
+    expect(result.success).toBe(false);
   });
 });

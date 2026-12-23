@@ -7880,6 +7880,13 @@ paths:
         Requires a confirm token equal to the caller's username. Marks the
         account as deleting (credentials are invalidated immediately) and
         enqueues the erasure cascade job.
+
+        Only a browser session, or a named API token created with
+        `canDeleteAccount: true`, may call it. Any other credential (a
+        `read_write` token without that permission, the legacy key, an agent
+        token, an OAuth grant, a SCIM token) gets
+        `403 ACCOUNT_DELETE_NEEDS_SESSION` and nothing changes. A `read` token
+        is refused first, as on every write, with `403 TOKEN_SCOPE_INSUFFICIENT`.
       requestBody:
         required: true
         content:
@@ -7907,6 +7914,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          $ref: "#/components/responses/AccountDeleteNeedsSession"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -8127,6 +8136,15 @@ paths:
                     Bind the token to the projects owned by this organization
                     (its slug). The caller must be a member, or the request is a
                     404. Mutually exclusive with `project`.
+                canDeleteAccount:
+                  type: boolean
+                  default: false
+                  description: >
+                    Let this token delete the account with `DELETE /api/users/me`.
+                    Off unless asked for. Only an account-wide `read_write` token
+                    can carry it: with another scope, or with `project` or `org`,
+                    the request is a 400. Like every token, it can only be
+                    created from a browser session.
       responses:
         "201":
           description: The token, plus its plaintext (shown only here)
@@ -8495,6 +8513,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccountDeleteNeedsSession"
 
   /api/users/check-username:
     get:
@@ -10658,6 +10678,20 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    AccountDeleteNeedsSession:
+      description: >
+        The credential may not delete the account (SI-435): it needs a browser
+        session, or an API token created with `canDeleteAccount`. `confirmUrl`
+        is where to confirm the deletion in the browser instead.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, code, confirmUrl]
+            properties:
+              error: { type: string }
+              code: { type: string, enum: [ACCOUNT_DELETE_NEEDS_SESSION] }
+              confirmUrl: { type: string, example: "/settings#danger" }
     Forbidden:
       description: Access denied
       content:
@@ -11403,6 +11437,10 @@ components:
           type: string
           format: date-time
           description: Present on a revoked token; the row is kept for the audit trail
+        canDeleteAccount:
+          type: boolean
+          enum: [true]
+          description: Present only on a token that may delete its owner's account
         binding:
           description: >
             Present only on a token bound to one project or organization;

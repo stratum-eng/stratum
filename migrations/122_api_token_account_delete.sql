@@ -1,0 +1,17 @@
+-- Migration 122: a dedicated account-deletion permission on scoped API tokens (SI-435).
+--
+-- `DELETE /api/users/me` (and its form alias `POST /api/users/me/delete`)
+-- erases the whole account. Until now any read_write credential could call it,
+-- while managing tokens already needed a browser session. Account deletion now
+-- needs a browser session, or a scoped token minted from a browser session with
+-- this permission chosen.
+--
+--   can_delete_account  1 = this token may delete its owner's account; 0 = not
+--
+-- 0 on every existing row, so no token gains anything and every existing
+-- read_write token loses only the ability to delete the account. The legacy
+-- account key, agent tokens and OAuth grants live elsewhere and never carry it.
+--
+-- Additive only: one column with a constant default, safe on a database that
+-- already has every earlier migration applied.
+ALTER TABLE api_tokens ADD COLUMN can_delete_account INTEGER NOT NULL DEFAULT 0;

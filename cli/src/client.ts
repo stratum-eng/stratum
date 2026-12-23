@@ -107,6 +107,12 @@ function asCredential(auth: string | ClientCredential): ClientCredential {
   return { token: async () => auth, refresh: async () => null };
 }
 
+/** The server's refusal when a credential may not delete the account (SI-435). */
+export const ACCOUNT_DELETE_NEEDS_SESSION = "ACCOUNT_DELETE_NEEDS_SESSION";
+
+/** A read token's refusal on any write, account deletion included. */
+const TOKEN_SCOPE_INSUFFICIENT = "TOKEN_SCOPE_INSUFFICIENT";
+
 /** An API error that kept its status code (and the server's error code, if any), so callers can act on it. */
 export class ApiError extends Error {
   constructor(
@@ -495,7 +501,30 @@ export class StratumClient {
     return this.request<{ id: string; email: string }>("GET", "/api/users/me");
   }
 
+  /**
+   * Deletes the account. The server takes this only from a browser session or
+   * a token created in the browser with permission to delete the account
+   * (SI-435); for any other credential the error says where to confirm it in
+   * the browser instead.
+   */
   async deleteAccount(confirm: string) {
-    return this.request<{ status: string; jobId: string }>("DELETE", "/api/users/me", { confirm });
+    try {
+      return await this.request<{ status: string; jobId: string }>("DELETE", "/api/users/me", {
+        confirm,
+      });
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.code === ACCOUNT_DELETE_NEEDS_SESSION || err.code === TOKEN_SCOPE_INSUFFICIENT)
+      ) {
+        const link = `${this.host.replace(/\/$/, "")}/settings#danger`;
+        throw new ApiError(
+          `This token can't delete your account. Confirm the deletion in your browser instead: ${link}`,
+          err.status,
+          err.code,
+        );
+      }
+      throw err;
+    }
   }
 }

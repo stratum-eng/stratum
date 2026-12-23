@@ -74,7 +74,15 @@ export interface SettingsFieldError {
  * account-wide token nobody asked for (#398).
  */
 export type SettingsFormValues = Partial<
-  Record<SettingsField | "tokenScope" | "tokenProject" | "tokenOrg" | "agentModel", string>
+  Record<
+    | SettingsField
+    | "tokenScope"
+    | "tokenProject"
+    | "tokenOrg"
+    | "tokenCanDeleteAccount"
+    | "agentModel",
+    string
+  >
 >;
 
 /** Each field's control id: the error summary links to it. */
@@ -375,7 +383,10 @@ const ApiTokenRow: FC<{ token: ApiTokenSummary; bindingLabel?: string; now: numb
       <td>
         <code>{token.tokenPrefix}…</code>
       </td>
-      <td>{SCOPE_LABEL[token.scope]}</td>
+      <td>
+        {SCOPE_LABEL[token.scope]}
+        {token.canDeleteAccount === true ? ", can delete your account" : ""}
+      </td>
       <td>{tokenAccessLabel(token, bindingLabel)}</td>
       <td data-label={token.expiresAt === undefined ? undefined : "Expires"}>
         {token.expiresAt === undefined ? "No expiry" : formatDate(token.expiresAt)}
@@ -1028,6 +1039,18 @@ export const SettingsPage: FC<SettingsPageProps> = ({
             />
           </label>
           <SettingsFieldErrorText fieldError={fieldError} field="tokenExpiry" />
+          <label class="checkbox-label">
+            {/* SI-435: deleting the account needs a browser session or a token
+                that was given this here. Off unless chosen. */}
+            <input
+              type="checkbox"
+              name="canDeleteAccount"
+              value="1"
+              checked={formValues?.tokenCanDeleteAccount === "1"}
+            />
+            Can delete your account (read &amp; write tokens that aren't limited to a project or
+            organization only)
+          </label>
           <button type="submit" class="btn btn-primary">
             Create token
           </button>

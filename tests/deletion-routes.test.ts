@@ -36,11 +36,13 @@ import { createDeletionJob } from "../src/storage/deletion-jobs";
 import { getProjectByPath } from "../src/storage/state";
 import { getUser, markUserDeleting } from "../src/storage/users";
 
-// Auth is injected directly (no real token) so we control userId per test.
-function makeApp(userId: string | undefined) {
+// Auth is injected directly (no real token) so we control userId per test,
+// and any other variable the auth middleware would set.
+function makeApp(userId: string | undefined, vars: Record<string, string> = {}) {
   const app = new Hono<{ Bindings: Env }>();
   app.use("*", async (c, next) => {
     if (userId) c.set("userId", userId);
+    for (const [key, value] of Object.entries(vars)) c.set(key as never, value as never);
     await next();
   });
   app.route("/api/projects", projectsRouter);
@@ -244,7 +246,7 @@ describe("DELETE /api/users/me", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
       },
     } as never);
-    const app = makeApp("usr_1");
+    const app = makeApp("usr_1", { authVia: "session" });
     const res = await app.fetch(jsonReq("DELETE", "/api/users/me", { confirm: "alice" }), env, ctx);
     expect(res.status).toBe(202);
     expect(markUserDeleting).toHaveBeenCalledWith(env.DB, "usr_1", expect.any(Object));
@@ -266,7 +268,7 @@ describe("DELETE /api/users/me", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
       },
     } as never);
-    const app = makeApp("usr_1");
+    const app = makeApp("usr_1", { authVia: "session" });
     const res = await app.fetch(
       jsonReq("DELETE", "/api/users/me", { confirm: "not-alice" }),
       env,
@@ -281,5 +283,41 @@ describe("DELETE /api/users/me", () => {
     const app = makeApp(undefined);
     const res = await app.fetch(jsonReq("DELETE", "/api/users/me", { confirm: "alice" }), env, ctx);
     expect(res.status).toBe(401);
+  });
+});
+
+describe("DELETE /api/users/me refuses credentials that can't delete the account (SI-435)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["an OAuth grant", { authVia: "token", tokenScope: "read_write", oauthGrantId: "grt_1" }],
+    ["a SCIM connection", { authVia: "token", scimConnectionId: "scim_1" }],
+    ["the legacy key", { authVia: "token", tokenScope: "read_write", legacyKeyId: "usr_1" }],
+    ["a read-only token", { authVia: "token", tokenScope: "read", apiTokenId: "tok_1" }],
+    ["an unknown way in", {}],
+  ])("refuses %s with a 403 before reading anything", async (_label, vars) => {
+    const app = makeApp("usr_1", vars);
+    for (const req of [
+      jsonReq("DELETE", "/api/users/me", { confirm: "alice" }),
+      jsonReq("POST", "/api/users/me/delete", { confirm: "alice" }),
+    ]) {
+      const res = await app.fetch(req, env, ctx);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({
+        code: "ACCOUNT_DELETE_NEEDS_SESSION",
+        confirmUrl: "/settings#danger",
+      });
+    }
+    expect(getUser).not.toHaveBeenCalled();
+    expect(markUserDeleting).not.toHaveBeenCalled();
+    expect(createDeletionJob).not.toHaveBeenCalled();
+  });
+
+  it("refuses an agent with a 403, not as signed out", async () => {
+    const app = makeApp(undefined, { agentId: "agt_1", agentOwnerId: "usr_1" });
+    const res = await app.fetch(jsonReq("DELETE", "/api/users/me", { confirm: "alice" }), env, ctx);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "ACCOUNT_DELETE_NEEDS_SESSION" });
+    expect(markUserDeleting).not.toHaveBeenCalled();
   });
 });
