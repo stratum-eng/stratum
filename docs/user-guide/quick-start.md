@@ -286,6 +286,9 @@ events and failure details stay with the people who can change the project.
   sent. Invites already accepted stay as they are. An invite stops working the
   moment its sender is no longer in the organization, even one being accepted
   at that moment, and nobody can send an invite for an organization they've left.
+  While the sender's account is deactivated (by the organization's identity
+  provider, over SCIM), the invites they sent can't be accepted either; they
+  work again if the account is reactivated.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
   default; 0 turns org invites off), email and GitHub invites together. A withdrawn or declined invite still
   counts for a day; an expired one doesn't.
