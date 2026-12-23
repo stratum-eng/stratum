@@ -93,7 +93,7 @@ const MAX_LIST_PAGES = 50;
 /**
  * Every refusal of the org, by `kind:id` ({@link credentialRefKey}), with when
  * it was made (empty when the key carries no readable time). An error when the
- * list can't be read.
+ * list can't be read in full, including when it runs past the page cap.
  */
 export async function listOrgCredentialRefusals(
   kv: KVNamespace,
@@ -113,11 +113,13 @@ export async function listOrgCredentialRefusals(
           refusedAt: typeof meta?.refusedAt === "string" ? meta.refusedAt : "",
         });
       }
-      if (listed.list_complete) break;
+      if (listed.list_complete) return ok(refusals);
       cursor = (listed as { cursor?: string }).cursor;
-      if (!cursor) break;
+      if (!cursor) return ok(refusals);
     }
-    return ok(refusals);
+    // Past the cap the list is incomplete: an error, never a partial answer
+    // passed off as the whole.
+    throw new Error(`More than ${MAX_LIST_PAGES} pages of credential refusals`);
   } catch (error) {
     const e = error instanceof Error ? error : new Error(String(error));
     logger.error("Failed to list an org's credential refusals", e, { orgId });
@@ -125,15 +127,21 @@ export async function listOrgCredentialRefusals(
   }
 }
 
-/** Delete every refusal of an org that is being deleted. */
+/**
+ * Delete every refusal of an org that is being deleted. Throws when keys are
+ * left (the list failed, or ran past the page cap), so the caller can report
+ * them.
+ */
 export async function deleteOrgCredentialRefusals(kv: KVNamespace, orgId: string): Promise<void> {
   const prefix = orgCredentialRefusalPrefix(orgId);
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
     const listed = await kv.list(cursor ? { prefix, cursor } : { prefix });
     for (const key of listed.keys) await kv.delete(key.name);
-    if (listed.list_complete) break;
+    if (listed.list_complete) return;
     cursor = (listed as { cursor?: string }).cursor;
-    if (!cursor) break;
+    if (!cursor) return;
   }
+  // Keys left past the cap: thrown, so the org's deletion reports them.
+  throw new Error(`More than ${MAX_LIST_PAGES} pages of credential refusals`);
 }
