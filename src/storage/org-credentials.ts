@@ -319,3 +319,40 @@ export async function revokeOrgLimitedApiToken(
     .run();
   return (result.meta?.changes ?? 0) > 0;
 }
+
+/**
+ * The account address of every live member of the org, its owner included
+ * (the same people {@link readOrgCredentials} lists credentials for), by user
+ * id. Used to decide whose credentials an org's verified SSO domains cover
+ * (SI-440); never shown to anyone.
+ */
+export async function readOrgMemberEmails(
+  db: D1Database,
+  logger: Logger,
+  orgId: string,
+): Promise<Result<Map<string, string>, AppError>> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT u.id, u.email FROM users u
+          WHERE u.deleting_at IS NULL AND u.disabled_at IS NULL
+            AND (u.id = (SELECT owner_id FROM orgs WHERE id = ?)
+                 OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = ? AND m.user_id = u.id))`,
+      )
+      .bind(orgId, orgId)
+      .all<{ id: string; email: string }>();
+    return ok(new Map((results ?? []).map((row) => [row.id, row.email])));
+  } catch (error) {
+    logger.error(
+      "Failed to read the addresses of an org's members",
+      error instanceof Error ? error : undefined,
+      { orgId },
+    );
+    return err(
+      new AppError("Failed to read the org's members", "DATABASE_ERROR", 500, {
+        operation: "readOrgMemberEmails",
+        orgId,
+      }),
+    );
+  }
+}

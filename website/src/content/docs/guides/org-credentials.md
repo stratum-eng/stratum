@@ -100,6 +100,23 @@ credential that could be refused gets `503` with the same code: it is refused
 rather than let through. Try again in a moment. Browser sessions are never
 refused this way.
 
+## Revoking everything made before single sign-on
+
+When an organization requires single sign-on for its verified domains, the
+credentials that people on those domains made before were made outside the
+identity provider. The **Require single sign-on** section of the Settings page
+counts them (API tokens, agents and connected apps that reach the org and that
+the org doesn't refuse yet, per kind, never by name) and offers **Revoke
+them**: as a checkbox, unchecked, when turning the requirement on, and as a
+button once it is on. Each is revoked exactly as revoking it from the list
+would, recorded with `reason: "sso_required"`, and each owner gets one email
+for the batch rather than one per credential. Credentials of members on other
+domains are left alone. Through the API:
+`PUT /api/orgs/{slug}/security` with `"revokeExistingCredentials": true`
+beside `"requireSsoForVerifiedDomains": true`, or
+`POST /api/orgs/{slug}/security/sso-credentials/revoke` at any time. See
+[Organization single sign-on](/reference/authentication/#organization-single-sign-on).
+
 ## Audit log and email
 
 Each revocation writes one `org.credential_revoked` entry to the org's audit

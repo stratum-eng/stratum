@@ -189,6 +189,10 @@ export type AuditAction =
   // The org's owner signed in by magic link while the org requires SSO
   // (SI-411 break-glass). One entry per sign-in; the owner is emailed too.
   | "org.sso_break_glass_sign_in"
+  // The org's owner tried to sign in by magic link while the org requires SSO
+  // and was refused because they have no second factor to pass (SI-440). No
+  // session was made; the owner and every other admin are emailed.
+  | "org.sso_break_glass_refused"
   | "org.ip_access_denied"
   // GitHub issue import (#421): copies a repository's issues into the project
   // using the instance's GitHub credential, so who started one is recorded.

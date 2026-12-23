@@ -2567,22 +2567,75 @@ names. See
   (admins/owner). A boolean; anything else is `400`. Turning it on needs the
   org's OIDC connection to be enabled with verified domains, otherwise
   `409 SSO_CONNECTION_NOT_ACTIVE` with `connection` set to `none`,
-  `unverified` or `disabled`, and nothing in the request is saved. Stored in
-  KV, bound to the connection as it is at that moment; a change writes one
-  `org.sso_required_changed` audit entry with the old and new value. The
-  setting is written before any other field in the same request, so a `409` or
-  `500` from it means nothing else was saved either.
+  `unverified` or `disabled`; and it needs the org's **owner** (not the admin
+  asking) to have a passkey, otherwise `409 SSO_OWNER_SECOND_FACTOR_REQUIRED`,
+  because the owner's break-glass sign-in asks for it. Saving it on again is
+  refused the same way while the owner has none, though a requirement already
+  on is never turned off for it. A refusal saves nothing in the request.
+  Stored in KV, bound to the connection as it is at that moment; a change
+  writes one `org.sso_required_changed` audit entry with the old and new
+  value. The setting is written before any other field in the same request,
+  so a `409` or `500` from it means nothing else was saved either.
+- `"revokeExistingCredentials": true`, sent with
+  `"requireSsoForVerifiedDomains": true` (alone it is `400`), also revokes
+  the credentials that members on the verified domains made before, once
+  everything else is saved (see below). The answer then carries
+  `ssoCredentialRevocation`. Without it nothing is revoked, and the answer
+  carries `ssoCredentialImpact`: what is left.
+- `POST /api/orgs/:slug/security/sso-credentials/revoke` (admins/owner, as
+  people) — revoke them at any time, whether or not SSO is required yet.
+  `409 SSO_CONNECTION_NOT_ACTIVE` without an active connection.
+
+While the connection is active, `GET /api/orgs/:slug/security` gives an admin
+`ssoCredentialImpact` and `ssoOwnerHasSecondFactor`:
+
+```json
+{
+  "requireSsoForVerifiedDomains": false,
+  "ssoCredentialImpact": { "apiTokens": 3, "agents": 1, "oauthGrants": 1 },
+  "ssoOwnerHasSecondFactor": true
+}
+```
+
+The counts are the live API tokens, agents and OAuth grants that reach the
+org (as `GET /api/orgs/:slug/credentials` lists them), belong to a member,
+the owner included, whose account address is on one of the verified domains,
+and that the org does not refuse yet. Counts by kind only, never a name or
+an owner. Revoking does to each exactly what
+`DELETE /api/orgs/:slug/credentials/:kind/:id` does (an API token bound to
+the org or one of its projects is revoked everywhere; an account-wide token,
+an agent or an OAuth grant is refused on the org's projects only), writes
+one `org.credential_revoked` audit entry each with `reason: "sso_required"`,
+and sends each owner **one** security email counting what was revoked. At
+most 100 per call:
+
+```json
+{
+  "org": "acme",
+  "revoked": { "apiTokens": 3, "agents": 1, "oauthGrants": 1 },
+  "remaining": { "apiTokens": 0, "agents": 0, "oauthGrants": 0 },
+  "complete": true
+}
+```
+
+`complete` is false while some are left (call again) or when a revocation
+failed part way (`error` says why; those before it stand). An admin's own
+covered credential is revoked too, so an admin calling with one of their own
+account-wide tokens loses it on the org from the next request.
 
 While it is on, browser sign-in other than the org's SSO is refused for
 addresses on the connection's verified domains, and such accounts' other
 browser sessions end on next use (`401 SSO_REQUIRED` for an API call riding
-the cookie). API tokens, agent tokens and OAuth grants are not affected, and
-none already issued is revoked. The owner keeps a magic-link break-glass,
-audited as `org.sso_break_glass_sign_in`, emailed to the owner and every other
-admin, and limited to a 12-hour session that can't be refreshed. Disabling or
-deleting the connection, changing its domains, or any other change to it after
-the setting was turned on, turns the requirement off and audits why (rotating
-the SCIM token or saving the same domains keeps it). See
+the cookie). API tokens, agent tokens and OAuth grants are not affected
+unless revoked as above. The owner keeps a magic-link break-glass that also
+asks for their passkey: an owner with none is refused, with no session,
+audited as `org.sso_break_glass_refused` and emailed to the owner and every
+other admin. A break-glass sign-in that passes is audited as
+`org.sso_break_glass_sign_in`, emailed to the owner and every other admin,
+and limited to a 12-hour session that can't be refreshed. Disabling or
+deleting the connection, changing its domains, or any other change to it
+after the setting was turned on, turns the requirement off and audits why
+(rotating the SCIM token or saving the same domains keeps it). See
 [Organization single sign-on](/reference/authentication/#organization-single-sign-on).
 
 #### Credentials that reach the org

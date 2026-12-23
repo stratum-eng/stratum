@@ -18,7 +18,9 @@ import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
 import {
   auditSsoRequiredRefusal,
+  BREAK_GLASS_SECOND_FACTOR_PATH,
   decideBrowserSignIn,
+  recordBreakGlassRefused,
   recordBreakGlassSignIn,
   SSO_CHECK_UNAVAILABLE_PATH,
   type SsoSignInDecision,
@@ -39,7 +41,9 @@ import {
  * `services/org-sso-required.ts`): `completeBrowserSignIn` refuses before the
  * passkey is asked for, and `mintBrowserSession` (the one place a browser
  * session is minted) decides again, so a sign-in parked while the rule was
- * off cannot finish after it was turned on.
+ * off cannot finish after it was turned on. An org owner's break-glass
+ * sign-in is minted only with a second factor passed (SI-440): an owner with
+ * no passkey is refused there and then, with no session.
  *
  * Keeping the half-signed-in state OUT of the sessions table is deliberate: a
  * "pending" session row is one forgotten check away from being a session, and
@@ -246,6 +250,14 @@ async function mintCheckedSession(
 ): Promise<Result<string, AppError>> {
   if (decision.outcome === "refuse" || decision.outcome === "unavailable") {
     return ok(ssoRefusalPath(decision));
+  }
+  // Break-glass needs a second factor (SI-440): the owner's mailbox alone
+  // must not open an org that requires SSO. A sign-in that passed one comes
+  // here from /auth/2fa with `secondFactor` set; anything else is refused,
+  // with no session, and the attempt is audited and emailed.
+  if (decision.outcome === "break_glass" && secondFactor === undefined) {
+    await recordBreakGlassRefused(c, logger, { userId: signIn.userId, org: decision.org });
+    return ok(BREAK_GLASS_SECOND_FACTOR_PATH);
   }
   // A break-glass session (SI-411) lives 12 hours whatever "remember me" said.
   const breakGlass = decision.outcome === "break_glass";

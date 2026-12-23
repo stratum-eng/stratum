@@ -7154,7 +7154,12 @@ paths:
         `secondFactorImpact`: how many of the members' live credentials the
         second-factor policy refuses, whether or not it is currently on; and,
         while a maximum token lifetime is set, `tokenLifetimeImpact`: how many
-        of the members' live API tokens break it (counts only).
+        of the members' live API tokens break it (counts only). While the org's
+        SSO connection is active, also `ssoCredentialImpact`: how many API
+        tokens, agents and OAuth grants that reach the org belong to members
+        its verified domains cover and are not yet refused, by kind (SI-440),
+        and `ssoOwnerHasSecondFactor`: whether the owner has a passkey, without
+        which SSO can't be required.
       responses:
         "200":
           description: The policy
@@ -7226,10 +7231,20 @@ paths:
         and ends such accounts' other browser sessions on next use
         (`401 SSO_REQUIRED` for an API call riding the cookie). API tokens,
         agent tokens and OAuth grants are not affected; the owner keeps an
-        audited magic-link break-glass. Turning it on needs the connection to
-        be enabled with verified domains (`409 SSO_CONNECTION_NOT_ACTIVE`
-        otherwise, and nothing is saved). Stored in KV. Changes are audited as
-        `org.sso_required_changed`.
+        audited magic-link break-glass, which also asks for the owner's
+        passkey (SI-440). Turning it on needs the connection to be enabled with
+        verified domains (`409 SSO_CONNECTION_NOT_ACTIVE` otherwise) and the
+        owner to have a passkey (`409 SSO_OWNER_SECOND_FACTOR_REQUIRED`
+        otherwise, also when saving it on again; a requirement already on is
+        not turned off); a refusal saves nothing. Stored in KV. Changes are
+        audited as `org.sso_required_changed`. With it,
+        `revokeExistingCredentials: true` (only with
+        `requireSsoForVerifiedDomains: true`, otherwise `400`) revokes, once
+        everything else is saved, the credentials that members the verified
+        domains cover made before, as
+        `POST /api/orgs/{slug}/security/sso-credentials/revoke` does; the
+        answer carries `ssoCredentialRevocation`. Turning it on without it
+        revokes nothing and answers `ssoCredentialImpact`, what is left.
 
 
         Send any of the fields, alone or together.
@@ -7259,7 +7274,58 @@ paths:
             IP_ALLOWLIST_SELF_LOCKOUT, with the `ip` seen), or SSO is to be
             required while the org's connection is not enabled with verified
             domains (code SSO_CONNECTION_NOT_ACTIVE, with `connection`: none,
-            unverified or disabled)
+            unverified or disabled), or while the org's owner has no passkey
+            (code SSO_OWNER_SECOND_FACTOR_REQUIRED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/orgs/{slug}/security/sso-credentials/revoke:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+    post:
+      operationId: revokeOrgSsoCoveredCredentials
+      tags: [orgs]
+      summary: Revoke the credentials that members on the org's verified SSO domains made (admins/owner only)
+      description: >
+        SI-440. Revokes every live API token, agent and OAuth grant that reaches
+        the org, belongs to a member (the owner included) whose account address
+        is on one of the verified domains of the org's active SSO connection,
+        and is not already refused, each exactly as
+        `DELETE /api/orgs/{slug}/credentials/{kind}/{id}` would: an API token
+        bound to the org or one of its projects is revoked everywhere; anything
+        wider is refused on this org's projects only. One
+        `org.credential_revoked` audit entry each, with `reason:
+        sso_required`; each owner gets one security email for the batch,
+        counting what was revoked. At most 100 per call: `remaining` counts
+        what is left, and `complete` is false until nothing is. Counts only,
+        never a name. Usable whether or not SSO is required yet; without an
+        active connection nothing is covered (`409 SSO_CONNECTION_NOT_ACTIVE`).
+        Org admins and the owner only, as people: a member who is not an admin
+        gets `403`, anyone else the missing-org `404`, and an agent credential
+        `401`.
+      responses:
+        "200":
+          description: What was revoked, and what is left
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OrgSsoCredentialRevocation"
+                  - type: object
+                    required: [org]
+                    properties:
+                      org: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The org has no active SSO connection (code SSO_CONNECTION_NOT_ACTIVE)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -10847,6 +10913,51 @@ components:
               description: >
                 Members whose legacy API key would be refused. An upper bound:
                 a disabled key cannot be told from a live one.
+        ssoCredentialImpact:
+          $ref: "#/components/schemas/OrgSsoCredentialCounts"
+        ssoOwnerHasSecondFactor:
+          type: boolean
+          description: >
+            Admins and the owner only, on `GET`, while the org's SSO connection
+            is active (SI-440). Whether the org's owner has a passkey. Requiring SSO is refused until they do,
+            because the owner's break-glass sign-in asks for it.
+        ssoCredentialRevocation:
+          $ref: "#/components/schemas/OrgSsoCredentialRevocation"
+    OrgSsoCredentialCounts:
+      type: object
+      description: >
+        Admins and the owner only (SI-440). The live API tokens, agents and
+        OAuth grants that reach the org, belong to members its verified SSO
+        domains cover, and are not yet refused. On `GET` while the connection
+        is active; on `PUT` turning SSO on, what is left. Counts only.
+      required: [apiTokens, agents, oauthGrants]
+      properties:
+        apiTokens: { type: integer }
+        agents: { type: integer }
+        oauthGrants: { type: integer }
+        truncated:
+          type: boolean
+          description: The credential listing reached its bound; the real numbers are at least these
+    OrgSsoCredentialRevocation:
+      type: object
+      description: What revoking the covered members' credentials did (SI-440). Counts only.
+      required: [revoked, complete]
+      properties:
+        revoked:
+          type: object
+          required: [apiTokens, agents, oauthGrants]
+          properties:
+            apiTokens: { type: integer }
+            agents: { type: integer }
+            oauthGrants: { type: integer }
+        remaining:
+          $ref: "#/components/schemas/OrgSsoCredentialCounts"
+        complete:
+          type: boolean
+          description: Nothing covered is left; false past the batch of 100 or after a failure
+        error:
+          type: string
+          description: Why the batch stopped early, when it did; the revocations before it stand
     OrgSecurityPolicyUpdate:
       type: object
       anyOf:
@@ -10861,7 +10972,14 @@ components:
           type: boolean
           description: >
             Require SSO for the org's verified domains. `true` needs the org's
-            connection to be enabled with verified domains.
+            connection to be enabled with verified domains and the org's owner
+            to have a passkey.
+        revokeExistingCredentials:
+          type: boolean
+          description: >
+            Only with `requireSsoForVerifiedDomains: true` (SI-440): also revoke
+            the credentials that members the verified domains cover made
+            before. Off unless sent.
         maxTokenLifetimeDays:
           description: >
             30, 90 or 365 days, or `null` (or the string `"off"`) for no limit.

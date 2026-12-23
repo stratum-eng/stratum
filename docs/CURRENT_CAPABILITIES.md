@@ -204,7 +204,11 @@ environment (`wrangler.toml:84-85`), so it works out of the box.
   `requireSsoForVerifiedDomains`): other browser sign-ins for those addresses
   are refused and their sessions end on next use, with an audited magic-link
   break-glass for the org owner (emailed to the owner and every other admin,
-  12-hour session, not refreshable).
+  12-hour session, not refreshable) that also asks for the owner's passkey,
+  so it can be turned on only while the owner has one (SI-440). Turning it on
+  shows how many tokens, agents and OAuth grants covered members made, with an
+  opt-in to revoke them, also available afterwards
+  (`POST /api/orgs/:slug/security/sso-credentials/revoke`).
 - SCIM 2.0 Users provisioning at `/scim/v2` (per-connection
   `stratum_scim_*` bearer): Users CRUD with userName/externalId eq filters,
   adopt-existing-account semantics, and reversible deactivation
