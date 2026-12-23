@@ -22,13 +22,29 @@ import { renderAllPages } from "./helpers/ui-page-sweep";
 // The worker entry exports only `{ fetch, scheduled, queue }`, so the route
 // table is read as tests/openapi-routes.test.ts reads it: by recording every
 // Hono instance as it is built and picking out the root app.
+// Handlers registered with `app.all` are recorded too: the route table gives
+// them the method `ALL`, as it does middleware, and only they are endpoints.
 const honoInstances = vi.hoisted((): Hono[] => []);
+const allHandlers = vi.hoisted(() => new Set<unknown>());
 vi.mock("hono", async (importActual) => {
   const actual = await importActual<typeof import("hono")>();
+  type Recordable = { all: unknown; basePath: unknown };
+  const record = <T extends object>(app: T): T => {
+    const target = app as unknown as Recordable;
+    const all = target.all as (...a: unknown[]) => unknown;
+    target.all = (...allArgs: unknown[]) => {
+      for (const arg of allArgs) if (typeof arg === "function") allHandlers.add(arg);
+      return all(...allArgs);
+    };
+    const basePath = (target.basePath as (path: string) => object).bind(app);
+    target.basePath = (path: string) => record(basePath(path));
+    return app;
+  };
   class RecordingHono extends actual.Hono {
     constructor(...args: ConstructorParameters<typeof actual.Hono>) {
       super(...args);
       honoInstances.push(this as unknown as Hono);
+      record(this);
     }
   }
   return { ...actual, Hono: RecordingHono };
@@ -184,13 +200,32 @@ function shownOnOnePage(label: string, pages: readonly string[]): boolean {
   return pages.some((text) => patterns.every((pattern) => pattern.test(text)));
 }
 
+/** Whether a handler, or one it wraps, was registered with `app.all`. */
+function registeredWithAll(handler: unknown, registered: ReadonlySet<unknown>): boolean {
+  let current = handler;
+  for (let depth = 0; depth < 16 && typeof current === "function"; depth += 1) {
+    if (registered.has(current)) return true;
+    current = (current as { __COMPOSED_HANDLER?: unknown }).__COMPOSED_HANDLER;
+  }
+  return false;
+}
+
 /**
  * The paths a route table has endpoints on. Middleware (`app.use`) is in the
  * same table with the method `ALL`, often on `*`, and would serve every path,
- * so it is left out.
+ * so it is left out; a handler registered with `app.all` is kept.
  */
-function endpointPaths(routes: ReadonlyArray<{ method: string; path: string }>): string[] {
-  return [...new Set(routes.filter((route) => route.method !== "ALL").map((route) => route.path))];
+function endpointPaths(
+  routes: ReadonlyArray<{ method: string; path: string; handler?: unknown }>,
+  registered: ReadonlySet<unknown> = allHandlers,
+): string[] {
+  return [
+    ...new Set(
+      routes
+        .filter((route) => route.method !== "ALL" || registeredWithAll(route.handler, registered))
+        .map((route) => route.path),
+    ),
+  ];
 }
 
 /** In-app paths a guide names in code spans: `/orgs/{slug}/settings`. */
@@ -319,13 +354,19 @@ describe("the label check itself", () => {
     expect(maskCode(["```", "~~~", "**In**"].join("\n"))).not.toContain("In");
   });
 
-  it("doesn't count middleware as serving a path", () => {
-    const routes = endpointPaths([
-      { method: "ALL", path: "*" },
-      { method: "ALL", path: "/api/workspaces/*" },
-      { method: "GET", path: "/orgs/:slug" },
-    ]);
-    expect(routes).toEqual(["/orgs/:slug"]);
+  it("doesn't count middleware as serving a path, but keeps an app.all endpoint", () => {
+    const endpoint = () => undefined;
+    const wrapped = Object.assign(() => undefined, { __COMPOSED_HANDLER: endpoint });
+    const routes = endpointPaths(
+      [
+        { method: "ALL", path: "*", handler: () => undefined },
+        { method: "ALL", path: "/api/workspaces/*", handler: () => undefined },
+        { method: "GET", path: "/orgs/:slug" },
+        { method: "ALL", path: "/ingest/*", handler: wrapped },
+      ],
+      new Set([endpoint]),
+    );
+    expect(routes).toEqual(["/orgs/:slug", "/ingest/*"]);
     expect(routes.some((route) => routeServes(route, "/missing-page"))).toBe(false);
     expect(routes.some((route) => routeServes(route, "/orgs/acme"))).toBe(true);
   });
