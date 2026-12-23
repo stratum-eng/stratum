@@ -365,6 +365,13 @@ describe("GET /orgs/:slug/activity", () => {
       'href="/orgs/acme/members"',
     );
   });
+
+  it("shows the owner the admin page even with no member row", async () => {
+    raw.prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?").run(orgId, "usr_admin");
+    const res = await get("/orgs/acme/activity", cookies.admin);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('href="/orgs/acme/members"');
+  });
 });
 
 describe("listEventsForProjects", () => {
