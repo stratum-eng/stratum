@@ -66,7 +66,7 @@ jobs:
       matrix:
         # The floor each package declares in `engines`, and the version most
         # contributors run. Testing only the latter lets the floor rot.
-        node: ["20", "22"]
+        node: ["22.12", "24"]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
