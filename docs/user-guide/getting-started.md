@@ -928,6 +928,14 @@ again before every delivery. A webhook added with an `http://` URL before
 December 22, 2026 no longer delivers: each attempt is recorded as failed with
 the reason. Add a new webhook with its `https://` URL and delete the old one.
 
+A webhook belongs to its project, not to the person who added it. When that
+person leaves the org, is removed from it, or has their account deactivated,
+the webhook keeps delivering, and the project's writers can still change or
+delete it on the **Webhooks** page. The org's admins see every such webhook on
+the org's members page, under **Webhooks from former members**. The email about a paused webhook (below)
+goes only to its creator while they can still write the project, so after
+they leave, a pause shows on the Webhooks page alone.
+
 Each delivery carries these headers:
 
 | Header | What it is |

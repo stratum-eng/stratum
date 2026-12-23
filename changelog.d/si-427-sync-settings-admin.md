@@ -1,0 +1,2 @@
+### Changed
+- **Changing a project's sync settings needs a project admin.** `POST /api/projects/{namespace}/{slug}/sync/settings` now takes the same role as the project's other settings (push mirror, merge freeze, workspace cleanup): the project's owner, or the owner or an admin of the organization that owns it. A member with write through a team gets `403`, and anyone else, a missing project included, gets `404` (was `403`). The sync page shows the auto-sync form to admins only; writers still see whether auto-sync is on. Running a sync still takes write access.

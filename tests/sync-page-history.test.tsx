@@ -18,9 +18,18 @@ const syncStatus = {
   lastCheckedAt: "2026-12-22T10:30:00.000Z",
 };
 
-function render(history: Parameters<typeof SyncPage>[0]["syncHistory"]): string {
+function render(
+  history: Parameters<typeof SyncPage>[0]["syncHistory"],
+  canChangeSettings = true,
+): string {
   return renderToString(
-    <SyncPage project={project} syncStatus={syncStatus} syncHistory={history} nonce="n" />,
+    <SyncPage
+      project={project}
+      syncStatus={syncStatus}
+      syncHistory={history}
+      canChangeSettings={canChangeSettings}
+      nonce="n"
+    />,
   );
 }
 
@@ -76,5 +85,21 @@ describe("the sync page (SI-380)", () => {
     const script = html.slice(html.indexOf("handleSettingsSubmit"));
     expect(script).not.toContain("syncFrequency");
     expect(html).not.toContain("toggleSyncFrequency");
+  });
+});
+
+describe("the sync page's auto-sync form (SI-427)", () => {
+  it("is shown to someone who may change the setting", () => {
+    const html = render([], true);
+    expect(html).toContain('id="sync-settings-form"');
+    expect(html).toContain('action="/api/projects/@alice/demo-app/sync/settings"');
+  });
+
+  it("is left out for a writer who isn't a project admin, who still sees the setting", () => {
+    const html = render([], false);
+    expect(html).not.toContain('id="sync-settings-form"');
+    expect(html).not.toContain("Save settings");
+    expect(html).toContain("Only project admins can change it.");
+    expect(html).toContain(SYNC_SCHEDULE_TEXT);
   });
 });

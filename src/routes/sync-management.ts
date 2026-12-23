@@ -31,6 +31,7 @@ import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { notFound, ok } from "../utils/response";
 import { isTraversalPath } from "../utils/validation";
+import { requireAdmin, routeLogger } from "./mirror";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -168,19 +169,15 @@ app.post("/projects/:namespace/:slug/sync", async (c) => {
  * Update sync settings (auto-sync; `syncFrequency` is accepted and ignored)
  */
 app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
-  const userId = c.get("userId");
-  if (!userId) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
+  const logger = routeLogger(c);
 
-  const { namespace, slug } = c.req.param();
-
-  const logger = createLogger({
-    requestId: crypto.randomUUID(),
-    path: c.req.path,
-    method: c.req.method,
-    userId,
-  });
+  // A project setting, so for the project's admins, as the other settings are
+  // (SI-427): a writer who isn't one is told so (403), anyone else gets the
+  // missing-project 404, and an agent the 401 an agent gets there.
+  const access = await requireAdmin(c, logger, "change a project's sync settings");
+  if ("response" in access) return access.response;
+  const { project, userId } = access;
+  const { namespace, slug } = project;
 
   const body = await readJsonWithLimit<{
     autoSyncEnabled?: unknown;
@@ -211,23 +208,10 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
   logger.info("Updating sync settings", {
     namespace,
     slug,
+    userId,
     autoSyncEnabled: settings.autoSyncEnabled,
     syncFrequency: settings.syncFrequency,
   });
-
-  // Verify project access
-  const hasAccess = await verifyProjectAccess(
-    c.env,
-    namespace,
-    slug,
-    userId,
-    credentialBindingFrom(c),
-    logger,
-  );
-  if (!hasAccess) {
-    logger.warn("Unauthorized settings update attempt", { namespace, slug, userId });
-    return c.json({ error: "Forbidden - You do not have access to this project" }, 403);
-  }
 
   const settingsResult = await setSyncSettings(
     c.env.STATE,
@@ -249,12 +233,13 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
   // reads it (SI-380): pushes sync as they arrive, the hourly check catches a
   // missed push, and auto-sync runs daily at 06:00 UTC.
   if (settings.autoSyncEnabled !== undefined) {
-    const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
-    if (projectResult.success) {
-      const project = projectResult.data;
+    // Read again just before the write, so it keeps every other field as it
+    // is now rather than as the access check saw it.
+    const current = await getProjectByPath(c.env.STATE, namespace, slug, logger);
+    if (current.success) {
       await setProject(
         c.env.STATE,
-        { ...project, autoSyncEnabled: settings.autoSyncEnabled },
+        { ...current.data, autoSyncEnabled: settings.autoSyncEnabled },
         logger,
       );
     }

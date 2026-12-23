@@ -313,15 +313,17 @@ paths:
     delete:
       operationId: deleteProject
       tags: [projects]
-      summary: Delete project (owner-only, cascading, async)
+      summary: Delete project (project admins, cascading, async)
       description: |
-        Owner-only. Requires a confirm token that EXACTLY equals
-        `@namespace/slug`. Enqueues a durable deletion job; a repeated request
-        while a cascade is in flight returns the same in-flight job.
-        Non-owners receive a 404 (existence is not disclosed). Agent tokens and
-        agent-bound OAuth grants are refused with a 403 (code
-        AGENT_NOT_ALLOWED), even for a project their owner owns: a signed-in
-        owner must delete the project.
+        For the project's admins: a personal project's owner, or the owner or
+        an admin of the organization that owns it. Requires a confirm token
+        that EXACTLY equals `@namespace/slug`. Enqueues a durable deletion job;
+        a repeated request while a cascade is in flight returns the same
+        in-flight job. A member of the owning organization with write who isn't
+        an admin gets a 403; anyone else receives a 404 (existence is not
+        disclosed). Agent tokens and agent-bound OAuth grants are refused with
+        a 403 (code AGENT_NOT_ALLOWED), even for a project their owner may
+        delete: a signed-in person must delete the project.
       requestBody:
         required: true
         content:
@@ -347,12 +349,13 @@ paths:
         "403":
           description: >-
             An agent credential (code AGENT_NOT_ALLOWED): agents can't delete
-            projects, and a signed-in owner must delete the project.
+            projects, and a signed-in person must delete the project. Or a
+            member of the owning organization with write who isn't an admin.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404":
-          description: Not found or not the owner
+          description: Not found, or not one of the project's admins
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1784,6 +1787,11 @@ paths:
         happen, Stratum checks hourly for a missed push, and auto-sync runs a
         full sync daily at 06:00 UTC. `syncFrequency` is still accepted and
         stored for compatibility, but it is ignored: nothing reads it.
+
+        For the project's admins: its owner, or the owner or an admin of the
+        organization that owns it. A member with write through a team who
+        isn't an admin gets `403`; anyone else, a missing project included,
+        gets `404`. Agent credentials get `401`.
       requestBody:
         required: true
         content:
@@ -1825,6 +1833,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -6109,7 +6119,9 @@ paths:
         second-factor policy. The owner cannot leave (`409 OWNER_CANNOT_LEAVE`)
         or be removed (`409 OWNER_CANNOT_BE_REMOVED`), and the org's last admin
         cannot leave or be removed (`409 LAST_ORG_ADMIN`). A removed member
-        also leaves every team of the org. A refused removal changes nothing.
+        also leaves every team of the org, and their API tokens bound to the
+        org are revoked with the removal (listed in the audit entry's
+        `revokedTokenIds`). A refused removal changes nothing.
       responses:
         "200":
           description: Member removed

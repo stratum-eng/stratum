@@ -251,7 +251,11 @@ keeps running and keeps the project. Two pushes that arrive together start one
 sync, not two. A sync that never reports back cannot hold a project forever:
 after 30 minutes the next push or `POST …/sync` runs.
 
-Enable automatic syncing with:
+Enable automatic syncing with the request below. Changing sync settings is
+for the project's admins (its owner, or the owner and admins of the
+organization that owns it), like the project's other settings: a member with
+write through a team gets `403`, and anyone else `404`. Running a sync
+(`POST …/sync`) still takes write access.
 
 ```bash
 curl -X POST "$STRATUM_HOST/api/projects/@username/repo/sync/settings" \

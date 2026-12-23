@@ -100,11 +100,24 @@ interface SyncPageProps {
     reason?: string;
   }>;
   user?: { id: string; email: string; username: string } | null;
+  /**
+   * May change the auto-sync setting: the project's admins, as its route
+   * allows (SI-427). Anyone else sees the setting and the schedule without
+   * the form. Absent: no form.
+   */
+  canChangeSettings?: boolean;
   /** Per-request CSP nonce — required so the page script passes `script-src`. */
   nonce: string;
 }
 
-export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, user, nonce }) => {
+export const SyncPage: FC<SyncPageProps> = ({
+  project,
+  syncStatus,
+  syncHistory,
+  user,
+  canChangeSettings = false,
+  nonce,
+}) => {
   const isSyncing = syncStatus.lastSyncStatus === "in_progress";
   const hasError = syncStatus.lastSyncStatus === "failed";
   const hasUpdates =
@@ -232,8 +245,22 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
           </div>
         )}
 
-        {/* Auto-sync settings */}
-        {hasSource && (
+        {/* Auto-sync: the setting for anyone who can't change it */}
+        {hasSource && !canChangeSettings && (
+          <div class="card auto-sync-card">
+            <h3>Auto-sync settings</h3>
+            <p class="help-text">
+              Automatic sync is {syncStatus.autoSyncEnabled ? "on" : "off"}. Only project admins can
+              change it.
+            </p>
+            <p class="help-text" id="sync-schedule">
+              {SYNC_SCHEDULE_TEXT}
+            </p>
+          </div>
+        )}
+
+        {/* Auto-sync settings, for the project's admins */}
+        {hasSource && canChangeSettings && (
           <div class="card auto-sync-card">
             <h3>Auto-sync settings</h3>
             <form

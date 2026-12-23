@@ -283,7 +283,7 @@ const project = program.command("project").description("Manage projects");
 
 project
   .command("delete <ns/slug>")
-  .description("Permanently delete a project (owner-only, irreversible)")
+  .description("Permanently delete a project (owner or org admin, irreversible)")
   .requiredOption("--confirm <ns/slug>", "Confirmation token — must equal the project ref")
   .action(async (projectRef: string, opts: { confirm: string }) =>
     withClient(async (client) => {

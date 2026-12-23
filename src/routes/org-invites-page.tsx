@@ -9,7 +9,8 @@
  *   POST /orgs/:slug/invites/:id/renew        reopen an expired invite for 14 days (SI-248)
  *   POST /orgs/:slug/invites/:id/join         join on your own open invite (SI-246)
  *   POST /orgs/:slug/invites/:id/decline      decline your own open invite (SI-246)
- *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
+ *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247), and
+ *                                             webhooks created by former members (SI-428)
  *   POST /orgs/:slug/members/:uid/role        change a member's role (SI-247)
  *   POST /orgs/:slug/members/add              add an existing account by username (SI-240)
  *   POST /orgs/:slug/teams                    create a team (SI-281)
@@ -71,6 +72,7 @@ import {
   setOrgMemberRole,
 } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
+import { listProjectsByNamespace } from "../storage/state";
 import {
   addOrgTeamMember,
   createTeam,
@@ -82,10 +84,17 @@ import {
   type Team,
 } from "../storage/teams";
 import { getUser, getUserByUsername } from "../storage/users";
+import { readWebhookHealth } from "../storage/webhook-health";
+import { listFormerMemberWebhooks } from "../storage/webhooks";
 import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
-import { type OrgMembersNotice, OrgMembersPage, type OrgTeamRow } from "../ui/pages/org-members";
+import {
+  type OrgFormerMemberWebhookRow,
+  type OrgMembersNotice,
+  OrgMembersPage,
+  type OrgTeamRow,
+} from "../ui/pages/org-members";
 import {
   type OrgDefaultPolicyView,
   type OrgSettingsNotice,
@@ -611,9 +620,11 @@ async function renderMembers(
   const { user, org, logger } = access;
   let members: Awaited<ReturnType<typeof listOrgMembers>>;
   let teams: OrgTeamRow[];
+  let formerWebhooks: OrgFormerMemberWebhookRow[];
   try {
     members = await listOrgMembers(c.env.DB, org.id);
     teams = await teamRows(c, logger, org.id, members);
+    formerWebhooks = await formerMemberWebhookRows(c, logger, org);
   } catch (error) {
     logger.error("Could not load the org members page", error instanceof Error ? error : undefined);
     return serverErrorResponse(c);
@@ -629,10 +640,52 @@ async function renderMembers(
         joinedAt: member.joinedAt,
       }))}
       teams={teams}
+      formerMemberWebhooks={formerWebhooks}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
       {...(opts.form !== undefined ? { form: opts.form } : {})}
     />,
     opts.status ?? 200,
+  );
+}
+
+/**
+ * The webhooks on the org's own projects created by someone who is no longer
+ * an active member (SI-428): out of the org, or deactivated by SCIM. They keep
+ * delivering, so the members page lists them for an admin to review. Throws
+ * when a read fails, like the rest of the page's data.
+ */
+async function formerMemberWebhookRows(
+  c: AppContext,
+  logger: Logger,
+  org: Org,
+): Promise<OrgFormerMemberWebhookRow[]> {
+  // The org's own projects only: a namespace can briefly hold an entry that moved.
+  const listed = await listProjectsByNamespace(c.env.STATE, `@${org.slug}`, logger);
+  if (!listed.success) throw listed.error;
+  const projects = new Map(
+    listed.data
+      .filter((project) => project.ownerType === "org" && project.ownerId === org.id)
+      .map((project) => [project.id, project]),
+  );
+  const found = await listFormerMemberWebhooks(c.env.DB, org.id, [...projects.keys()]);
+  return Promise.all(
+    found.map(async ({ webhook, creatorUsername, creatorState }) => {
+      const project = projects.get(webhook.projectId ?? "");
+      // Only an inactive webhook can be paused (SI-384); an active one costs no read.
+      const health = webhook.active ? null : await readWebhookHealth(c.env.STATE, webhook.id);
+      return {
+        id: webhook.id,
+        project: project ? `${project.namespace}/${project.slug}` : webhook.project,
+        url: webhook.url,
+        creator: creatorUsername,
+        creatorState,
+        state: webhook.active
+          ? ("active" as const)
+          : health?.pausedAt !== undefined
+            ? ("paused" as const)
+            : ("disabled" as const),
+      };
+    }),
   );
 }
 

@@ -189,7 +189,8 @@ stratum activity acme/billing        # recent events (changes, merges, evals)
 
 `init` prints the project's git remote when one is provisioned.
 
-Deleting a project is owner-only, irreversible, and asks you to repeat the
+Deleting a project is for its owner (or, for an organization's project, the
+organization's owner and admins), irreversible, and asks you to repeat the
 project reference as a confirmation token:
 
 ```bash

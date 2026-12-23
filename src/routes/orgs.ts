@@ -585,7 +585,8 @@ app.delete("/:slug/members/by-username/:username", async (c) => {
  * when the caller is an org admin. Audited when it removed someone. The
  * invites `target` sent for this org and that are still unused are withdrawn
  * with the removal, each audited in the same batch (SI-274), and their places
- * on the org's teams go with it. The owner is never removed (409
+ * on the org's teams go with it, and so do their API tokens bound to the org
+ * (SI-428), whose ids the removal's audit entry lists. The owner is never removed (409
  * OWNER_CANNOT_LEAVE for themselves, OWNER_CANNOT_BE_REMOVED for anyone
  * else), and neither is the org's last admin (409 LAST_ORG_ADMIN).
  */
@@ -650,22 +651,44 @@ async function removeMember(
     return c.json({ error: LAST_ADMIN_MESSAGE, code: "LAST_ORG_ADMIN" }, 409);
   }
 
-  // A DELETE for someone who was not a member changed nothing; don't record it.
+  const { revokedTokenIds } = removeResult.data;
   if (outcome === "removed") {
+    // The entry names the org-bound tokens the removal revoked (SI-428).
     await recordAudit(c.env.DB, logger, {
       action: "org.member.removed",
       actorType: "user",
       actorId: userId,
       subject: org.id,
       orgId: org.id,
-      detail: { userId: uid, previousRole: priorRole.success ? priorRole.data : "unknown" },
+      detail: {
+        userId: uid,
+        previousRole: priorRole.success ? priorRole.data : "unknown",
+        revokedTokenIds,
+      },
     });
+  } else {
+    // A DELETE for someone who was not a member removed no one, so it has no
+    // removal entry. Tokens they still held bound to the org (from before
+    // removals revoked them) were revoked all the same: each gets its own
+    // token entry.
+    for (const tokenId of revokedTokenIds) {
+      await recordAudit(c.env.DB, logger, {
+        action: "token.revoked",
+        actorType: "user",
+        actorId: userId,
+        subject: tokenId,
+        orgId: org.id,
+        detail: { userId: uid, via: "org_member_removed" },
+      });
+    }
   }
 
   logger.info("Org member removed", {
     orgId: org.id,
     userId: uid,
+    outcome,
     withdrawnInvites: removeResult.data.withdrawnInvites.length,
+    revokedTokens: revokedTokenIds.length,
   });
   return ok({ removed: true, orgId: org.id, userId: uid });
 }

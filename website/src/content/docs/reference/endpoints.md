@@ -71,16 +71,18 @@ API token is refused. Text over 64 KB is refused with `413`. The CLI's
 `DELETE /api/projects/{namespace}/{slug}`
 
 Permanently deletes a project and **all** associated data (repo + workspace
-forks, changes, issues, events, metrics, webhooks). **Owner-only.** The request
-body must confirm the exact path:
+forks, changes, issues, events, metrics, webhooks). **Project admins only:**
+a personal project's owner, or, for an organization's project, the
+organization's owner or one of its admins. A member with write through a team
+can't. The request body must confirm the exact path:
 
 ```json
 { "confirm": "@namespace/slug" }
 ```
 
 Agent tokens, and OAuth grants bound to an agent, can't delete a project, even
-one their owner owns: the project's owner must delete it while signed in. An
-agent gets `403` before anything else is checked:
+one their owner may delete: a person must delete it while signed in. An agent
+gets `403` before anything else is checked:
 
 ```json
 { "error": "Agent credentials cannot delete projects. A signed-in owner must delete the project.", "code": "AGENT_NOT_ALLOWED" }
@@ -88,7 +90,12 @@ agent gets `403` before anything else is checked:
 
 Returns `202 Accepted` with `{ "status": "deleting", "jobId": "del_…" }` — the
 cascade runs asynchronously and is idempotent/resumable. A mismatched `confirm`
-returns `400`; a non-owner returns `404`.
+returns `400`. A member of the owning organization with write who isn't an
+admin gets `403`; anyone else who can't delete it gets `404`, the same as a
+missing project. The deletion's `deletion.requested` audit entry records who
+asked, and its `deletedAs` says whether as the project's owner (`owner`) or as
+an admin of the organization that owns it (`org_admin`). The project settings
+page shows the delete form to the same people.
 
 ### Move a project into an organization
 `POST /api/projects/{namespace}/{slug}/move`
@@ -596,6 +603,18 @@ it as `requestId` in its JSON body:
 
 The id is logged with the failure on the server. Quote it when you report one.
 
+### Who may write a workspace
+
+A workspace belongs to the person who created it. Commits, updates, remote
+credentials, pushes over git and deletes on it are for its creator (and their
+agents, which act as them) and for the project's admins: a personal project's
+owner, or the owner or an admin of the organization that owns it. The admin
+override is for the admin as a person: an agent acting for an admin writes only
+the workspaces its owner created, and gets the same `404` as any other
+non-creator on another member's workspace. A workspace from before creators
+were recorded is for the project's admins alone, and on a personal project for
+its owner's agents too.
+
 ### Locked Workspaces
 
 A workspace whose work was turned down is locked: once it has no open change
@@ -715,7 +734,8 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 - **Limits:** 2,000 paths per commit, all five kinds counted together; 25 MiB
   in all; 10 MiB per file or patch, and per patched result.
 - **Who may commit:** project write access and workspace write access (its
-  creator or a project admin). Every other refusal is a `404`.
+  creator or a project admin; see [Who may write a
+  workspace](#who-may-write-a-workspace)). Every other refusal is a `404`.
 - **Storage failure:** `502 ARTIFACTS_ERROR` when the workspace's repository
   failed the clone or the push, for example `Git error: Failed to push to
   remote`. The request was fine: send it again as it was. An `upload` is kept
@@ -2569,6 +2589,30 @@ admin can't leave or be removed either (`409 LAST_ORG_ADMIN`). A removed member
 also leaves every team of the org, so adding them back later gives them plain
 member access until they are put on a team again. A refused removal changes
 nothing.
+
+A removal takes effect on the member's next request. Their API tokens bound to
+the org are revoked with the removal (`401` from then on), and the removal's
+`org.member.removed` audit entry lists them in `revokedTokenIds` (an empty list
+when there were none); adding the person back doesn't bring a revoked token
+back. Their other credentials are not revoked: unbound API tokens, tokens bound
+to another org or to a project, agents and OAuth grants are refused by the
+org's projects as anyone outside the org is (a private project reads as `404`),
+and reach the org again only if an admin adds the person back. The invites they
+sent for the org that are still open are withdrawn and can't be accepted. What they made in the org's
+projects stays: their workspaces keep their work, and from then on only an org
+admin can commit to or delete them; their open changes stay visible to the org,
+and an admin can still merge or reject them; the webhooks they created keep
+delivering, since a webhook belongs to its project (see [Project
+webhooks](/guides/getting-started/#project-webhooks)). The org's
+members page (`/orgs/{slug}/members`) lists those webhooks for its admins under
+**Webhooks from former members**: each one's project, URL, who created it and
+whether it is active. A member the org's identity provider deactivates over
+SCIM keeps their place in the org, but every credential they hold is refused
+with `401` (see [Authentication](/reference/authentication/)); nothing is revoked, so
+reactivating the account restores them. Their workspaces, changes and webhooks
+stay the same way (the members page lists their webhooks too, marked
+deactivated), and the invites they sent can't be accepted while their account
+is disabled.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
 `/api/orgs/{slug}/teams` by the org's admins: a member who isn't one gets

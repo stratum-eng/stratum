@@ -347,6 +347,41 @@ export async function revokeApiToken(
 }
 
 /**
+ * A statement that revokes one person's API tokens bound to one org (SI-428),
+ * for a batch that has just taken them out of it: it changes nothing while
+ * they are still a member, so a refused removal in the same batch revokes
+ * nothing. Answers the ids it revoked (`RETURNING id`), read back with
+ * {@link revokedTokenIds}.
+ *
+ * Only tokens bound to that org: unbound tokens, tokens bound to another org
+ * or to a project, agents and OAuth grants are left alone. Revoked the same
+ * way as `revokeApiToken` (a soft revoke: `revoked_at` is set and the row is
+ * kept), so a workspace git credential minted from one of them stops working
+ * with it.
+ */
+export function revokeOrgBoundTokensOfNonMemberStatement(
+  db: D1Database,
+  userId: string,
+  orgId: string,
+  now: Date = new Date(),
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE api_tokens SET revoked_at = ?
+        WHERE user_id = ? AND purpose = 'api' AND revoked_at IS NULL
+          AND binding_kind = 'org' AND binding_id = ?
+          AND NOT EXISTS (SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?)
+        RETURNING id`,
+    )
+    .bind(now.toISOString(), userId, orgId, orgId, userId);
+}
+
+/** The ids {@link revokeOrgBoundTokensOfNonMemberStatement} returned, sorted. */
+export function revokedTokenIds(rows: unknown[] | undefined): string[] {
+  return ((rows ?? []) as Array<{ id: string }>).map((row) => row.id).sort();
+}
+
+/**
  * Records that a token was used, at most once per {@link LAST_USED_DEBOUNCE_MS}.
  *
  * Best-effort by contract: this runs off the response path and its failure must

@@ -307,10 +307,16 @@ export async function isProjectAdmin(
  * (an agent shares its owner's identity via `createdByUserId`) OR to a project
  * admin (a deliberate override for owners/org-admins to manage any fork).
  *
+ * The admin override is for a person only (SI-427): an agent acting for an
+ * admin writes the workspaces its owner created, like any agent, and not
+ * another member's. So the override is checked with `userId` alone, never
+ * `agentOwnerId`. (On its owner's personal project an agent still writes
+ * every workspace: only the owner can write there, so each one is theirs.)
+ *
  * Legacy workspaces predate `createdByUserId`; with no recorded creator we fail
- * closed — only project admins may write — rather than fall back to the broad
- * project-writer set. Callers are expected to have already confirmed
- * `canWriteProject` for the surface; this narrows within the project.
+ * closed — only project admins, as people, may write — rather than fall back
+ * to the broad project-writer set. Callers are expected to have already
+ * confirmed `canWriteProject` for the surface; this narrows within the project.
  */
 export async function canWriteWorkspace(
   db: D1Database,
@@ -324,11 +330,14 @@ export async function canWriteWorkspace(
   const effectiveUser = userId ?? agentOwnerId;
   if (workspace.createdByUserId !== undefined) {
     if (effectiveUser !== undefined && workspace.createdByUserId === effectiveUser) return true;
-    // Not the creator, but an admin may still override.
-    return isProjectAdmin(db, project, binding, userId, agentOwnerId);
   }
-  // Legacy (no recorded creator) OR admin-override path: admins only.
-  return isProjectAdmin(db, project, binding, userId, agentOwnerId);
+  // Not the creator, or a legacy workspace with no recorded creator: only a
+  // project admin may override, and only as a person.
+  if (userId !== undefined) return isProjectAdmin(db, project, binding, userId);
+  // An agent (no `userId`) gets no admin override. On its owner's personal
+  // project no one else can write, so every workspace there is its owner's,
+  // a legacy one included: that stays open to it.
+  return ownsDirectly(project, undefined, agentOwnerId);
 }
 
 /**

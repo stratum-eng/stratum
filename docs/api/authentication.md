@@ -94,6 +94,10 @@ A binding only ever narrows: inside it, the token can still do no more than its
 owner can, under its scope. One project *or* one organization per token, not a
 set — create another token for another project.
 
+A token bound to an organization is revoked when its owner leaves the
+organization or is removed from it: it answers `401` from then on, and adding
+them back doesn't bring it back. Their other tokens are not revoked.
+
 Outside its binding a token learns nothing about what exists: every route
 answers an out-of-binding project exactly as it answers one that does not
 exist — `404` almost everywhere, even when the project is public. That holds on
@@ -102,7 +106,8 @@ reviews, issue edits): a stranger gets `403` there, but a bound token gets the
 not-found answer, so it cannot tell another private
 project from a missing one. (The `/api/projects/{namespace}/{slug}/sync/*`
 routes answer `403` for missing and inaccessible projects alike, and so for an
-out-of-binding one.) Over git, clone and push to an out-of-binding remote are
+out-of-binding one; `sync/settings` answers `404` for all three, like the
+project's other admin settings.) Over git, clone and push to an out-of-binding remote are
 the same `404`. `GET /api/projects` lists only the bound project (or
 the bound organization's projects).
 

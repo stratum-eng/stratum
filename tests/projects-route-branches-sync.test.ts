@@ -587,8 +587,7 @@ describe("project deletion", () => {
   }
 
   it.each([
-    ["an org writer, on an org project", "writer", "org"],
-    ["the org's own admin, on an org project", "owner", "org"],
+    ["an org member with read only, on an org project", "reader", "org"],
     ["an outsider", "outsider", "personal"],
     ["an outsider, on a public project", "outsider", "public"],
     ["the owner's token bound to another project", "boundElsewhere", "personal"],
@@ -598,6 +597,39 @@ describe("project deletion", () => {
     const res = await call("DELETE", path, who, { confirm: path.replace("/api/projects/", "") });
     await expectProjectNotFound(res);
     expect(await deletionJobs()).toBe(0);
+  });
+
+  it("tells an org writer, who isn't an org admin, that they lack the role", async () => {
+    const path = pathFor("org");
+    const res = await call("DELETE", path, "writer", {
+      confirm: path.replace("/api/projects/", ""),
+    });
+    expect(res.status).toBe(403);
+    expect(await errorOf(res)).toBe("Project access denied");
+    expect(await deletionJobs()).toBe(0);
+  });
+
+  it("starts the deletion of an org project for an org admin, and audits who and as what", async () => {
+    const path = pathFor("org");
+    const confirmation = path.replace("/api/projects/", "");
+    // The same confirmation step as for an owner.
+    const wrong = await call("DELETE", path, "owner", { confirm: confirmation.toUpperCase() });
+    expect(wrong.status).toBe(400);
+    expect(await deletionJobs()).toBe(0);
+
+    const res = await call("DELETE", path, "owner", { confirm: confirmation });
+    expect(res.status).toBe(202);
+    expect(await deletionJobs()).toBe(1);
+    await background.settle();
+    const audit = await env.DB.prepare(
+      "SELECT actor_type, actor_id, org_id, detail FROM audit_log WHERE action = 'deletion.requested' ORDER BY rowid DESC LIMIT 1",
+    ).first<{ actor_type: string; actor_id: string; org_id: string | null; detail: string }>();
+    expect(audit).toMatchObject({
+      actor_type: "user",
+      actor_id: "usr_owner",
+      org_id: ORG_PROJECT.ownerId,
+    });
+    expect(JSON.parse(audit?.detail ?? "{}")).toMatchObject({ deletedAs: "org_admin" });
   });
 
   it("refuses a confirmation that isn't the exact path", async () => {
@@ -623,9 +655,10 @@ describe("project deletion", () => {
     await background.settle();
     expect(runDeletionJob).toHaveBeenCalledOnce();
     const audit = await env.DB.prepare(
-      "SELECT actor_type, actor_id FROM audit_log WHERE action = 'deletion.requested' ORDER BY rowid DESC LIMIT 1",
-    ).first<{ actor_type: string; actor_id: string }>();
-    expect(audit).toEqual({ actor_type: "user", actor_id: "usr_owner" });
+      "SELECT actor_type, actor_id, detail FROM audit_log WHERE action = 'deletion.requested' ORDER BY rowid DESC LIMIT 1",
+    ).first<{ actor_type: string; actor_id: string; detail: string }>();
+    expect(audit).toMatchObject({ actor_type: "user", actor_id: "usr_owner" });
+    expect(JSON.parse(audit?.detail ?? "{}")).toMatchObject({ deletedAs: "owner" });
   });
 
   it("answers a second delete with the job already running, starting no other", async () => {
