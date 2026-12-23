@@ -75,6 +75,7 @@ interface Approvers {
   approvers: {
     rules: { requireSecondFactor: boolean; requireSso: boolean; ipAllowlist: boolean };
     people: Person[];
+    truncated: boolean;
   };
 }
 
@@ -248,6 +249,38 @@ describe("GET /api/projects/:namespace/:slug/approvers (SI-445)", () => {
     expect(list.rules.requireSso).toBe(true);
     expect(person(list, "ada")).toMatchObject({ singleSignOn: true, meetsSignInRules: true });
     expect(person(list, "wes")).toMatchObject({ singleSignOn: false, meetsSignInRules: true });
+  });
+
+  /** `count` org members named `<prefix>NNN`, each on the write team when `write`. */
+  async function addMembers(prefix: string, count: number, write: boolean): Promise<void> {
+    const team = write ? await createTeam(env.DB, logger, orgId, "Many", "many", "write") : null;
+    if (team && !team.success) throw team.error;
+    for (let i = 0; i < count; i++) {
+      const id = `usr_${prefix}${String(i).padStart(3, "0")}`;
+      const username = `${prefix}${String(i).padStart(3, "0")}`;
+      await env.DB.prepare(
+        "INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)",
+      )
+        .bind(id, `${username}@gmail.com`, username, `hash-${id}`)
+        .run();
+      await addOrgMember(env.DB, logger, orgId, id, "member");
+      if (team?.success) await addTeamMember(env.DB, logger, team.data.id, id);
+    }
+  }
+
+  it("never lets readers crowd a writer out of the list", async () => {
+    // 501 readers who sort before every writer by username.
+    await addMembers("aaa", 501, false);
+    const list = await approvers();
+    expect(list.people.map((p) => p.username).sort()).toEqual(["ada", "olive", "wes"]);
+    expect(list.truncated).toBe(false);
+  });
+
+  it("says when more people can approve than it lists", async () => {
+    await addMembers("bbb", 501, true);
+    const list = await approvers();
+    expect(list.people).toHaveLength(500);
+    expect(list.truncated).toBe(true);
   });
 
   it("lists only the owner of a personal project", async () => {

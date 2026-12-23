@@ -573,7 +573,8 @@ author, so a maintainer who can't sign in there can't approve.
         "singleSignOn": false,
         "missing": ["a passkey (the org requires a second factor)"]
       }
-    ]
+    ],
+    "truncated": false
   }
 }
 ```
@@ -582,6 +583,9 @@ author, so a maintainer who can't sign in there can't approve.
   owner, its admins (`access: "admin"`) and members on a team with write or
   admin (`access: "write"`). Accounts that are disabled or being deleted are
   left out. Agents can't approve and are never listed. `self` marks you.
+- At most 500 people are listed, by username. `truncated: true` says more
+  have write access or more, so a person missing from `people` may still be
+  able to approve.
 - `secondFactor` is how the person would pass a second factor: `passkey` when
   the account has one, `single sign-on` when its own address is on one of the
   organization's active, verified SSO domains (the identity provider's sign-in

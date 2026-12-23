@@ -1110,6 +1110,8 @@ async function checkPhaseBoxes(ctx: Context): Promise<void> {
 
 /** How recent the restore drill's last pass must be for the box (SI-445). */
 export const RESTORE_DRILL_MAX_AGE_DAYS = 14;
+/** How far ahead of this machine's clock a drill's date may be and still count. */
+const DRILL_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -1152,10 +1154,10 @@ async function checkRestoreDrill(ctx: Context): Promise<void> {
     .map((pass) => ({ pass, time: Date.parse(asString(field(pass, "date")) ?? "") }))
     .filter((entry) => !Number.isNaN(entry.time))
     .sort((a, b) => b.time - a.time)[0];
+  // A pass dated after now hasn't happened: only a few minutes of clock skew are allowed.
+  const future = passed !== undefined && passed.time > now + DRILL_CLOCK_SKEW_MS;
   const fresh =
-    passed !== undefined &&
-    now - passed.time <= RESTORE_DRILL_MAX_AGE_DAYS * DAY_MS &&
-    passed.time <= now + DAY_MS;
+    passed !== undefined && !future && now - passed.time <= RESTORE_DRILL_MAX_AGE_DAYS * DAY_MS;
   if (passed !== undefined && fresh) {
     const verified = asArray(field(passed.pass, "repos")).filter(
       (repo) => field(repo, "outcome") === "verified",
@@ -1169,10 +1171,13 @@ async function checkRestoreDrill(ctx: Context): Promise<void> {
     return;
   }
   const last = passed ? new Date(passed.time).toISOString().slice(0, 10) : "none";
+  const lastNote = future
+    ? `the newest pass is dated ${new Date(passed.time).toISOString()}, after now: check the instance's clock`
+    : `last pass ${last}`;
   ctx.emit(
     ctx.target.production ? "fail" : "by hand",
     check,
-    `no drill passed in the last ${RESTORE_DRILL_MAX_AGE_DAYS} days; last pass ${last}${ctx.target.production ? "" : `. The box counts staging's drill, so tick it once one passes`}`,
+    `no drill passed in the last ${RESTORE_DRILL_MAX_AGE_DAYS} days; ${lastNote}${ctx.target.production ? "" : `. The box counts staging's drill, so tick it once one passes`}`,
     BEFORE,
   );
 }
@@ -1261,6 +1266,15 @@ async function checkSecondMaintainer(ctx: Context): Promise<void> {
       "pass",
       check,
       `${ready.map((p) => `@${p.username}`).join(", ")} can approve step 7's change: write access and the org's sign-in rules met${ipNote}`,
+      source,
+    );
+    return;
+  }
+  if (approvers.truncated === true) {
+    ctx.emit(
+      "by hand",
+      check,
+      `none of the first ${people.length} listed can approve step 7's change, and the list is cut short: check by hand that someone other than the author can${ipNote}`,
       source,
     );
     return;
@@ -2275,7 +2289,13 @@ async function checkForcePushLayout(
  * `FORCE_PUSH_RULESET` itself: active on main, `non_fast_forward`, an empty
  * bypass list. `missing` is the line for a repository without it.
  */
-async function checkForcePushRuleset(ctx: Context, missing: string, source: string): Promise<void> {
+async function checkForcePushRuleset(
+  ctx: Context,
+  missing: string,
+  source: string,
+  /** Rollback: the ruleset must hold non_fast_forward and nothing else, as the runbook makes it. */
+  onlyForcePush = false,
+): Promise<void> {
   const check = `${FORCE_PUSH_RULESET} ruleset`;
   const list = await ctx.read.gh(ctx.read.repoPath("/rulesets?per_page=100"));
   const force = asArray(list.body).find((item) => field(item, "name") === FORCE_PUSH_RULESET);
@@ -2298,6 +2318,7 @@ async function checkForcePushRuleset(ctx: Context, missing: string, source: stri
       reply.status === 200 &&
       rs.enforcement === "active" &&
       ruleTypes.includes("non_fast_forward") &&
+      (!onlyForcePush || ruleTypes.every((type) => type === "non_fast_forward")) &&
       coversMain !== false;
     const status: Status =
       !rest || (bypassSeen && bypassCount > 0)
@@ -3317,9 +3338,9 @@ async function checkOperatorToken(ctx: Context, me: Reply): Promise<void> {
         missing.push(
           `expires ${utcTime(at)}, before the window ends at ${utcTime(windowEnd)}: make a new one`,
         );
-      } else if (at - windowEnd < OPERATOR_TOKEN_MARGIN_HOURS * HOUR_MS) {
+      } else if (at - windowEnd <= OPERATOR_TOKEN_MARGIN_HOURS * HOUR_MS) {
         missing.push(
-          `expires ${utcTime(at)}, less than ${OPERATOR_TOKEN_MARGIN_HOURS} hours after the window ends at ${utcTime(windowEnd)}: make one that lasts past the day`,
+          `expires ${utcTime(at)}, not more than ${OPERATOR_TOKEN_MARGIN_HOURS} hours after the window ends at ${utcTime(windowEnd)}: make one that lasts past the day`,
         );
       } else {
         const days = Math.floor((at - windowEnd) / (24 * HOUR_MS));
@@ -3564,15 +3585,42 @@ async function checkMirrorRolledBack(ctx: Context): Promise<void> {
     ctx.emit("fail", "Mirror's last push", stratum.error ?? "unreadable", "Step 5 Rollback");
     return;
   }
-  const same = pushed === stratum.oid;
-  ctx.emit(
-    same ? "pass" : "fail",
-    "Mirror's last push",
-    same
-      ? `${pushed}, Stratum's main: every merge made in Stratum reached GitHub`
-      : `lastPushedSha ${short(pushed)}, Stratum main ${short(stratum.oid)}: GitHub may lack merges made in Stratum`,
-    "Step 5 Rollback",
-  );
+  if (pushed === stratum.oid) {
+    ctx.emit(
+      "pass",
+      "Mirror's last push",
+      `${pushed}, Stratum's main: every merge made in Stratum reached GitHub`,
+      "Step 5 Rollback",
+    );
+    return;
+  }
+  // GitHub can merge again once rolled back, and its merges sync into Stratum's
+  // main while the disabled mirror's last push stays put. What matters is that
+  // GitHub's main holds every commit on Stratum's main.
+  const reply = await ctx.read.gh(ctx.read.repoPath(`/compare/${stratum.oid}...main`));
+  const status = asString(field(reply.body, "status"));
+  if (reply.status === 200 && (status === "identical" || status === "ahead")) {
+    ctx.emit(
+      "pass",
+      "Mirror's last push",
+      `GitHub's main contains Stratum's main ${short(stratum.oid)} (lastPushedSha ${short(pushed)}, from before GitHub merged again)`,
+      "Step 5 Rollback",
+    );
+  } else if (reply.status === 200 || reply.status === 404) {
+    ctx.emit(
+      "fail",
+      "Mirror's last push",
+      `GitHub's main lacks commits on Stratum's main ${short(stratum.oid)}${status ? ` (${status})` : ""}: push them before GitHub merges again`,
+      "Step 5 Rollback",
+    );
+  } else {
+    ctx.emit(
+      "by hand",
+      "Mirror's last push",
+      `lastPushedSha ${short(pushed)}, Stratum main ${short(stratum.oid)}, and ${describeFailure(reply, "the comparison with GitHub's main")}: check that GitHub's main has every merge made in Stratum`,
+      "Step 5 Rollback",
+    );
+  }
 }
 
 async function checkProtectMainRolledBack(ctx: Context): Promise<void> {
@@ -3623,13 +3671,16 @@ async function checkProtectMainRolledBack(ctx: Context): Promise<void> {
   }
 }
 
+const VARIABLE_PAGES = 17;
+
 /** Every repository variable, name (upper case) to value, read page by page. */
 async function readVariables(
   ctx: Context,
 ): Promise<{ variables?: Map<string, string>; error?: string }> {
   const variables = new Map<string, string>();
-  // GitHub lists at most 30 a page; 10 pages is more than a repository holds.
-  for (let page = 1; page <= 10; page++) {
+  // GitHub lists at most 30 a page, and a repository holds at most 500: 17 pages.
+  let complete = false;
+  for (let page = 1; page <= VARIABLE_PAGES; page++) {
     const reply = await ctx.read.gh(
       ctx.read.repoPath(`/actions/variables?per_page=30&page=${page}`),
     );
@@ -3643,7 +3694,15 @@ async function readVariables(
       if (name !== undefined && value !== undefined) variables.set(name.toUpperCase(), value);
     }
     const total = field(reply.body, "total_count");
-    if (list.length < 30 || (typeof total === "number" && variables.size >= total)) break;
+    if (list.length < 30 || (typeof total === "number" && variables.size >= total)) {
+      complete = true;
+      break;
+    }
+  }
+  if (!complete) {
+    return {
+      error: `GitHub still had variables after ${VARIABLE_PAGES} pages of 30, more than a repository can hold: compare them by hand`,
+    };
   }
   return { variables };
 }
@@ -3798,6 +3857,7 @@ async function rolledBack(ctx: Context): Promise<void> {
     ctx,
     `not found: step 4's rollback leaves it in place. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
     "Step 4 Rollback",
+    true,
   );
   await checkVariablesRolledBack(ctx);
   await checkWorkflowState(ctx, "CI - Main Branch", "active", ROLLBACK);

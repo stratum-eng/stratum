@@ -11135,8 +11135,11 @@ components:
         overridesEditable: { type: boolean, description: Per-org and per-project overrides can be set here (KV provider only) }
     ProjectApprovers:
       type: object
-      required: [rules, people]
+      required: [rules, people, truncated]
       properties:
+        truncated:
+          type: boolean
+          description: More than 500 people have write access or more; `people` lists the first 500 by username.
         rules:
           type: object
           description: The owning org's sign-in rules; all false for a personal project.

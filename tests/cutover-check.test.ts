@@ -1440,6 +1440,19 @@ describe("preflight: second maintainer, restore drill and break-glass rehearsal 
     }
   });
 
+  it("leaves the second maintainer by hand when no one listed can approve and the list is cut short", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    const reply = approversReply([OPERATOR]);
+    (reply[1] as { approvers: Record<string, unknown> }).approvers.truncated = true;
+    w.stratum[approversPath(target)] = reply;
+    const { report } = await run("preflight", target, w);
+    expect(result(report, "Second maintainer")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/the list is cut short/),
+    });
+  });
+
   it("passes production's restore drill box on a pass 3 days old, with its date", async () => {
     const target = productionTarget();
     const { report, calls } = await run("preflight", target, world(target));
@@ -1457,6 +1470,8 @@ describe("preflight: second maintainer, restore drill and break-glass rehearsal 
       [drillReply(20), /last pass 2026-12-03/],
       [drillReply(2, "failed"), /last pass none/],
       [drillReply(null), /last pass none/],
+      // Dated tomorrow: a pass that hasn't happened yet.
+      [drillReply(-1), /dated 2026-12-24.*after now: check the instance's clock/],
     ];
     for (const [answer, message] of cases) {
       const w = world(target);
@@ -2573,8 +2588,23 @@ describe("rolled-back (SI-446)", () => {
           mirror: Record<string, unknown>;
         };
         mirror.mirror.lastPushedSha = OLD;
+        w.github[`${_repo}/compare/${MAIN}...main`] = [200, { status: "behind" }];
       },
-      "Mirror's last push: lastPushedSha bbbbbbbbbbbb, Stratum main aaaaaaaaaaaa: GitHub may lack merges made in Stratum",
+      "Mirror's last push: GitHub's main lacks commits on Stratum's main aaaaaaaaaaaa (behind): push them before GitHub merges again",
+    ],
+    [
+      "Block force pushes on main with an update rule added",
+      (w, repo) => {
+        w.github[`${repo}/rulesets/2`] = [
+          200,
+          {
+            id: 2,
+            ...forcePushRuleset(),
+            rules: [{ type: "non_fast_forward" }, { type: "update" }],
+          },
+        ];
+      },
+      'Block force pushes on main ruleset: enforcement "active", rules [non_fast_forward, update], 0 bypass actors, applies to main',
     ],
     [
       "the freeze left on",
@@ -2686,6 +2716,62 @@ describe("rolled-back (SI-446)", () => {
     };
     const { report, calls } = await run("rolled-back", target, w);
     expect(failures(report)).toEqual([]);
+    expect(calls.unknown).toEqual([]);
+  });
+
+  it("passes the mirror's last push once GitHub merged again and Stratum synced it", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const mirror = (
+      w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] as Answer
+    )[1] as {
+      mirror: Record<string, unknown>;
+    };
+    mirror.mirror.lastPushedSha = OLD;
+    w.github[`${repo}/compare/${MAIN}...main`] = [200, { status: "ahead" }];
+    const { report, calls } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(report.results.find((r) => r.check === "Mirror's last push")).toMatchObject({
+      status: "pass",
+    });
+    expect(calls.unknown).toEqual([]);
+  });
+
+  it("fails the mirror's last push when GitHub doesn't have Stratum's main at all", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const mirror = (
+      w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] as Answer
+    )[1] as {
+      mirror: Record<string, unknown>;
+    };
+    mirror.mirror.lastPushedSha = OLD;
+    const { report } = await run("rolled-back", target, w);
+    expect(report.results.find((r) => r.check === "Mirror's last push")).toMatchObject({
+      status: "fail",
+    });
+  });
+
+  it("fails the variables rather than compare a list GitHub hasn't finished", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    for (let page = 1; page <= 17; page++) {
+      w.github[`${repo}/actions/variables?per_page=30&page=${page}`] = [
+        200,
+        {
+          variables: Array.from({ length: 30 }, (_, i) => ({
+            name: `V${page}_${i}`,
+            value: "x",
+          })),
+        },
+      ];
+    }
+    const { report, calls } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([
+      "Repository variables: GitHub still had variables after 17 pages of 30, more than a repository can hold: compare them by hand",
+    ]);
     expect(calls.unknown).toEqual([]);
   });
 
@@ -3267,8 +3353,17 @@ describe("preflight: the operator's token and the org's token lifetime (SI-448)"
     expect(soon.operator).toMatchObject({
       status: "fail",
       detail: expect.stringMatching(
-        /expires 2026-12-24 08:00 UTC, less than 24 hours after the window ends/,
+        /expires 2026-12-24 08:00 UTC, not more than 24 hours after the window ends/,
       ),
+    });
+    // Exactly 24 hours after the window ends is not more than 24 hours.
+    const exact = await lines(
+      target,
+      tokenWorld(target, me({}, { expiresAt: new Date(NOW + 28 * HOUR).toISOString() })),
+    );
+    expect(exact.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/expires 2026-12-24 16:00 UTC, not more than 24 hours/),
     });
     // A later window, from --window: a week's token no longer lasts it.
     const later = await lines(target, tokenWorld(target), {

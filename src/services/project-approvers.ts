@@ -68,6 +68,8 @@ export interface ProjectApprover {
 export interface ProjectApprovers {
   rules: ApproverRules;
   people: ProjectApprover[];
+  /** More than `MAX_PEOPLE` people have write access: `people` lists the first by username. */
+  truncated: boolean;
 }
 
 export const MISSING_PASSKEY = "a passkey (the org requires a second factor)";
@@ -102,7 +104,7 @@ export async function listProjectApprovers(
     if (!owner.success) return null;
     const user = owner.data;
     if (user.disabledAt !== undefined || user.deletingAt !== undefined) {
-      return { rules: NO_RULES, people: [] };
+      return { rules: NO_RULES, people: [], truncated: false };
     }
     return {
       rules: NO_RULES,
@@ -118,6 +120,7 @@ export async function listProjectApprovers(
           missing: [],
         },
       ],
+      truncated: false,
     };
   }
 
@@ -135,7 +138,9 @@ export async function listProjectApprovers(
   try {
     // getOrgAccess's rule for every member at once: the owner (with or
     // without a member row) and role admin are admin; a team with write or
-    // admin is write; anyone else reads and is dropped below.
+    // admin is write; anyone else reads. Readers are dropped here, before the
+    // limit, so they can't crowd a writer out of the list; one row past the
+    // limit says the list is cut short.
     const result = await env.DB.prepare(
       `SELECT u.id AS id, u.username AS username, u.email AS email,
               CASE
@@ -153,10 +158,11 @@ export async function listProjectApprovers(
          LEFT JOIN teams t ON t.id = tm.team_id AND t.org_id = o.id
         WHERE o.id = ? AND u.disabled_at IS NULL AND u.deleting_at IS NULL
         GROUP BY u.id, u.username, u.email, o.owner_id, om.role
+       HAVING access <> 'read'
         ORDER BY u.username
         LIMIT ?`,
     )
-      .bind(org.data.id, MAX_PEOPLE)
+      .bind(org.data.id, MAX_PEOPLE + 1)
       .all<WriterRow>();
     rows = result.results ?? [];
   } catch (error) {
@@ -173,8 +179,9 @@ export async function listProjectApprovers(
     requireSso: ssoRequired.data,
     ipAllowlist: org.data.ipAllowlist.length > 0,
   };
+  const truncated = rows.length > MAX_PEOPLE;
   const people: ProjectApprover[] = [];
-  for (const row of rows) {
+  for (const row of rows.slice(0, MAX_PEOPLE)) {
     if (row.access !== "admin" && row.access !== "write") continue;
     const singleSignOn = domains.length > 0 && emailCoveredByDomains(row.email, domains);
     const secondFactor =
@@ -191,5 +198,5 @@ export async function listProjectApprovers(
       missing,
     });
   }
-  return { rules, people };
+  return { rules, people, truncated };
 }

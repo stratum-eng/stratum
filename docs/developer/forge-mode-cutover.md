@@ -302,7 +302,9 @@ For production add `--production`. For step 7 add `--change <change id>`.
   `repo-variables-before.txt` from the directory you started `npm run` in, or
   from `--saved-dir PATH`, and fails, saying where step 1 saves them, when
   either is missing. Each line passes or fails with what differs:
-  - the push mirror is disabled, and its `lastPushedSha` is Stratum's `main`;
+  - the push mirror is disabled, and GitHub's `main` holds every commit on
+    Stratum's `main` (its `lastPushedSha` is Stratum's `main`, or GitHub has
+    merged again since and Stratum synced it);
   - the project's merge freeze is off;
   - Protect Main matches `protect-main-before.json`: name, target,
     enforcement, conditions, rules and bypass list. A bypass list GitHub
