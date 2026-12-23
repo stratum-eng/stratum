@@ -527,9 +527,12 @@ describe("query budgets (SI-452)", () => {
         ["1x", x1],
         ["10x", x10],
       ] as const) {
+        // Statements sent in a batch count against the same budget: a batch
+        // is one round trip, but each statement in it is still a query.
+        const total = counts.statements + batchedStatements(counts);
         expect(
-          counts.statements,
-          `${name} ran ${counts.statements} statements at ${scale}, over its budget of ${budget.statements}:\n${listing(counts)}`,
+          total,
+          `${name} ran ${total} statements at ${scale} (${batchedStatements(counts)} of them in batches), over its budget of ${budget.statements}:\n${listing(counts)}`,
         ).toBeLessThanOrEqual(budget.statements);
         expect(
           counts.batches,
