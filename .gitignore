@@ -14,3 +14,7 @@ coverage/
 # Review eval candidates (SI-320): exported for a person to check, and moved
 # into tests/review-eval/cases/ to be used. Only the README is kept.
 tests/review-eval/candidates/*.json
+
+# The cutover dry run's step results (SI-437): names and results only, kept
+# where `npm run cutover:dry-run` runs.
+cutover-dry-run-results.json

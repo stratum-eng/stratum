@@ -1,0 +1,6 @@
+{
+  "note": "The staging project and scratch repository of the forge mode cutover's dry run (docs/developer/forge-mode-cutover.md, Dry run on staging), read by npm run cutover:dry-run. Names only: never put a token here. Replace the two placeholders with the real names the first time.",
+  "stratumUrl": "https://staging.app.usestratum.dev",
+  "project": "@staging-namespace/scratch-project",
+  "repo": "owner/scratch-repository"
+}
