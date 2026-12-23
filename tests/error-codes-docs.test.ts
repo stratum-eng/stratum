@@ -11,7 +11,8 @@
  *
  * - a `code` property in an object literal: `{ error, code: "X" }`, also
  *   through a ternary, `??`, `as`, or a `const` it names (in scope, or an
- *   exported `const` anywhere in `src/`);
+ *   exported `const` anywhere in `src/`, also when imported under another
+ *   name, `import { X as Y }`, or read through `import * as ns` as `ns.X`);
  * - the code argument of `new AppError(message, "X", status)` and of a
  *   subclass's `super(message, "X", ...)`. `handleError` and `appError` send
  *   any `AppError`'s code, even on a 500 (whose message is fixed);
@@ -271,12 +272,51 @@ function collectCodes(files: SourceFile[]): CodeSites {
         }
       }
     }
+    const imported = importedName(id);
+    if (imported !== undefined) return exportedConstants.get(imported) ?? [];
     return exportedConstants.get(id.text) ?? [];
   };
+
+  /**
+   * The exported name a local name was imported as: `SHARED` for both
+   * `import { SHARED }` and `import { SHARED as ALIASED }`.
+   */
+  const importedName = (id: ts.Identifier): string | undefined => {
+    for (const statement of id.getSourceFile().statements) {
+      const bindings = ts.isImportDeclaration(statement)
+        ? statement.importClause?.namedBindings
+        : undefined;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      for (const specifier of bindings.elements) {
+        if (specifier.name.text === id.text) return (specifier.propertyName ?? specifier.name).text;
+      }
+    }
+    return undefined;
+  };
+
+  /** Whether a name is bound by `import * as name`. */
+  const isNamespaceImport = (id: ts.Identifier): boolean =>
+    id
+      .getSourceFile()
+      .statements.some(
+        (statement) =>
+          ts.isImportDeclaration(statement) &&
+          statement.importClause?.namedBindings !== undefined &&
+          ts.isNamespaceImport(statement.importClause.namedBindings) &&
+          statement.importClause.namedBindings.name.text === id.text,
+      );
 
   const values = (expr: ts.Expression | undefined): string[] => {
     if (!expr) return [];
     if (ts.isIdentifier(expr)) return resolve(expr);
+    if (
+      ts.isPropertyAccessExpression(expr) &&
+      ts.isIdentifier(expr.expression) &&
+      ts.isIdentifier(expr.name) &&
+      isNamespaceImport(expr.expression)
+    ) {
+      return exportedConstants.get(expr.name.text) ?? [];
+    }
     if (ts.isConditionalExpression(expr))
       return [...values(expr.whenTrue), ...values(expr.whenFalse)];
     if (
@@ -614,6 +654,33 @@ describe("the comparison itself", () => {
       "FROM_UNION",
     ]);
     expect(sites.get("FROM_HELPER")).toEqual(["src/routes/handler.ts:8"]);
+  });
+
+  it("resolves a code constant imported under another name or through a namespace", () => {
+    const sites = collectCodes([
+      {
+        path: "src/services/codes.ts",
+        text: `
+          export const SHARED = "FROM_ALIAS";
+          export const VIA_NAMESPACE = "FROM_NAMESPACE";
+          export const ALIASED = "WRONG_CONSTANT";
+        `,
+      },
+      {
+        path: "src/routes/handler.ts",
+        text: `
+          import { SHARED as ALIASED } from "../services/codes";
+          import * as codes from "../services/codes";
+          export function handler(c) {
+            if (c.a) return c.json({ error: "x", code: ALIASED }, 409);
+            return c.json({ error: "y", code: codes.VIA_NAMESPACE }, 409);
+          }
+        `,
+      },
+    ]);
+    expect(sites.get("FROM_ALIAS")).toEqual(["src/routes/handler.ts:5"]);
+    expect(sites.get("FROM_NAMESPACE")).toEqual(["src/routes/handler.ts:6"]);
+    expect(sites.has("WRONG_CONSTANT")).toBe(false);
   });
 
   it("reads codes from the OpenAPI spec's code enums and descriptions", () => {

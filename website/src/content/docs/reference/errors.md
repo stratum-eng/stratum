@@ -56,13 +56,13 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   missing one. There is no `PROJECT_NOT_FOUND` code. Where a code does appear
   on a 404 it is the generic `NOT_FOUND`, or one of the few listed below that
   name what is missing (such as `USER_NOT_FOUND` or `ORG_NOT_FOUND`).
-- Rate limiting carries **no machine-readable code**: a `429` has
-  `{"error": "Too many requests"}` plus `Retry-After`, `X-RateLimit-Limit`,
+- The standard rate limiter's `429` carries **no machine-readable code**: it
+  has `{"error": "Too many requests"}` plus `Retry-After`, `X-RateLimit-Limit`,
   and `X-RateLimit-Remaining` headers. Limits are per minute and approximate: on
   Stratum's hosted service each Cloudflare location counts separately, and a
   successful response reports only `X-RateLimit-Limit`, not how much of it is
   left. Back off on `429` and honour `Retry-After` rather than pacing against
-  a remaining count. A few endpoints' own limits do carry a code, and are
+  a remaining count. Some endpoint-specific limits answer `429` with a code,
   listed below: `RATE_LIMITED` (agent signup emails), `EXPORT_RATE_LIMITED`,
   `ORG_INVITE_LIMIT` and `RESEND_TOO_SOON`
 - `INVALID_BODY` — `400`; an endpoint that takes a JSON body got one that is
@@ -231,8 +231,9 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   that is not a draft, or for a promotion that changes `.github/`. Those open a
   draft, or need a person signed in to Stratum
 - `READY_NEEDS_PERSON` — `403`; a scoped API token or an OAuth connection asked
-  to mark a pull request ready for review. Only a person signed in to Stratum
-  can
+  `POST /api/changes/{id}/github-pr/ready` to mark a pull request ready for
+  review. Only a person signed in to Stratum can mark a pull request ready for
+  review
 - `NOT_PROMOTED` — `409` when marking a pull request ready for review on a
   change that has no open pull request; `404` when reading the pull request
   feedback of a change that was never promoted
