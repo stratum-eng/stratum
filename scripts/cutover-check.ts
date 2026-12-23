@@ -2672,7 +2672,9 @@ export function parseWindow(text: string, now: number): Parsed<CutoverWindow> {
       (d as number) > 31 ||
       (h as number) > 23 ||
       (mi as number) > 59 ||
-      (y as number) < 2000
+      (y as number) < 2000 ||
+      // The day must exist in that month: Feb 31 is refused, not read as early March.
+      (d as number) > new Date(Date.UTC(y as number, mo as number, 0)).getUTCDate()
     ) {
       return { ok: false, message: usage };
     }

@@ -2887,6 +2887,25 @@ describe("parseWindow (SI-447)", () => {
     }
   });
 
+  it("refuses a calendar date that does not exist rather than rolling it over", () => {
+    for (const bad of [
+      "2026-02-31T13:00:00Z/4",
+      "2026-02-29T13:00:00Z/4",
+      "2026-04-31T13:00:00Z/4",
+      "2026-11-31T08:00-06:00/2",
+    ]) {
+      expect(parseWindow(bad, NOW).ok, bad).toBe(false);
+    }
+    expect(parseWindow("2028-02-29T13:00:00Z/4", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2028-02-29T13:00:00Z"), hours: 4 },
+    });
+    expect(parseWindow("2026-12-31T23:30-06:00/1", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2027-01-01T05:30:00Z"), hours: 1 },
+    });
+  });
+
   it("is a preflight option only", () => {
     const base = [
       "--project",
