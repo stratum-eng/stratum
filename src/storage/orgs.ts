@@ -644,8 +644,7 @@ export async function getOrgAccess(
     // The owner holds every admin power whatever their member row says; anyone
     // else needs role 'admin' (SI-433). A row that says 'owner' grants nothing
     // extra: only `orgs.owner_id` makes someone the owner.
-    if (row.is_owner === 1 || row.org_role === "admin")
-      return { level: "admin", ipAllowlist };
+    if (row.is_owner === 1 || row.org_role === "admin") return { level: "admin", ipAllowlist };
     if ((row.team_level ?? 0) >= 2) return { level: "write", ipAllowlist };
     return { level: "read", ipAllowlist };
   } catch (error) {

@@ -45,7 +45,12 @@ describe("getOrgAccessLevel", () => {
 
   it("gives a member row that says owner no admin power unless the caller owns the org (SI-433)", async () => {
     expect(
-      await getOrgAccessLevel(makeDb({ org_role: "owner", team_level: null }), mockLogger, "o", "u"),
+      await getOrgAccessLevel(
+        makeDb({ org_role: "owner", team_level: null }),
+        mockLogger,
+        "o",
+        "u",
+      ),
     ).toBe("read");
     expect(
       await getOrgAccessLevel(makeDb({ org_role: "owner", team_level: 2 }), mockLogger, "o", "u"),
