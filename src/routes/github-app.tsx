@@ -50,6 +50,7 @@ import { secondFactorRequired } from "../middleware/org-second-factor";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { clearConnectionReset, waitForGrantRevoke } from "../services/github-grant-revoke-guard";
 import {
+  resetIfEndedByGrantRevoke,
   revokeDroppedConnections,
   toConnectionTokens,
   userConnectionConfig,
@@ -755,6 +756,9 @@ async function finishConnect(
   // after the wait is safe: the revoke checks connections made meanwhile.
   await waitForGrantRevoke(c.env.STATE, githubId, logger);
 
+  // A revoke that ends from here on may still end the token this code buys,
+  // after its own check has run; the new connection checks itself below.
+  const exchangeStartedAt = Date.now();
   const exchanged = await exchangeGitHubAppCode(
     config.oauth,
     code,
@@ -802,6 +806,14 @@ async function finishConnect(
       saved.error.code === "CONFLICT" ? "github-connect-mismatch" : "github-connect-failed",
     );
   }
+  const endedByRevoke = await resetIfEndedByGrantRevoke(
+    c.env,
+    config,
+    { userId: user.id, githubUserId: identity.data.id, accessToken: tokens.accessToken },
+    exchangeStartedAt,
+    logger,
+  );
+  if (endedByRevoke) return backToSettings(c, "github-connect-failed");
   await clearConnectionReset(c.env.STATE, user.id, logger);
   await recordAudit(c.env.DB, logger, {
     action: "github.account_connected",

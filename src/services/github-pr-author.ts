@@ -49,8 +49,10 @@ import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 import {
   clearGrantRevoking,
+  grantRevokedSince,
   markGrantRevoking,
   noteConnectionReset,
+  noteGrantRevoked,
 } from "./github-grant-revoke-guard";
 
 /**
@@ -213,8 +215,54 @@ async function revokeDroppedConnection(
       await clearGrantRevoking(env.STATE, connection.githubUserId, logger);
   }
   if (grant === "revoked") {
+    // Recorded before the check below, so a connect that stores its connection
+    // after the check has run still knows to check its own token.
+    if (env.STATE !== undefined)
+      await noteGrantRevoked(env.STATE, connection.githubUserId, Date.now(), logger);
     await resetConnectionsEndedByGrantRevoke(env, config, connection.githubUserId, logger);
   }
+}
+
+/**
+ * Run by the connect callback once it has stored a connection. When a grant
+ * revoke for the same GitHub user ended after the callback began trading its
+ * code, the new token may have been ended with it, and the revoke's own check
+ * may have run before the connection was stored (SI-451). The token is then
+ * checked at GitHub. If GitHub rejects it, the connection is removed (only
+ * while it still holds that token) and its person gets the reset notice.
+ * Never throws, and logs no token.
+ *
+ * @param startedAt - When the callback began trading its code, epoch ms
+ * @returns True when the new connection was reset
+ */
+export async function resetIfEndedByGrantRevoke(
+  env: RevocationEnv,
+  config: UserConnectionConfig,
+  connection: { userId: string; githubUserId: string; accessToken: string },
+  startedAt: number,
+  logger: Logger,
+): Promise<boolean> {
+  if (env.STATE === undefined) return false;
+  if (!(await grantRevokedSince(env.STATE, connection.githubUserId, startedAt, logger))) {
+    return false;
+  }
+  if ((await checkGitHubUserToken(connection.accessToken, logger)) !== "rejected") return false;
+  const stored = await connectionsForGitHubUser(env.DB, connection.githubUserId, logger);
+  if (!stored.success) return false;
+  for (const row of stored.data) {
+    if (row.userId !== connection.userId) continue;
+    if ((await decryptConnectionAccessToken(row, config.secret)) !== connection.accessToken) {
+      continue;
+    }
+    const removed = await deleteConnectionIfUnchanged(env.DB, row, logger);
+    if (!removed.success || !removed.data) return false;
+    await noteConnectionReset(env.STATE, row.userId, logger);
+    logger.info("A GitHub connection stored after a grant revoke ended was reset", {
+      userId: row.userId,
+    });
+    return true;
+  }
+  return false;
 }
 
 /**

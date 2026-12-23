@@ -981,6 +981,46 @@ describe("a reconnect while a grant revoke runs (SI-451)", () => {
     expect(after).not.toContain("Your GitHub connection was reset");
   });
 
+  it("resets a reconnect still trading its code when the revoke ended", async () => {
+    await connectAs("alice", ALICE);
+    const state = await beginConnect("alice");
+    const code = stub.approve(ALICE);
+    // The reconnect's identity answer is held: it has its token, but has not
+    // stored it, while the revoke ends and runs its own check.
+    let releaseIdentity: () => void = () => {};
+    stub.nextUserGate = new Promise<void>((resolve) => {
+      releaseIdentity = resolve;
+    });
+    const exchangesBefore = stub.callsTo("/login/oauth/access_token").length;
+    const connecting = callNow(`/github/app/callback?code=${code}&state=${state}`);
+    for (let i = 0; i < 200; i++) {
+      if (stub.callsTo("/login/oauth/access_token").length > exchangesBefore) break;
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    const fresh = stub.tokens.at(-1) ?? "";
+
+    // The earlier connection is removed and its grant revoked meanwhile, which
+    // ends the reconnect's token too. Nothing is stored yet for the check to find.
+    await call("/github/app/disconnect", { method: "POST", cookie: cookies.alice ?? "" });
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    expect(stub.revoked).toContain(fresh);
+    expect(rows()).toEqual([]);
+
+    releaseIdentity();
+    const res = await connecting;
+    await Promise.all(background.splice(0));
+
+    // The reconnect checked its own token once stored, and reset itself.
+    expect(settingsNotice(res)).toBe("github-connect-failed");
+    expect(rows()).toEqual([]);
+    expect(kv().store.has(RESET)).toBe(true);
+    for (const secret of issuedSecrets()) expect(recorded.lines.join("\n")).not.toContain(secret);
+
+    expect(await connectAs("alice", ALICE)).toBe("github-connected");
+    expect(rows().map((row) => row.user_id)).toEqual(["usr_alice"]);
+    expect(kv().store.has(RESET)).toBe(false);
+  });
+
   it("changes nothing else when nobody reconnects", async () => {
     await connectAs("alice", ALICE);
     const userCallsBefore = stub.calls.filter((c) => new URL(c.url).pathname === "/user").length;

@@ -8,16 +8,24 @@ import { checkGitHubUserToken } from "../src/github/user-access";
 import {
   clearConnectionReset,
   clearGrantRevoking,
+  grantRevokedSince,
   markGrantRevoking,
   noteConnectionReset,
+  noteGrantRevoked,
   readConnectionReset,
   waitForGrantRevoke,
 } from "../src/services/github-grant-revoke-guard";
 import {
+  resetIfEndedByGrantRevoke,
+  revokeDroppedConnections,
+} from "../src/services/github-pr-author";
+import {
   connectionsForGitHubUser,
   decryptConnectionAccessToken,
   deleteConnectionIfUnchanged,
+  saveConnection,
 } from "../src/storage/github-user-connections";
+import { encryptToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeSparseD1, makeThrowingD1 } from "./helpers/failing-d1";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -203,5 +211,234 @@ describe("a GitHub account's stored connections", () => {
     expect(
       await deleteConnectionIfUnchanged(sparse, { userId: "u", encryptedAccessToken: "c" }, logger),
     ).toEqual({ success: true, data: false });
+  });
+});
+
+describe("the record of a finished grant revoke", () => {
+  it("is kept for five minutes and compared with when a connect began", async () => {
+    const kv = makeFakeKV();
+    const put = vi.spyOn(kv, "put");
+    expect(await grantRevokedSince(kv, "4242", 1_000_000, logger)).toBe(false);
+    await noteGrantRevoked(kv, "4242", 1_000_000, logger);
+    expect(put).toHaveBeenCalledWith("github_grant_revoked:4242", "1000000", {
+      expirationTtl: 300,
+    });
+    // Ended after the connect began, or within the clock slack of it.
+    expect(await grantRevokedSince(kv, "4242", 999_000, logger)).toBe(true);
+    expect(await grantRevokedSince(kv, "4242", 1_001_500, logger)).toBe(true);
+    // Ended well before the connect began: its token came after the revoke.
+    expect(await grantRevokedSince(kv, "4242", 1_010_000, logger)).toBe(false);
+    expect(await grantRevokedSince(kv, "5151", 0, logger)).toBe(false);
+  });
+
+  it("counts as recent when it can't be read or makes no sense, and never throws", async () => {
+    expect(await grantRevokedSince(broken, "4242", 0, logger)).toBe(true);
+    await expect(noteGrantRevoked(broken, "4242", 1, logger)).resolves.toBeUndefined();
+    const kv = makeFakeKV();
+    kv.store.set("github_grant_revoked:4242", "not-a-time");
+    expect(await grantRevokedSince(kv, "4242", 0, logger)).toBe(true);
+  });
+});
+
+describe("a connection that checks itself after a late grant revoke", () => {
+  const SECRET = "a-long-random-secret-for-user-tokens";
+  const config = { oauth: { clientId: "id", clientSecret: "secret" }, secret: SECRET };
+  const original = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = original;
+  });
+  const github = (status: number) => {
+    const fetch = vi.fn(async () => new Response("{}", { status }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+    return fetch;
+  };
+
+  async function setup(token = "fresh-token") {
+    const { db, raw } = makeSqliteD1();
+    raw
+      .prepare(
+        "INSERT INTO users (id, email, username, token_hash, github_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run("usr_a", "a@example.com", "a", "h", "4242");
+    const saved = await saveConnection(
+      db,
+      SECRET,
+      { userId: "usr_a", githubUserId: "4242", githubLogin: "user4242", accessToken: token },
+      logger,
+      async () => {},
+    );
+    expect(saved).toEqual({ success: true, data: undefined });
+    const kv = makeFakeKV();
+    const env = { DB: db, STATE: kv, GITHUB_CLIENT_ID: "x" } as unknown as Parameters<
+      typeof resetIfEndedByGrantRevoke
+    >[0];
+    const count = () =>
+      (raw.prepare("SELECT COUNT(*) AS n FROM github_user_connections").get() as { n: number }).n;
+    return { db, kv, env, count };
+  }
+  const connection = { userId: "usr_a", githubUserId: "4242", accessToken: "fresh-token" };
+
+  it("is removed with a notice when GitHub rejects its token", async () => {
+    const { kv, env, count } = await setup();
+    await noteGrantRevoked(kv, "4242", 2_000, logger);
+    const fetch = github(401);
+    expect(await resetIfEndedByGrantRevoke(env, config, connection, 1_000, logger)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(count()).toBe(0);
+    expect(await readConnectionReset(kv, "usr_a", logger)).toBe(true);
+  });
+
+  it("is not checked when no revoke ended after it began", async () => {
+    const { kv, env, count } = await setup();
+    const fetch = github(401);
+    expect(await resetIfEndedByGrantRevoke(env, config, connection, 1_000, logger)).toBe(false);
+    await noteGrantRevoked(kv, "4242", 1_000, logger);
+    expect(await resetIfEndedByGrantRevoke(env, config, connection, 60_000, logger)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(count()).toBe(1);
+  });
+
+  it("is kept when GitHub honours its token or can't be asked", async () => {
+    const { kv, env, count } = await setup();
+    await noteGrantRevoked(kv, "4242", 2_000, logger);
+    github(200);
+    expect(await resetIfEndedByGrantRevoke(env, config, connection, 1_000, logger)).toBe(false);
+    github(503);
+    expect(await resetIfEndedByGrantRevoke(env, config, connection, 1_000, logger)).toBe(false);
+    expect(count()).toBe(1);
+    expect(await readConnectionReset(kv, "usr_a", logger)).toBe(false);
+  });
+
+  it("leaves a newer connection alone, and does nothing without KV or with D1 down", async () => {
+    const { kv, env, count } = await setup("newer-token");
+    // Another account's stale row for the same GitHub user is not this one.
+    expect(
+      await resetIfEndedByGrantRevoke(
+        env,
+        config,
+        { ...connection, userId: "usr_other" },
+        1_000,
+        logger,
+      ),
+    ).toBe(false);
+    await noteGrantRevoked(kv, "4242", 2_000, logger);
+    github(401);
+    // The row on record holds a token made since, not the one checked.
+    expect(await resetIfEndedByGrantRevoke(env, config, connection, 1_000, logger)).toBe(false);
+    expect(count()).toBe(1);
+    const noKv = { ...env, STATE: undefined };
+    expect(await resetIfEndedByGrantRevoke(noKv, config, connection, 1_000, logger)).toBe(false);
+    const d1Down = { ...env, DB: makeThrowingD1(new Error("d1 down")) };
+    expect(await resetIfEndedByGrantRevoke(d1Down, config, connection, 1_000, logger)).toBe(false);
+    expect(await readConnectionReset(kv, "usr_a", logger)).toBe(false);
+  });
+
+  it("reports no reset when the conditional delete removes nothing", async () => {
+    const { db, kv, env } = await setup();
+    await noteGrantRevoked(kv, "4242", 2_000, logger);
+    github(401);
+    // A reconnect replaces the row between the read and the delete.
+    const racing = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) =>
+          sql.startsWith("DELETE")
+            ? target.prepare("DELETE FROM github_user_connections WHERE 0 = ?1 AND 0 = ?2")
+            : target.prepare(sql);
+      },
+    });
+    expect(
+      await resetIfEndedByGrantRevoke({ ...env, DB: racing }, config, connection, 1_000, logger),
+    ).toBe(false);
+    expect(await readConnectionReset(kv, "usr_a", logger)).toBe(false);
+  });
+});
+
+describe("the check after a grant revoke, on connections stored meanwhile", () => {
+  const SECRET = "a-long-random-secret-for-user-tokens";
+  const SALT = "stratum-github-user-connection-salt";
+  const original = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = original;
+  });
+
+  async function run(options: { kv?: KVNamespace; failRead?: boolean }) {
+    const { db, raw } = makeSqliteD1();
+    for (const [id, github] of [
+      ["usr_a", "4242"],
+      ["usr_b", "5151"],
+    ] as const) {
+      raw
+        .prepare(
+          "INSERT INTO users (id, email, username, token_hash, github_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(id, `${id}@example.com`, id, `h-${id}`, github);
+    }
+    const late = await encryptToken("late-token", SECRET, SALT);
+    // GitHub revokes the grant; meanwhile two connections were stored: one
+    // whose token GitHub ended with it, and one under a rotated secret.
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (init?.method === "DELETE" && url.pathname.endsWith("/grant")) {
+        raw
+          .prepare(
+            `INSERT INTO github_user_connections (user_id, github_user_id, github_login, access_token)
+             VALUES ('usr_a', '4242', 'u', ?), ('usr_b', '4242', 'u', 'not-ours')`,
+          )
+          .run(late);
+        return new Response(null, { status: 204 });
+      }
+      return new Response("{}", { status: 401 });
+    }) as typeof fetch;
+    const reads = options.failRead
+      ? new Proxy(db, {
+          get(target, prop, receiver) {
+            if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+            return (sql: string) =>
+              sql.startsWith("SELECT user_id, access_token")
+                ? makeThrowingD1(new Error("d1 down")).prepare(sql)
+                : target.prepare(sql);
+          },
+        })
+      : db;
+    const env = {
+      DB: reads,
+      STATE: options.kv,
+      GITHUB_CLIENT_ID: "sign-in-app",
+      GITHUB_APP_CLIENT_ID: "connect-app",
+      GITHUB_APP_CLIENT_SECRET: "secret",
+      GITHUB_USER_TOKEN_SECRET: SECRET,
+    } as unknown as Parameters<typeof revokeDroppedConnections>[0];
+    await revokeDroppedConnections(
+      env,
+      logger,
+    )([
+      {
+        userId: "usr_a",
+        githubUserId: "4242",
+        encryptedAccessToken: await encryptToken("old-token", SECRET, SALT),
+        encryptedRefreshToken: null,
+        accessExpiresAt: null,
+      },
+    ]);
+    return raw
+      .prepare("SELECT user_id FROM github_user_connections ORDER BY user_id")
+      .all()
+      .map((row) => (row as { user_id: string }).user_id);
+  }
+
+  it("removes the one GitHub ended, keeps the one it can't read, and notes nothing without KV", async () => {
+    expect(await run({})).toEqual(["usr_b"]);
+  });
+
+  it("notes the reset when KV is there", async () => {
+    const kv = makeFakeKV();
+    expect(await run({ kv })).toEqual(["usr_b"]);
+    expect(await readConnectionReset(kv, "usr_a", logger)).toBe(true);
+    expect(await grantRevokedSince(kv, "4242", 0, logger)).toBe(true);
+  });
+
+  it("leaves everything when the connections can't be read", async () => {
+    expect(await run({ failRead: true })).toEqual(["usr_a", "usr_b"]);
   });
 });
