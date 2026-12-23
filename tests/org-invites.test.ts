@@ -1013,6 +1013,61 @@ describe("an invite whose sender is no longer in the org (SI-274)", () => {
   });
 });
 
+describe("an invite whose sender's account is disabled (SI-428)", () => {
+  /** An admin's open invite, then the admin's account disabled as SCIM does. */
+  async function senderDisabled(email: string) {
+    const ctx = await setup();
+    const invite = await createOrgInvite(ctx.env.DB, {
+      orgId: ctx.orgId,
+      email,
+      role: "member",
+      invitedBy: "usr_admin",
+      limit: 10,
+    });
+    // `deprovisionUser` sets this and keeps the org_members row.
+    ctx.raw
+      .prepare("UPDATE users SET disabled_at = ? WHERE id = ?")
+      .run("2026-12-23T00:00:00.000Z", "usr_admin");
+    return { ...ctx, invite };
+  }
+
+  it("can't be accepted by an existing account over the API", async () => {
+    const { env, call, orgId, invite } = await senderDisabled("eve@elsewhere.test");
+    const accept = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(accept.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_existing").then(
+        (r) => r.success && r.data,
+      ),
+    ).toBeNull();
+    expect((await getOrgInvite(env.DB, invite.id))?.acceptedAt).toBeNull();
+  });
+
+  it("admits no one at the invite-only gate, and isn't found or claimed", async () => {
+    const { env, raw, invite } = await senderDisabled("new@acme.test");
+    expect(await findOpenOrgInvite(env.DB, "new@acme.test")).toBeNull();
+    expect(await claimOrgInvite(env.DB, invite.id)).toBe(false);
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+  });
+
+  it("admits again once the sender's account is enabled again", async () => {
+    const { env, raw, orgId } = await senderDisabled("new@acme.test");
+    raw.prepare("UPDATE users SET disabled_at = NULL WHERE id = ?").run("usr_admin");
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toEqual({ admitted: true });
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_new").then((r) => r.success && r.data),
+    ).toBe("member");
+  });
+});
+
 describe("an invite's sender checked in the same write as the join (SI-280)", () => {
   it("doesn't join an existing account when the sender is removed between the claim and the join", async () => {
     const { env, raw, call, orgId } = await setup();
