@@ -329,6 +329,30 @@ describe("listing", () => {
     for (const credential of body.credentials) expect(typeof credential.createdAt).toBe("string");
   });
 
+  it("lists a grant whose refresh token has expired while its access token still works", async () => {
+    const row = raw
+      .prepare("SELECT access_expires_at, refresh_expires_at FROM oauth_tokens WHERE id = ?")
+      .get(creds.daveGrant.id) as { access_expires_at: string; refresh_expires_at: string | null };
+    raw
+      .prepare("UPDATE oauth_tokens SET access_expires_at = ?, refresh_expires_at = ? WHERE id = ?")
+      .run(
+        new Date(Date.now() + 3_600_000).toISOString(),
+        new Date(Date.now() - 60_000).toISOString(),
+        creds.daveGrant.id,
+      );
+    try {
+      const res = await call("/api/orgs/acme/credentials", { session: sessions.alice });
+      const body = (await res.json()) as { credentials: Array<{ id: string }> };
+      expect(body.credentials.map((c) => c.id)).toContain(creds.daveGrant.id);
+    } finally {
+      raw
+        .prepare(
+          "UPDATE oauth_tokens SET access_expires_at = ?, refresh_expires_at = ? WHERE id = ?",
+        )
+        .run(row.access_expires_at, row.refresh_expires_at, creds.daveGrant.id);
+    }
+  });
+
   it("lets the owner list them", async () => {
     expect((await call("/api/orgs/acme/credentials", { session: sessions.bob })).status).toBe(200);
   });

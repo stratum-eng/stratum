@@ -26,6 +26,19 @@ import { isExpired, narrowTokenScope } from "./api-tokens";
 import { narrowOAuthScope } from "./oauth";
 import type { OrgCredentialKind } from "./org-credential-refusals";
 
+/**
+ * The later of a grant's two expiries; a missing refresh expiry leaves the
+ * access token's. An unparseable one is left out, so the other decides.
+ */
+function laterOf(access: string, refresh: string | null): string {
+  if (refresh === null) return access;
+  const a = Date.parse(access);
+  const r = Date.parse(refresh);
+  if (!Number.isFinite(r)) return access;
+  if (!Number.isFinite(a)) return refresh;
+  return r >= a ? refresh : access;
+}
+
 /** How far a credential reaches, which decides what revoking it does. */
 export type OrgCredentialReach =
   /** Bound to the org or one of its projects: revoking it deletes it. */
@@ -239,9 +252,9 @@ export async function readOrgCredentials(
       });
     }
     for (const row of capped(grants?.results)) {
-      // A grant lives as long as its refresh token; one issued without a
-      // refresh token lives as long as its access token.
-      const expiresAt = row.refresh_expires_at ?? row.access_expires_at;
+      // A grant reaches the org until both its tokens have expired: an access
+      // token issued before the refresh token ran out still works.
+      const expiresAt = laterOf(row.access_expires_at, row.refresh_expires_at);
       if (isExpired(expiresAt)) continue;
       // Bound to an agent that is gone: the grant authenticates nowhere.
       if (row.agent_id !== null && row.agent_name === null) continue;
