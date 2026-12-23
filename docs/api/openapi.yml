@@ -824,12 +824,17 @@ paths:
       operationId: getCommitLog
       tags: [projects]
       summary: Get the project's commit log
+      description: >
+        The branch's full history, as `git log` lists it: every commit
+        reachable from the tip, including the commits a merge brought in.
+        Newest first by commit date; between commits with the same date, the
+        one reached first comes first.
       security: [{ bearerAuth: [] }, {}]
       parameters:
         - name: depth
           in: query
           schema: { type: integer, default: 20 }
-          description: Number of commits to return
+          description: Number of commits to return; at most 50 (a larger value reads as 50)
         - $ref: "#/components/parameters/Ref"
       responses:
         "200":

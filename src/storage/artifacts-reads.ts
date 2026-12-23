@@ -18,7 +18,12 @@
  * slow path, never to a broken page.
  */
 import type { KVNamespace } from "@cloudflare/workers-types";
-import type { ArtifactsNamespace, ArtifactsRepo, CommitLogEntry } from "../types";
+import type {
+  ArtifactsCommitMetadata,
+  ArtifactsNamespace,
+  ArtifactsRepo,
+  CommitLogEntry,
+} from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
@@ -330,7 +335,9 @@ const README_PATH = "README.md";
 /**
  * Reads the repo overview (file list, recent commits, README) for `branch` via
  * the native read API. Same shape and semantics as the clone-based
- * `loadRepoView`, so the two are interchangeable.
+ * `loadRepoView`, so the two are interchangeable. Its commits are
+ * {@link walkCommitLogNative}'s: the full history newest first, merged-in
+ * commits included, as `git log` lists them (SI-425).
  *
  * A branch with no commits (an empty repository, or a ref that does not
  * resolve) is an error, as it is for the clone path. A tree past
@@ -346,10 +353,12 @@ export async function readRepoViewNative(
 ): Promise<Result<RepoView, AppError>> {
   const writes: Promise<void>[] = [];
   const result = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const log = await repo.log({
-      ref: await toArtifactsRef(repo, branch),
-      limit: options.commitDepth ?? 20,
-    });
+    // The same walk as the commit log (SI-425): merged-in commits included.
+    const log = await walkCommitLogNative(
+      repo,
+      await toArtifactsRef(repo, branch),
+      options.commitDepth ?? 20,
+    );
     const head = log[0];
     // No commits: an empty repository or a branch that does not resolve. The
     // clone path fails here, and the page relies on that — a failed read shows
@@ -509,7 +518,115 @@ export async function readFileBytesNative(
  */
 export const MAX_NATIVE_LOG_DEPTH = 50;
 
-/** The last `depth` commits of `branch`, natively, falling back to `getCommitLog`'s clone. */
+/**
+ * The most binding calls one {@link walkCommitLogNative} makes before it gives
+ * up and the caller clones instead. A history of ordinary two-parent merges
+ * needs at most one call per merge on the page, so 50 commits need at most 50;
+ * only many-parent (octopus) merges come near this.
+ */
+export const MAX_NATIVE_LOG_WALK_CALLS = 2 * MAX_NATIVE_LOG_DEPTH;
+
+/**
+ * The commits of `ref`'s history in the order `git log` lists them, natively:
+ * every commit reachable from the tip, merged-in commits included, not only the
+ * first-parent chain the binding's own `log` follows (SI-425). Returns commits
+ * `offset` to `offset + limit` of that list, or `[]` when `ref` does not
+ * resolve. `ref` must already be in a form the binding reads (see
+ * `toArtifactsRef`).
+ *
+ * The order is the clone path's (`getCommitLog`, isomorphic-git's `log`),
+ * which is `git log`'s default: start at the tip; repeatedly take the waiting
+ * commit with the newest committer date, list it, and queue its parents not
+ * yet queued, in parent order; between equal dates, the commit queued first
+ * goes first. So a merge's side commits are interleaved with the main line by
+ * date, and a commit can come before one of its own children whose date is
+ * older (a skewed clock).
+ *
+ * Cost: the first call is the binding's `log` for the tip's first-parent
+ * chain, which on a linear history is the whole answer. Each parent the walk
+ * queues that no earlier call returned (a merge's second parent, typically) is
+ * read with one more `log` from that commit, which brings its own first-parent
+ * chain with it. So a page costs one call plus one per merge whose side branch
+ * reaches the page. The parents of one commit are read in parallel.
+ *
+ * `offset + limit` is capped at {@link MAX_NATIVE_LOG_DEPTH}, the clone path's
+ * depth: within it, the shallow clone holds every commit the walk lists (the
+ * n-th listed commit is at most n - 1 parents from the tip), so the two paths
+ * agree; past it the clone could not answer either. A walk that would need more
+ * than {@link MAX_NATIVE_LOG_WALK_CALLS} calls, or meets a commit the binding
+ * cannot read, throws, and the caller falls back to the clone.
+ */
+export async function walkCommitLogNative(
+  repo: Pick<ArtifactsRepo, "log">,
+  ref: string,
+  limit: number,
+  offset = 0,
+): Promise<ArtifactsCommitMetadata[]> {
+  const wanted = Math.min(offset + limit, MAX_NATIVE_LOG_DEPTH);
+  if (!Number.isInteger(wanted) || !Number.isInteger(offset) || offset < 0 || limit < 1) {
+    throw new RangeError(`invalid commit log page: limit ${limit}, offset ${offset}`);
+  }
+  if (offset >= wanted) return [];
+
+  let calls = 1;
+  const tipChain = await repo.log({ ref, limit: wanted });
+  const tip = tipChain[0];
+  if (!tip) return [];
+
+  /** Every commit a call has returned so far, by hash. */
+  const known = new Map<string, ArtifactsCommitMetadata>();
+  const remember = (chain: ArtifactsCommitMetadata[]) => {
+    for (const commit of chain) if (!known.has(commit.hash)) known.set(commit.hash, commit);
+  };
+  remember(tipChain);
+
+  const listed: ArtifactsCommitMetadata[] = [];
+  /** A commit's metadata: from an earlier call, or one `log` from it. */
+  const read = async (hash: string): Promise<ArtifactsCommitMetadata> => {
+    const seen = known.get(hash);
+    if (seen) return seen;
+    calls++;
+    if (calls > MAX_NATIVE_LOG_WALK_CALLS) {
+      throw new Error(`commit log walk needs more than ${MAX_NATIVE_LOG_WALK_CALLS} reads`);
+    }
+    // No more than the commits still to list can come from this chain.
+    const chain = await repo.log({ ref: hash, limit: wanted - listed.length });
+    if (chain[0]?.hash !== hash) throw new Error(`commit ${hash} could not be read`);
+    remember(chain);
+    return chain[0];
+  };
+
+  // `waiting` is kept sorted so its last entry is the next to list: oldest
+  // committer date first, and between equal dates the latest queued first.
+  const waiting: ArtifactsCommitMetadata[] = [tip];
+  const queuedAt = new Map<string, number>([[tip.hash, 0]]);
+  while (waiting.length > 0) {
+    const commit = waiting.pop() as ArtifactsCommitMetadata;
+    listed.push(commit);
+    if (listed.length === wanted) break;
+
+    const fresh = commit.parents.filter(
+      (hash, i) => !queuedAt.has(hash) && commit.parents.indexOf(hash) === i,
+    );
+    const parents = await Promise.all(fresh.map(read));
+    for (const parent of parents) {
+      queuedAt.set(parent.hash, queuedAt.size);
+      waiting.push(parent);
+    }
+    waiting.sort(
+      (a, b) =>
+        a.committedAt - b.committedAt ||
+        (queuedAt.get(b.hash) as number) - (queuedAt.get(a.hash) as number),
+    );
+  }
+  return listed.slice(offset);
+}
+
+/**
+ * The last `depth` commits of `branch`, natively, falling back to
+ * `getCommitLog`'s clone. Both list the full history, merged-in commits
+ * included, in `git log`'s order (see {@link walkCommitLogNative}).
+ */
 export async function getCommitLogPreferNative(
   artifacts: ArtifactsNamespace,
   remote: string,
@@ -519,10 +636,11 @@ export async function getCommitLogPreferNative(
   branch = "main",
 ): Promise<Result<CommitLogEntry[], AppError>> {
   const native = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
-    const log = await repo.log({
-      ref: await toArtifactsRef(repo, branch),
-      limit: Math.min(depth, MAX_NATIVE_LOG_DEPTH),
-    });
+    const log = await walkCommitLogNative(
+      repo,
+      await toArtifactsRef(repo, branch),
+      Math.min(depth, MAX_NATIVE_LOG_DEPTH),
+    );
     return log.map((c) => ({
       sha: c.hash,
       message: c.message.trim(),
