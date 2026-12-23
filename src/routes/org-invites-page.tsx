@@ -66,7 +66,6 @@ import { readOrgUsage } from "../storage/org-usage";
 import {
   addOrgMemberIfAbsent,
   getOrgBySlug,
-  isOrgAdmin,
   listOrgMembers,
   type Org,
   setOrgMemberRole,
@@ -99,6 +98,7 @@ import { NotFoundError } from "../utils/errors";
 import { createLogger, type Logger } from "../utils/logger";
 import { isValidSlug, validateEmail } from "../utils/validation";
 import { orgActivityPage } from "./org-activity-page";
+import { holdsOrgAdmin } from "./org-admin-access";
 import {
   acceptOrgInvite,
   githubLookupMessage,
@@ -138,7 +138,7 @@ async function orgAdminSession(c: AppContext): Promise<Access> {
   const logger = createLogger({ userId, slug, path: c.req.path, method: c.req.method });
   const org = await getOrgBySlug(c.env.DB, logger, slug);
   if (!org.success) return null;
-  const admin = await isOrgAdmin(c.env.DB, logger, org.data.id, userId);
+  const admin = await holdsOrgAdmin(c.env.DB, logger, org.data, userId);
   if (!admin.success || !admin.data) return null;
   const user = await getUser(c.env.DB, userId, logger);
   if (!user.success) return null;

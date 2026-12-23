@@ -101,9 +101,9 @@ set — create another token for another project.
 Outside its binding a token learns nothing about what exists: every route
 answers an out-of-binding project exactly as it answers one that does not
 exist — `404` almost everywhere, even when the project is public. That holds on
-the routes that refuse a non-writer with `403` too (webhooks, deploy secrets,
-change merges and reviews, issue edits): a stranger gets `403` there, but a
-bound token gets the not-found answer, so it cannot tell another private
+the routes that refuse a non-writer with `403` too (change merges and
+reviews, issue edits): a stranger gets `403` there, but a bound token gets the
+not-found answer, so it cannot tell another private
 project from a missing one. (The `/api/projects/{namespace}/{slug}/sync/*`
 routes answer `403` for missing and inaccessible projects alike, and so for an
 out-of-binding one.) Over git, clone and push to an out-of-binding remote are

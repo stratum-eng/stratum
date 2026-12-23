@@ -12,7 +12,9 @@ const mockLogger: Logger = {
   child: vi.fn(() => mockLogger),
 };
 
-function makeDb(row: { org_role: string; team_level: number | null } | null): D1Database {
+function makeDb(
+  row: { org_role: string | null; is_owner?: number; team_level: number | null } | null,
+): D1Database {
   return {
     prepare: () => ({
       bind: () => ({
@@ -30,7 +32,7 @@ describe("getOrgAccessLevel", () => {
   it("returns admin for org owners and admins", async () => {
     expect(
       await getOrgAccessLevel(
-        makeDb({ org_role: "owner", team_level: null }),
+        makeDb({ org_role: "member", is_owner: 1, team_level: null }),
         mockLogger,
         "o",
         "u",
@@ -39,6 +41,33 @@ describe("getOrgAccessLevel", () => {
     expect(
       await getOrgAccessLevel(makeDb({ org_role: "admin", team_level: 0 }), mockLogger, "o", "u"),
     ).toBe("admin");
+  });
+
+  it("gives a member row that says owner no admin power unless the caller owns the org (SI-433)", async () => {
+    expect(
+      await getOrgAccessLevel(
+        makeDb({ org_role: "owner", team_level: null }),
+        mockLogger,
+        "o",
+        "u",
+      ),
+    ).toBe("read");
+    expect(
+      await getOrgAccessLevel(makeDb({ org_role: "owner", team_level: 2 }), mockLogger, "o", "u"),
+    ).toBe("write");
+  });
+
+  it("returns admin for the org's owner whatever their member row says (SI-433)", async () => {
+    for (const org_role of ["member", null]) {
+      expect(
+        await getOrgAccessLevel(
+          makeDb({ org_role, is_owner: 1, team_level: null }),
+          mockLogger,
+          "o",
+          "u",
+        ),
+      ).toBe("admin");
+    }
   });
 
   it("returns write for members of write/admin teams", async () => {

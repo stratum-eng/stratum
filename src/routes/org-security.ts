@@ -19,13 +19,7 @@ import {
   TOKEN_LIFETIME_CHOICES,
   type TokenLifetimeDays,
 } from "../storage/org-token-lifetime";
-import {
-  getOrgBySlug,
-  isOrgAdmin,
-  isOrgMember,
-  setOrgIpAllowlist,
-  setOrgRequireSecondFactor,
-} from "../storage/orgs";
+import { getOrgBySlug, setOrgIpAllowlist, setOrgRequireSecondFactor } from "../storage/orgs";
 import { countSecondFactorImpact } from "../storage/second-factor-impact";
 import { listProjectsByNamespace } from "../storage/state";
 import { countPasskeys } from "../storage/webauthn";
@@ -33,6 +27,7 @@ import type { Env } from "../types";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
+import { orgStanding } from "./org-admin-access";
 
 /**
  * Org security policy (#256), mounted under `/api/orgs/:slug/security`.
@@ -80,14 +75,12 @@ async function loadOrgFor(c: AppContext, needAdmin: boolean) {
   if (!orgResult.success) return { response: notFound("Org", slug) };
   const org = orgResult.data;
 
-  const admin = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  const isAdmin = (admin.success && admin.data) || org.ownerId === userId;
-  if (!isAdmin) {
-    const member = await isOrgMember(c.env.DB, logger, org.id, userId);
-    const isMember = member.success && member.data;
-    // Non-members (and lookup failures) get the missing-org 404: no existence leak.
-    if (!isMember) return { response: notFound("Org", slug) };
-    if (needAdmin) return { response: forbidden("Only an org admin can change security policy") };
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  const isAdmin = standing === "admin";
+  // Non-members (and lookup failures) get the missing-org 404: no existence leak.
+  if (standing === "none") return { response: notFound("Org", slug) };
+  if (!isAdmin && needAdmin) {
+    return { response: forbidden("Only an org admin can change security policy") };
   }
   return { org, userId, logger, isAdmin };
 }

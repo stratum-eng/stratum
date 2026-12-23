@@ -380,16 +380,38 @@ describe("POST /api/orgs/:slug/members", () => {
     );
   });
 
-  it("returns 403 when caller is not org admin", async () => {
+  it("returns 403 when caller is a member but not an org admin", async () => {
+    // The org's owner is always an admin (SI-433), so this org has another owner.
+    vi.mocked(getOrgBySlug).mockResolvedValue({
+      success: true,
+      data: { ...mockOrg, ownerId: "usr_founder" },
+    });
     vi.mocked(isOrgAdmin).mockResolvedValue({
       success: true,
       data: false,
     });
+    vi.mocked(isOrgMember).mockResolvedValue({ success: true, data: true });
     const res = await app.fetch(
       request("POST", "/api/orgs/my-org/members", { userId: "usr_other" }, authHeader),
       env,
     );
     expect(res.status).toBe(403);
+    expect(addOrgMember).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when caller is not in the org (SI-433)", async () => {
+    // The org's owner is always an admin (SI-433), so this org has another owner.
+    vi.mocked(getOrgBySlug).mockResolvedValue({
+      success: true,
+      data: { ...mockOrg, ownerId: "usr_founder" },
+    });
+    vi.mocked(isOrgAdmin).mockResolvedValue({ success: true, data: false });
+    vi.mocked(isOrgMember).mockResolvedValue({ success: true, data: false });
+    const res = await app.fetch(
+      request("POST", "/api/orgs/my-org/members", { userId: "usr_other" }, authHeader),
+      env,
+    );
+    expect(res.status).toBe(404);
     expect(addOrgMember).not.toHaveBeenCalled();
   });
 
@@ -450,11 +472,17 @@ describe("DELETE /api/orgs/:slug/members/:uid", () => {
     );
   });
 
-  it("returns 403 when caller is not org admin", async () => {
+  it("returns 403 when caller is a member but not an org admin", async () => {
+    // The org's owner is always an admin (SI-433), so this org has another owner.
+    vi.mocked(getOrgBySlug).mockResolvedValue({
+      success: true,
+      data: { ...mockOrg, ownerId: "usr_founder" },
+    });
     vi.mocked(isOrgAdmin).mockResolvedValue({
       success: true,
       data: false,
     });
+    vi.mocked(isOrgMember).mockResolvedValue({ success: true, data: true });
     const res = await app.fetch(
       request("DELETE", "/api/orgs/my-org/members/usr_other", undefined, authHeader),
       env,
@@ -514,11 +542,17 @@ describe("POST /api/orgs/:slug/teams", () => {
     );
   });
 
-  it("returns 403 when caller is not org admin", async () => {
+  it("returns 403 when caller is a member but not an org admin", async () => {
+    // The org's owner is always an admin (SI-433), so this org has another owner.
+    vi.mocked(getOrgBySlug).mockResolvedValue({
+      success: true,
+      data: { ...mockOrg, ownerId: "usr_founder" },
+    });
     vi.mocked(isOrgAdmin).mockResolvedValue({
       success: true,
       data: false,
     });
+    vi.mocked(isOrgMember).mockResolvedValue({ success: true, data: true });
     const res = await app.fetch(
       request(
         "POST",
@@ -592,11 +626,17 @@ describe("DELETE /api/orgs/:slug/teams/:id", () => {
     expect(deleteTeam).toHaveBeenCalledWith(env.DB, expect.any(Object), "team_abc");
   });
 
-  it("returns 403 when caller is not org admin", async () => {
+  it("returns 403 when caller is a member but not an org admin", async () => {
+    // The org's owner is always an admin (SI-433), so this org has another owner.
+    vi.mocked(getOrgBySlug).mockResolvedValue({
+      success: true,
+      data: { ...mockOrg, ownerId: "usr_founder" },
+    });
     vi.mocked(isOrgAdmin).mockResolvedValue({
       success: true,
       data: false,
     });
+    vi.mocked(isOrgMember).mockResolvedValue({ success: true, data: true });
     const res = await app.fetch(
       request("DELETE", "/api/orgs/my-org/teams/team_abc", undefined, authHeader),
       env,

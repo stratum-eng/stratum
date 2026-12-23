@@ -6,7 +6,6 @@ import {
   createOrg,
   getOrgBySlug,
   getOrgMemberRole,
-  isOrgAdmin,
   isOrgMember,
   listOrgsForUser,
   type Org,
@@ -31,6 +30,7 @@ import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import { badRequest, created, notFound, ok } from "../utils/response";
 import { isValidUsername } from "../utils/username-validation";
 import { isValidSlug } from "../utils/validation";
+import { holdsOrgAdmin, orgStanding, refuseOrgNonAdmin } from "./org-admin-access";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -296,10 +296,7 @@ app.get("/:slug", async (c) => {
   // The IP allowlist is the org's security configuration: admins manage it,
   // and a plain member has no use for the list of networks it trusts. The
   // list route strips it for everyone for the same reason.
-  const adminResult =
-    callerId === org.ownerId
-      ? { success: true as const, data: true }
-      : await isOrgAdmin(c.env.DB, logger, org.id, callerId as string);
+  const adminResult = await holdsOrgAdmin(c.env.DB, logger, org, callerId as string);
   if (!adminResult.success || !adminResult.data) {
     const { ipAllowlist: _ipAllowlist, ...memberView } = org;
     logger.debug("Org retrieved (member view)", { slug, orgId: org.id });
@@ -328,10 +325,11 @@ app.post("/:slug/members", async (c) => {
   }
   const org = orgResult.data;
 
-  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  if (!adminResult.success || !adminResult.data) {
+  // Members who aren't admins get 403; anyone else the missing-org 404.
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  if (standing !== "admin") {
     logger.warn("User not authorized to add org member", { orgId: org.id, userId });
-    return c.json({ error: "Forbidden" }, 403);
+    return refuseOrgNonAdmin(standing, slug);
   }
 
   const body = await readJsonWithLimit<{ userId?: unknown; username?: unknown; role?: unknown }>(
@@ -524,10 +522,11 @@ app.patch("/:slug/members/:uid", async (c) => {
   if (!orgResult.success) return notFound("Org", slug);
   const org = orgResult.data;
 
-  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  if (!adminResult.success || !adminResult.data) {
+  // Members who aren't admins get 403; anyone else the missing-org 404.
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  if (standing !== "admin") {
     logger.warn("User not authorized to change an org member's role", { orgId: org.id });
-    return c.json({ error: "Forbidden" }, 403);
+    return refuseOrgNonAdmin(standing, slug);
   }
 
   const body = await readJsonWithLimit<{ role?: unknown }>(c, MAX_ORG_MEMBER_BODY_BYTES, logger, {
@@ -619,10 +618,11 @@ async function removeMember(
       return notFound("Org", org.slug);
     }
   } else {
-    const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-    if (!adminResult.success || !adminResult.data) {
+    // Members who aren't admins get 403; anyone else the missing-org 404.
+    const standing = await orgStanding(c.env.DB, logger, org, userId);
+    if (standing !== "admin") {
       logger.warn("User not authorized to remove org member", { orgId: org.id, userId });
-      return c.json({ error: "Forbidden" }, 403);
+      return refuseOrgNonAdmin(standing, org.slug);
     }
     // Checked after the admin check, so only an admin learns the answer.
     if (uid === org.ownerId) {
@@ -688,10 +688,11 @@ app.post("/:slug/teams", async (c) => {
   }
   const org = orgResult.data;
 
-  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  if (!adminResult.success || !adminResult.data) {
+  // Members who aren't admins get 403; anyone else the missing-org 404.
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  if (standing !== "admin") {
     logger.warn("User not authorized to create team", { orgId: org.id, userId });
-    return c.json({ error: "Forbidden" }, 403);
+    return refuseOrgNonAdmin(standing, slug);
   }
 
   const body = await readJsonWithLimit<{
@@ -781,7 +782,7 @@ app.get("/:slug/usage", async (c) => {
   const org = orgResult.data;
   const callerId = c.get("userId") ?? c.get("agentOwnerId");
   const admin = callerId
-    ? await isOrgAdmin(c.env.DB, logger, org.id, callerId)
+    ? await holdsOrgAdmin(c.env.DB, logger, org, callerId)
     : { success: true as const, data: false };
   if (!admin.success || !admin.data) return notFound("Org", slug);
 
@@ -822,10 +823,11 @@ app.delete("/:slug/teams/:id", async (c) => {
   }
   const org = orgResult.data;
 
-  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  if (!adminResult.success || !adminResult.data) {
+  // Members who aren't admins get 403; anyone else the missing-org 404.
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  if (standing !== "admin") {
     logger.warn("User not authorized to delete team", { orgId: org.id, userId });
-    return c.json({ error: "Forbidden" }, 403);
+    return refuseOrgNonAdmin(standing, slug);
   }
 
   const teamResult = await getTeam(c.env.DB, logger, id);
@@ -878,10 +880,11 @@ app.post("/:slug/teams/:id/members", async (c) => {
   }
   const org = orgResult.data;
 
-  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  if (!adminResult.success || !adminResult.data) {
+  // Members who aren't admins get 403; anyone else the missing-org 404.
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  if (standing !== "admin") {
     logger.warn("User not authorized to add team member", { orgId: org.id, userId });
-    return c.json({ error: "Forbidden" }, 403);
+    return refuseOrgNonAdmin(standing, slug);
   }
 
   const teamResult = await getTeam(c.env.DB, logger, id);
@@ -953,10 +956,11 @@ app.delete("/:slug/teams/:id/members/:uid", async (c) => {
   }
   const org = orgResult.data;
 
-  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
-  if (!adminResult.success || !adminResult.data) {
+  // Members who aren't admins get 403; anyone else the missing-org 404.
+  const standing = await orgStanding(c.env.DB, logger, org, userId);
+  if (standing !== "admin") {
     logger.warn("User not authorized to remove team member", { orgId: org.id, userId });
-    return c.json({ error: "Forbidden" }, 403);
+    return refuseOrgNonAdmin(standing, slug);
   }
 
   const teamResult = await getTeam(c.env.DB, logger, id);

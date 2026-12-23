@@ -1861,9 +1861,10 @@ function requireImportTargetInBinding(): MiddlewareHandler<{ Bindings: Env }> {
 
 /** Loads a project and confirms the caller may WRITE to it.
  *
- * Non-writers get 404, not 403 — the same choice the other project-scoped
- * sub-resource routers make (`webhooks.ts`, `changes.ts`), so a private
- * project's existence is not disclosed by the status code. `agentOwnerId` is
+ * Non-writers get 404, not 403, so a private project's existence is not
+ * disclosed by the status code. (`webhooks.ts` answers a caller who can't see
+ * the project the same way, and tells a member who can see it but not write
+ * to it 403.) `agentOwnerId` is
  * passed through: agents are first-class contributors here, and a token
  * belonging to a writer's agent gets that writer's access.
  */

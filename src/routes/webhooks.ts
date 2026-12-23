@@ -22,12 +22,21 @@ import {
   canWriteProject,
   credentialBindingFrom,
   refuseProjectAccess,
+  refuseProjectAccessUnlessVisible,
 } from "../utils/authz";
 import { escapeHtml } from "../utils/html";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
-import { badRequest, created, forbidden, internalError, notFound, ok } from "../utils/response";
+import {
+  badRequest,
+  created,
+  forbidden,
+  internalError,
+  notFound,
+  ok,
+  unauthorized,
+} from "../utils/response";
 import { validateHttpsWebhookUrl } from "../utils/validation";
 import { renderWebhooksPage } from "./form-pages";
 
@@ -83,12 +92,17 @@ type AccessFailure = { response: Response };
 async function requireProjectAdmin(
   c: {
     env: Env;
-    get: (key: "userId") => string | undefined;
+    get: (key: "userId" | "agentId") => string | undefined;
     req: { param: (key: string) => string };
   } & BindingContext,
   logger: Logger,
 ): Promise<ProjectAccess | AccessFailure> {
   const userId = c.get("userId");
+  // Signed out is 401, as on the other project routes. An agent is refused
+  // below, as before.
+  if (!userId && !c.get("agentId")) {
+    return { response: unauthorized("Only authenticated users can manage webhooks") };
+  }
   const namespace = c.req.param("namespace");
   const slug = c.req.param("slug");
 
@@ -102,12 +116,16 @@ async function requireProjectAdmin(
   }
   const project = projectResult.data;
 
-  // Webhook URLs and secrets are sensitive: writers only, even for reads.
-  if (!(await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId))) {
+  // Webhook URLs and secrets are sensitive: writers only, even for reads. A
+  // person who can see the project but not write to it gets 403; one who
+  // can't see it, the same 404 as a missing project (SI-433).
+  const binding = credentialBindingFrom(c);
+  if (!(await canWriteProject(c.env.DB, project, binding, userId))) {
+    const hidden = () => notFound("Project", `${namespace}/${slug}`);
     return {
-      response: refuseProjectAccess(credentialBindingFrom(c), project, () =>
-        notFound("Project", `${namespace}/${slug}`),
-      ),
+      response: userId
+        ? await refuseProjectAccessUnlessVisible(c.env.DB, project, binding, userId, hidden)
+        : refuseProjectAccess(binding, project, hidden),
     };
   }
 

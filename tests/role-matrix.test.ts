@@ -159,15 +159,15 @@ const PART_BODY = {
 // biome-ignore format: one row per route, a column per caller
 const MATRIX: Row[] = [
   // route                                                                  allows         owner admin writer reader outsider removed agent otherOrg signedOut
-  // Org members and teams. A non-member gets 403 on these, where the other org routes say 404.
-  ["POST /api/orgs/:slug/members",                                          "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
-  ["PATCH /api/orgs/:slug/members/:uid",                                    "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
-  ["DELETE /api/orgs/:slug/members/:uid",                                   "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
+  // Org members and teams.
+  ["POST /api/orgs/:slug/members",                                          "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  ["PATCH /api/orgs/:slug/members/:uid",                                    "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  ["DELETE /api/orgs/:slug/members/:uid",                                   "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
   ["DELETE /api/orgs/:slug/members/by-username/:username",                  "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
-  ["POST /api/orgs/:slug/teams",                                            "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
-  ["DELETE /api/orgs/:slug/teams/:id",                                      "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
-  ["POST /api/orgs/:slug/teams/:id/members",                                "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
-  ["DELETE /api/orgs/:slug/teams/:id/members/:uid",                         "admin",       ok,   ok,   403,   403,   403,     403,    401,  403,     401],
+  ["POST /api/orgs/:slug/teams",                                            "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  ["DELETE /api/orgs/:slug/teams/:id",                                      "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  ["POST /api/orgs/:slug/teams/:id/members",                                "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  ["DELETE /api/orgs/:slug/teams/:id/members/:uid",                         "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
   // Org invites.
   ["POST /api/orgs/:slug/invites",                                          "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
   ["POST /api/orgs/:slug/invites/:id/resend",                               "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
@@ -212,22 +212,22 @@ const MATRIX: Row[] = [
   ["POST /api/projects/:namespace/:slug/resync",                            "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/workspace-cleanup",                 "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/issues/import/github",              "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
-  // Deploy secrets: the outsider gets 403 here, where the routes above say 404.
-  ["PUT /api/projects/:namespace/:slug/secrets/:name",                      "admin",       ok,   ok,   403,   403,   403,     403,    403,  404,     401],
-  ["POST /api/projects/:namespace/:slug/secrets",                           "admin",       ok,   ok,   403,   403,   403,     403,    403,  404,     401],
-  ["DELETE /api/projects/:namespace/:slug/secrets/:name",                   "admin",       ok,   ok,   403,   403,   403,     403,    403,  404,     401],
-  ["POST /api/projects/:namespace/:slug/secrets/:name/delete",              "admin",       ok,   ok,   403,   403,   403,     403,    403,  404,     401],
+  // Deploy secrets: admins, never agents. A member who isn't one is told so; anyone else gets 404.
+  ["PUT /api/projects/:namespace/:slug/secrets/:name",                      "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/secrets",                           "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
+  ["DELETE /api/projects/:namespace/:slug/secrets/:name",                   "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/secrets/:name/delete",              "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
   // Deleting and moving are for a project's direct owner; an org's project has none.
   ["DELETE /api/projects/:namespace/:slug",                                 "nobody",      404,  404,  404,   404,   404,     404,    403,  404,     404],
   ["POST /api/projects/:namespace/:slug/delete",                            "nobody",      404,  404,  404,   404,   404,     404,    403,  404,     404],
   ["POST /api/projects/:namespace/:slug/move",                              "nobody",      404,  404,  404,   404,   404,     404,    401,  404,     401],
-  // Webhooks: writers. Signed out gets 403 here, not 401.
-  ["POST /api/projects/:namespace/:slug/webhooks",                          "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     403],
-  ["POST /api/projects/:namespace/:slug/webhooks/:id/toggle",               "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     403],
-  ["POST /api/projects/:namespace/:slug/webhooks/:id/resume",               "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     403],
-  ["POST /api/projects/:namespace/:slug/webhooks/:id/regenerate-secret",    "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     403],
-  ["DELETE /api/projects/:namespace/:slug/webhooks/:id",                    "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     403],
-  ["POST /api/projects/:namespace/:slug/webhooks/:id/delete",               "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     403],
+  // Webhooks: writers, not agents. A member who can't write is told so; anyone else gets 404.
+  ["POST /api/projects/:namespace/:slug/webhooks",                          "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/toggle",               "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/resume",               "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/regenerate-secret",    "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["DELETE /api/projects/:namespace/:slug/webhooks/:id",                    "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/delete",               "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
   // Imports and syncs: write in the org that owns the namespace.
   ["POST /api/projects/:namespace/:slug/import",                            "write",       ok,   ok,   ok,    403,   403,     403,    401,  403,     401],
   ["POST /api/projects/:namespace/:slug/import/retry",                      "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],

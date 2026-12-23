@@ -350,7 +350,8 @@ describe("webhook management routes — project-id scoping (SA-1)", () => {
 
       const res = await regenerate({ "Content-Type": "application/json" });
 
-      expect(res.status).toBe(403);
+      // A stranger to this private project gets the missing-project 404 (SI-433).
+      expect(res.status).toBe(404);
       expect(regenerateWebhookSecret).not.toHaveBeenCalled();
       expect(recordAudit).not.toHaveBeenCalled();
     });

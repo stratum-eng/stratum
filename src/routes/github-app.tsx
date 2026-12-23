@@ -72,7 +72,7 @@ import {
   readConnection,
   saveConnection,
 } from "../storage/github-user-connections";
-import { getOrg, getOrgBySlug, getOrgMemberRole, listOrgsForUser } from "../storage/orgs";
+import { getOrg, getOrgBySlug, listOrgsForUser } from "../storage/orgs";
 import { getUser } from "../storage/users";
 import type { Env, User } from "../types";
 import {
@@ -88,6 +88,7 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger, type Logger } from "../utils/logger";
 import { rememberPostLoginRedirect } from "../utils/post-login-redirect";
 import { readJsonWithLimit } from "../utils/request-body";
+import { holdsOrgAdmin } from "./org-admin-access";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -127,12 +128,12 @@ async function orgAuthority(
   logger: Logger,
   record = false,
 ): Promise<OrgAuthority> {
-  const role = await getOrgMemberRole(c.env.DB, logger, orgId, userId);
-  if (!role.success || role.data !== "admin") return "no";
-  if (orgBlockedFor(c, orgId, record)) return "blocked";
+  // Fail closed: an org we could not read may have an allowlist that excludes this caller.
   const org = await getOrg(c.env.DB, logger, orgId);
-  // Fail closed: an allowlist we could not read may be one that excludes this caller.
   if (!org.success) return "no";
+  const admin = await holdsOrgAdmin(c.env.DB, logger, org.data, userId);
+  if (!admin.success || !admin.data) return "no";
+  if (orgBlockedFor(c, orgId, record)) return "blocked";
   return orgIpAllowsFor(c, orgId, org.data.ipAllowlist, record) ? "admin" : "ip_denied";
 }
 

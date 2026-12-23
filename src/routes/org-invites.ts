@@ -57,7 +57,7 @@ import {
   renewOrgInvite,
   withdrawOrgInvite,
 } from "../storage/org-invites";
-import { getOrg, getOrgBySlug, getOrgMemberRole, isOrgAdmin, type Org } from "../storage/orgs";
+import { getOrg, getOrgBySlug, getOrgMemberRole, type Org } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
 import { getUser, getUserByEmail } from "../storage/users";
 import type { Env } from "../types";
@@ -67,6 +67,7 @@ import { createLogger, type Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
 import { validateEmail } from "../utils/validation";
+import { holdsOrgAdmin } from "./org-admin-access";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -108,7 +109,7 @@ async function orgAdmin(c: {
   const orgResult = await getOrgBySlug(c.env.DB, logger, slug);
   if (!orgResult.success) return { ok: false, response: notFound("Org", slug) };
   const org = orgResult.data;
-  const admin = await isOrgAdmin(c.env.DB, logger, org.id, userId);
+  const admin = await holdsOrgAdmin(c.env.DB, logger, org, userId);
   if (!admin.success) return { ok: false, response: internalError("Could not check access") };
   if (!admin.data) {
     // Members learn the org exists already; outsiders get the same 404 as

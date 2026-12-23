@@ -149,7 +149,9 @@ member access until they are put on a team again. A refused removal changes
 nothing.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
-`/api/orgs/{slug}/teams` — add and remove a member (by user id, or by username
+`/api/orgs/{slug}/teams` by the org's admins: a member who isn't one gets
+`403` from those changes, and anyone else the same `404` as a missing org.
+Listing the org's teams (`GET /api/orgs/{slug}/teams`) is open to every member. Add and remove a member (by user id, or by username
 with `{ "username": "sam" }` and `DELETE /api/orgs/{slug}/members/by-username/sam`;
 an unknown username is `404 USER_NOT_FOUND`), change a member's role
 (`PATCH /api/orgs/{slug}/members/{uid}` with `{ "role": "admin" }`), create,
@@ -160,7 +162,8 @@ keeps at least one admin: making the last admin a member is refused with
 `409 LAST_ORG_ADMIN`, so make someone else an admin first. Only the owner can
 make themselves a member; another admin trying it gets
 `409 OWNER_CANNOT_BE_DEMOTED` (making the owner an admin again is open to any
-admin). In the browser, org
+admin). The owner keeps every admin power whatever role their membership
+shows, here and on every other org admin route. In the browser, org
 admins add people by username and change roles on `/orgs/{slug}/members`, linked from **Settings** under
 Organizations. See the
 [OpenAPI specification](../openapi.yml) for the exact routes and schemas.
@@ -183,9 +186,9 @@ body, is tested on its own.
 This month's AI review count and cost (in UTC), for the org and each of its
 projects, as the org's usage page shows them. A review that recorded no
 dollars, on a project's own key or a model with no price, is counted in
-`notPriced` rather than as free. Only members with the `admin` role can read it;
-the org's owner can read it only while they hold that role. Anyone else, a
-member included, gets the same `404` as a missing org.
+`notPriced` rather than as free. Only the org's admins, its owner always
+among them, can read it. Anyone else, a member included, gets the same `404`
+as a missing org.
 
 ## Default policy (org admins/owner)
 

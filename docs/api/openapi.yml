@@ -2026,6 +2026,11 @@ paths:
       description: |
         Requires project write access. The webhook `secret` is returned only on
         creation; receivers verify the `X-Stratum-Signature` header with it.
+        Every webhook route answers the same way to a caller who may not use
+        it: `401` signed out, `403` for a caller who can see the project but
+        not write to it (a reader, a signed-in visitor to a public project, or
+        an agent token), and for anyone else the same `404` as a missing
+        project.
       requestBody:
         required: true
         content:
@@ -2065,6 +2070,8 @@ paths:
                   webhook: { $ref: "#/components/schemas/Webhook" }
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2087,6 +2094,8 @@ paths:
                   webhooks:
                     type: array
                     items: { $ref: "#/components/schemas/Webhook" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2116,6 +2125,8 @@ paths:
                 properties:
                   deleted: { type: boolean }
                   id: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2146,6 +2157,8 @@ paths:
                   deliveries:
                     type: array
                     items: { $ref: "#/components/schemas/WebhookDelivery" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2178,6 +2191,8 @@ paths:
                 properties:
                   id: { type: string }
                   active: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2219,6 +2234,8 @@ paths:
                   active: { type: boolean }
         "302":
           description: Redirect back to the project's webhooks page (form post)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2260,6 +2277,8 @@ paths:
                   webhook: { $ref: "#/components/schemas/Webhook" }
             text/html:
               schema: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2282,6 +2301,8 @@ paths:
       responses:
         "302":
           description: Redirect back to the project's webhooks page
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -6747,8 +6768,8 @@ paths:
       summary: This month's AI review count and cost, for the org and each of its projects
       description: >-
         The figures the org usage page shows, for the calendar month so far in
-        UTC. Org admins only (members with the `admin` role); the org's owner
-        can read it only while they hold that role. An agent token counts as
+        UTC. Org admins only (members with the `admin` role, and the org's
+        owner whatever their role shows). An agent token counts as
         the user who owns the agent. Anyone else, a member included, gets the
         same `404` as for a missing org. A review that recorded no dollars is counted in `notPriced`, not
         as free.

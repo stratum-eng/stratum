@@ -97,6 +97,24 @@ export function refuseProjectAccess(
   return forbidden("Project access denied");
 }
 
+/**
+ * {@link refuseProjectAccess} for a signed-in person on a route that keeps a
+ * project's existence from callers who can't see it (SI-433): one who can read
+ * the project learns they lack the role (they can see it anyway); anyone else
+ * — a non-member of the owning org, a removed member — gets `hidden`, the same
+ * answer as a missing project.
+ */
+export async function refuseProjectAccessUnlessVisible(
+  db: D1Database,
+  project: ProjectEntry,
+  binding: CredentialBinding,
+  userId: string,
+  hidden: () => Response,
+): Promise<Response> {
+  if (!(await canReadProject(db, project, binding, userId))) return hidden();
+  return refuseProjectAccess(binding, project, hidden);
+}
+
 /** The words a read-only org member gets when they try to change a project (SI-281). */
 export const PROJECT_READ_ONLY_MESSAGE =
   "You can read this project but not change it. An org admin can add you to a team with write permission.";
