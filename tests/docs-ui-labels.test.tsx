@@ -156,6 +156,12 @@ function labelPatterns(label: string): RegExp[] {
   });
 }
 
+/** Whether one page's text shows every part of a label. */
+function shownOnOnePage(label: string, pages: readonly string[]): boolean {
+  const patterns = labelPatterns(label);
+  return pages.some((text) => patterns.every((pattern) => pattern.test(text)));
+}
+
 /** In-app paths a guide names in code spans: `/orgs/{slug}/settings`. */
 function guidePaths(doc: string): Array<{ doc: string; line: number; path: string }> {
   const out: Array<{ doc: string; line: number; path: string }> = [];
@@ -235,9 +241,10 @@ describe("the guides name only labels and paths the app has (SI-450)", () => {
   it("every UI label a guide names appears on a rendered page", async () => {
     const pages = renderAllPages().map((page) => visibleText(page.html));
     pages.push(...(await requestPageTexts()));
-    const text = pages.join("\n");
+    // One page must show every part of a label: "Settings → Agents" is a page
+    // and a section on it, not two words anywhere in the app.
     const missing = labels
-      .filter((label) => !labelPatterns(label.text).every((pattern) => pattern.test(text)))
+      .filter((label) => !shownOnOnePage(label.text, pages))
       .map(
         (label) =>
           `${label.doc}:${label.line}: the guide names **${label.text}**, but no rendered page shows it`,
@@ -286,6 +293,11 @@ describe("the label check itself", () => {
     expect(test("Refused on {org}", "Refused on Acme")).toBe(true);
     expect(test("Settings → Agents", "Settings … Agents")).toBe(true);
     expect(test("Settings → Agents", "Settings")).toBe(false);
+  });
+
+  it("needs every part of an arrow label on the same page", () => {
+    expect(shownOnOnePage("Settings → Agents", ["Settings", "Agents"])).toBe(false);
+    expect(shownOnOnePage("Settings → Agents", ["Settings and Agents", "x"])).toBe(true);
   });
 
   it("matches guide paths to routes", () => {
