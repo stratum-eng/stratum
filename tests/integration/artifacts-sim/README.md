@@ -1,16 +1,19 @@
-# Artifacts simulator suite (SI-412, SI-417)
+# Artifacts simulator suite (SI-412, SI-417, SI-418)
 
 Tests the native read and diff code against Cloudflare's local Artifacts
 simulator instead of our hand-written fake
 (`tests/helpers/fake-artifacts-namespace.ts`). SI-412 was the first part of
-SI-350 (diffs); SI-417 is the second (read paths, refs and disposal).
+SI-350 (diffs); SI-417 is the second (read paths, refs and disposal); SI-418
+adds repo tokens and keeps the fake on production's side where the simulator
+differs (see the table at the end).
 
 ```sh
 npm run test:artifacts-sim
 ```
 
-Runs in about 27 seconds: each file starts its own simulator, and most of the
-time is the simulator's local git backend, which takes 50 to 150 ms per read.
+Runs in about 30 seconds: each file starts its own simulator (about 2
+seconds), and most of the time is the simulator's local git backend, which
+takes 50 to 150 ms per read.
 It needs `git` on the PATH. It makes no network calls beyond 127.0.0.1 and
 needs no Cloudflare credentials. It is not part of `npm test`,
 `npm run test:integration` or CI: its files end in `.sim.ts`, and the root
@@ -96,6 +99,27 @@ at `main` instead of the requested branch fails the absent and over-the-limit
 policy cases; dropping `toArtifactsRef` from `readRepoViewNative` fails the
 three ref-form cases; not disposing in `readNatively` fails the handle count.
 
+`tokens.sim.ts` (SI-418) covers repo tokens:
+
+- A read token clones with real `git`; once `revokeToken` revokes it, the next
+  clone is refused, and a fresh token clones again.
+- One scenario runs against the simulator and against the fake
+  (`tests/helpers/fake-artifacts-namespace.ts`), and the two answers must be
+  equal, call for call: the token format and the fields `createToken` answers,
+  the expiry, a read token fetching (HTTP Basic and Bearer) and refused a push
+  (403), a write token pushing, another repo's token and no token refused
+  (401), the TTL limits (`INVALID_TTL` below 60 or above 31,536,000 seconds),
+  `revokeToken` by plaintext and by id (true, then false once revoked, false
+  for an unknown id or another repo's token, `INVALID_INPUT` for an empty
+  argument), git refusing each revoked token, and `listTokens` states. Git
+  requests are compared by the HTTP status of the ref advertisement
+  (`info/refs`), where both refuse a token. The simulator's own answers are
+  also asserted, so a change in the simulator shows up as itself.
+
+The simulator enforces revocation, scope and the repository a token belongs
+to, so tokens are not a simulator-versus-production difference; the fake did
+differ (see row 14 of the table below).
+
 ## How the simulator is run
 
 `simulator.ts` starts Miniflare in the test process with one Worker bound to a
@@ -126,7 +150,48 @@ dependency, so upgrading wrangler upgrades the simulator.
 
 ## Where the simulator differs from production
 
-### What SI-412 hits
+Three behaviours exist for each binding call: production's, the simulator's,
+and our fake's (`tests/helpers/fake-artifacts-namespace.ts`), which most
+Artifacts tests in the main suite run against. Where the simulator differs
+from production, the fake follows production. Each row below has one test in
+`tests/artifacts-fake-production-behaviour.test.ts`, under the same number,
+that fails if the fake takes the simulator's behaviour; keep the table and
+that file listing the same items.
+
+Sources: "SDK notes" are the Artifacts SDK authors' notes of Dec 8 2026,
+quoted in SI-350; "binding docs" is Cloudflare's Artifacts Workers binding
+reference as of the 2026-12-17 SDK release; "workers-types" is `ArtifactsRepo`
+in `@cloudflare/workers-types` 5.20261211.1; SI-356 is the reason
+`toArtifactsRef` (`src/storage/native-reads.ts`) exists.
+
+| # | Item | Simulator | Production (source) | Fake before SI-418 |
+| --- | --- | --- | --- | --- |
+| 1 | `HEAD` as a ref | `log`, `readFile` resolve it | not found (SDK notes; SI-356; `src/types.ts` for the tree listing). An omitted ref reads the default branch | resolved it |
+| 2 | `refs/heads/<name>` | resolved | not found; the short name resolves (SDK notes; SI-356) | resolved it |
+| 3 | `refs/tags/<name>`, bare tag names | both resolved | `refs/tags/...` not found (SI-356); a bare tag name resolves (binding docs, "branch, tag, or commit") | resolved both; an annotated tag name gave an empty log |
+| 4 | `listRefs` | missing (SI-348) | present: sorted, paged, `peeledHash` for annotated tags (`src/types.ts`, binding docs) | missing |
+| 5 | Recursive tree listing (`readTree(opts)`) | missing (SI-349) | present (binding docs, `src/types.ts`) | answered `null`, so readers walked |
+| 6 | `readTree` with a commit hash | rejected | the commit's root tree; a blob or tag throws `INVALID_INPUT` (SDK notes, binding docs) | root tree; a blob gave `null`, a tag its tree |
+| 7 | `readCommit` of a tree or blob | throws `INTERNAL_ERROR` | `null` (SDK notes, binding docs) | `null` |
+| 8 | `log({ limit: 0 })` | throws `Invalid limit` | accepted (SDK notes); what it answers is not established, the fake answers `[]` | `[]` |
+| 9 | Remote URL | `http://127.0.0.1:<port>/git/<ns>/<repo>.git` | `https://<account>.artifacts.cloudflare.net/git/<ns>/<repo>.git` (git protocol docs, workers-types) | production form |
+| 10 | Annotated tag object | `readCommit` throws `INTERNAL_ERROR`, `readBlob` gives `null` | `readCommit` and `readBlob` give `null`, `readTree` throws `INVALID_INPUT` (binding docs) | `readCommit` gave the tagged commit |
+| 11 | Short commit hash | not found | not established; the fake keeps the simulator's answer on purpose | not found |
+| 12 | `log` first parents, `offset`, limit cap | first parents; `offset` past the end gives `[]`; caps `limit` at 1,000 | the same (binding docs, workers-types) | ignored `offset` |
+| 13 | Disposal | stubs reach Node without `Symbol.dispose` | handles are disposable RPC stubs, and a disposed stub refuses calls (`src/types.ts`, workers-types, Workers RPC docs) | not disposable |
+| 14 | Tokens | as production (see `tokens.sim.ts`) | `art_v2_x_<40 hex>?expires=`, read or write scope, Basic or Bearer, TTL 60 to 31,536,000 s (default 86,400), `revokeToken`, `listTokens`, ISO `expiresAt` (git protocol and authentication docs, workers-types) | `art_v1_`, scope and TTL ignored, one hour, no revocation or expiry, numeric `expiresAt` |
+| 15 | Missing objects and repos | `null`; `get` throws `NOT_FOUND` | the same (`src/types.ts`, workers-types); wording not established | `null`; `get` threw without a code |
+
+Rows that are not binding behaviour, and so have no fake test: where the code
+runs (Node, not workerd), speed, and what is not exercised; see below.
+
+`src/types.ts` declares `createToken`'s `expiresAt` as a number, while
+workers-types and the simulator answer an ISO string; nothing in `src` reads
+it. It also does not declare `revokeToken` or `listTokens`, which nothing in
+`src` calls.
+
+### Details and adaptations
+
 
 - **Remote URLs.** The simulator's remotes are
   `http://127.0.0.1:<port>/git/<namespace>/<repo>.git`. Production's are
@@ -148,22 +213,21 @@ dependency, so upgrading wrangler upgrades the simulator.
     tokens unchanged, so it really clones over git smart HTTP. Production
     clones over HTTPS. The Artifacts operation meter (`fetchArtifactsGit`)
     does not count these clones, because the host is not an Artifacts host.
-- **Tokens.** Simulator tokens look like `art_v2_...?expires=...`. Our code
+- **Tokens.** Simulator tokens look like `art_v2_x_<40 hex>?expires=<unix>`,
+  the format Cloudflare's git protocol docs give for production. Our code
   only uses the part before `?` (HTTP Basic password), as in production. The
   simulator does enforce tokens: a push or `ls-remote` without a token, or
-  with another repo's token, is refused, and a `read` token cannot push.
-  Production's token format and limits were not compared.
+  with another repo's token, is refused, a `read` token cannot push, and a
+  revoked token is refused (`tokens.sim.ts`).
 - **Where the code runs.** The code under test runs in Node, not in a workerd
   isolate, so the 128 MB isolate limit and Workers' outbound `fetch` rules are
   not simulated. Calls to the binding cross Miniflare's Node-to-workerd proxy
   instead of a Worker binding.
 - **Missing objects and repos.** `readCommit`, `readTree` and `readBlob`
   return `null` for an object the store lacks, as our types expect. `get` on a
-  repo that does not exist throws `Repository not found`. `fork` onto a name
-  that exists throws `repo already exists`. Production's wording was not
-  compared.
-
-### What SI-417 hits
+  repo that does not exist throws `Repository not found` (code `NOT_FOUND`).
+  `fork` onto a name that exists throws `repo already exists`. Production's
+  codes are in `@cloudflare/workers-types`; its wording was not compared.
 
 - **Ref forms.** The simulator's `log` and `readFile` resolve `HEAD`,
   `refs/heads/<name>`, `refs/tags/<name>` and bare tag names themselves.
@@ -174,8 +238,8 @@ dependency, so upgrading wrangler upgrades the simulator.
     answers `null` for `HEAD` and any `refs/...` ref, as production does. One
     case checks both halves: the simulator itself resolves `refs/heads/main`,
     and the production-shaped binding does not. Bare tag names are passed
-    through; whether production reads them was not established, and the
-    suite reads them as the simulator does.
+    through: Cloudflare's binding docs say `log` and `readFile` take a
+    "branch, tag, or commit".
 - **`listRefs`.** The simulator has no `listRefs` (SI-348), so without help
   every native branch and tag listing, and `toArtifactsRef` for
   `refs/tags/<name>`, would fall back to the git handshake or leave the ref
@@ -193,7 +257,8 @@ dependency, so upgrading wrangler upgrades the simulator.
   `readBlob` on a tag object answers `null`. So `resolveTagDetailsNative`
   never resolves an annotated tag here: `resolveOneTag`'s throw is caught and
   the tag is left out, which is how the listing code treats a tag it cannot
-  read. Production's answer for a tag object was not compared.
+  read. Cloudflare's binding docs give production's answer: `readCommit` is
+  `null` for a tag, tree or blob.
   - Adaptation: the native tag listing is given an HTTP client that sends a
     clone of the production-form remote to the simulator (same repo, same
     path), so the listing's own clone step runs for real and stores the tag
@@ -232,5 +297,6 @@ dependency, so upgrading wrangler upgrades the simulator.
 - **Not exercised.** `import`, event subscriptions, jurisdictions, and
   namespace limits.
 
-No production-only binding call was needed beyond `listRefs` above: the fake
-is not used anywhere in this suite.
+No production-only binding call was needed beyond `listRefs` above. The fake
+is used in this suite only by `tokens.sim.ts`, to compare its token answers
+with the simulator's.
