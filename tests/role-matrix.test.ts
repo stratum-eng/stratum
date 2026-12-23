@@ -26,9 +26,9 @@
  *   signedOut no credential
  *
  * Two more callers are checked on every row and have no column: a user
- * deactivated by SCIM gets 401 for the API token they held (a page's form
- * answers it as signed out), and their old session cookie is answered as
- * signed out, since deactivating deletes it.
+ * deactivated by SCIM gets 401 for the API token they held, sent as a bearer
+ * token on every row, form routes included, and their old session cookie is
+ * answered as signed out, since deactivating deletes it.
  *
  * People call the JSON routes with an API token and the form routes with a
  * browser session. Every call runs against a fresh copy of the same data. A
@@ -282,11 +282,9 @@ const MATRIX: Row[] = [
 
 /** Routes in scope left out of the matrix, each with its reason. */
 const EXCLUDED: Record<string, string> = {
-  // Creates a project, so the org it acts on comes from the body's namespace,
-  // not the path; tests/import-org-namespace.test.ts runs it as an org admin,
-  // a write member, a read-only member, a non-member and in a missing org.
+  // Creates a project, so the org it acts on comes from the body, not the path.
   "POST /api/projects":
-    "Its org comes from the body's namespace; covered by tests/import-org-namespace.test.ts",
+    "Its org comes from the body; checked by the test after the matrix in this file",
 };
 
 /**
@@ -590,7 +588,9 @@ async function call(
   const bySession =
     who === "removedSession" ||
     who === "disabledSession" ||
-    ((options.session === true || options.page === true) && credential?.cookie !== undefined);
+    (who !== "disabledToken" &&
+      (options.session === true || options.page === true) &&
+      credential?.cookie !== undefined);
   if (who !== "signedOut" && credential !== undefined) {
     if (bySession) headers.Cookie = credential.cookie ?? "";
     else headers.Authorization = `Bearer ${credential.token}`;
@@ -678,7 +678,7 @@ function rootRoutes(): string[] {
 }
 
 const IN_SCOPE =
-  /^\S+ \/(api\/orgs\/:slug\/|orgs\/:slug\/|api\/projects(\/|$)|api\/workspaces\/|api\/changes\/|api\/agent-reviews\/)/;
+  /^\S+ \/(api\/orgs\/:slug(\/|$)|orgs\/:slug(\/|$)|api\/projects(\/|$)|api\/workspaces(\/|$)|api\/changes(\/|$)|api\/agent-reviews(\/|$))/;
 
 const LETS_IN: Record<string, Column[]> = {
   admin: ["owner", "admin"],
@@ -732,7 +732,7 @@ describe("the role matrix", () => {
       if (expected.get(column) !== ok) refused.push([column, expected.get(column) as Cell]);
     }
     refused.push(["removedSession", options.removedSession ?? (expected.get("removed") as Cell)]);
-    refused.push(["disabledToken", page ? (expected.get("signedOut") as Cell) : 401]);
+    refused.push(["disabledToken", 401]);
     refused.push(["disabledSession", expected.get("signedOut") as Cell]);
 
     const refusals = new Set<string>();
@@ -759,6 +759,42 @@ describe("the role matrix", () => {
       if (res.status === 401 || res.status === 403 || refusals.has(print)) {
         failures.push(`${who}: expected to be let in, got ${print}`);
       }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  // POST /api/projects has no row because its org comes from the body; these
+  // are the same checks with the org named there.
+  it("POST /api/projects with the org in the body", async () => {
+    const body = { name: "made-here", org: "acme" };
+    const refused: [Who, number][] = [
+      ["outsider", 403],
+      ["reader", 403],
+      ["removed", 403],
+      ["removedSession", 403],
+      ["otherOrg", 403],
+      ["agent", 401],
+      ["disabledToken", 401],
+      ["signedOut", 401],
+    ];
+    const failures: string[] = [];
+    for (const [who, status] of refused) {
+      reset();
+      const before = snapshot();
+      const res = await call(who, "POST", "/api/projects", { body });
+      if (res.status !== status)
+        failures.push(`${who}: expected ${status}, got ${await fingerprint(res)}`);
+      const after = snapshot();
+      if (after !== before)
+        failures.push(`${who}: refused, but changed ${changedTables(before, after)}`);
+    }
+    // Let in means not refused, as on the matrix rows: with no repository
+    // storage in this fixture, creating the repository then fails with a 500.
+    for (const who of ["owner", "admin", "writer"] as const) {
+      reset();
+      const res = await call(who, "POST", "/api/projects", { body });
+      if (res.status === 401 || res.status === 403)
+        failures.push(`${who}: expected to be let in, got ${await fingerprint(res)}`);
     }
     expect(failures).toEqual([]);
   });
