@@ -3007,7 +3007,7 @@ app.post("/changes/:id/github-pr/ready", async (c) => {
   // safe whatever the first call got as far as. The app's token is resolved
   // first all the same: it is also the check that this project may act on
   // the repository at all.
-  let author = await resolvePrAuthor(c.env, userId, logger);
+  let author = await resolvePrAuthor(c.env, userId, logger, { waitUntil: getWaitUntil(c) });
   let marked =
     author.kind === "user"
       ? await new GitHubClient(author.token, logger, { personal: true }).markPRReady(
@@ -3949,7 +3949,9 @@ async function promoteToGitHub(
   // An agent promoting acts for its owner, the person answerable for it: the
   // pull request is theirs, and GitHub then stops them approving it themselves.
   const prStarted = Date.now();
-  let author = await resolvePrAuthor(c.env, userId ?? agentOwnerId, logger);
+  let author = await resolvePrAuthor(c.env, userId ?? agentOwnerId, logger, {
+    waitUntil: getWaitUntil(c),
+  });
 
   // An open pull request already on the change's branch (GitHub refuses a
   // second one) is adopted only if Stratum opened it: as its GitHub App, as

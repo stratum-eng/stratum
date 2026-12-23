@@ -29,14 +29,19 @@ export interface ConnectionTokens {
 }
 
 /**
- * A connection a write has just removed, as it was stored: its access token is
+ * A connection a write has just removed, as it was stored: its tokens are
  * still ciphertext. Every statement that removes connections reads them back
  * with `RETURNING`, in the statement that deletes them, so the token to revoke
- * is in hand once the write commits and the row is gone (SI-441).
+ * is in hand once the write commits and the row is gone (SI-441). The GitHub
+ * account, the refresh token and the access token's expiry come with it, so
+ * the whole authorization can be revoked where that is safe (SI-443).
  */
 export interface DroppedConnection {
   userId: string;
+  githubUserId: string;
   encryptedAccessToken: string;
+  encryptedRefreshToken: string | null;
+  accessExpiresAt: number | null;
 }
 
 /**
@@ -48,7 +53,8 @@ export interface DroppedConnection {
 export type DroppedConnectionsHandler = (dropped: DroppedConnection[]) => Promise<void>;
 
 /** The columns a removing statement reads back. */
-const RETURNING_DROPPED = "RETURNING user_id, access_token";
+const RETURNING_DROPPED =
+  "RETURNING user_id, github_user_id, access_token, refresh_token, access_expires_at";
 
 /**
  * The connections a removing statement read back.
@@ -57,9 +63,20 @@ const RETURNING_DROPPED = "RETURNING user_id, access_token";
  * @returns One entry per removed row
  */
 function droppedRows(rows: unknown[] | undefined): DroppedConnection[] {
-  return ((rows ?? []) as Array<{ user_id: string; access_token: string }>).map((row) => ({
+  return (
+    (rows ?? []) as Array<{
+      user_id: string;
+      github_user_id: string;
+      access_token: string;
+      refresh_token: string | null;
+      access_expires_at: number | null;
+    }>
+  ).map((row) => ({
     userId: row.user_id,
+    githubUserId: row.github_user_id,
     encryptedAccessToken: row.access_token,
+    encryptedRefreshToken: row.refresh_token ?? null,
+    accessExpiresAt: row.access_expires_at ?? null,
   }));
 }
 
@@ -88,33 +105,106 @@ async function handOver(
   }
 }
 
+/** A removed connection with its tokens decrypted, for the revocation that follows. */
+export interface DecryptedDroppedConnection {
+  githubUserId: string;
+  accessToken: string;
+  /** Absent when none was stored, or when it no longer decrypts. */
+  refreshToken?: string;
+  accessExpiresAt?: number;
+}
+
 /**
- * The access tokens of removed connections, decrypted for revocation. One that
- * no longer decrypts (the secret was rotated) is left out and counted in a log
- * line that names no token.
+ * The tokens of removed connections, decrypted for revocation. One whose access
+ * token no longer decrypts (the secret was rotated) is left out and counted in
+ * a log line that names no token; a refresh token that no longer decrypts is
+ * simply left off, since the access token alone can still be revoked.
  *
  * @param dropped - What a write removed
  * @param secret - `GITHUB_USER_TOKEN_SECRET`
  * @param logger - Request logger
- * @returns The tokens that decrypted
+ * @returns The connections whose access token decrypted
  */
 export async function decryptDroppedTokens(
   dropped: DroppedConnection[],
   secret: string,
   logger: Logger,
-): Promise<string[]> {
-  const tokens: string[] = [];
+): Promise<DecryptedDroppedConnection[]> {
+  const decrypted: DecryptedDroppedConnection[] = [];
   for (const connection of dropped) {
-    const token = await decryptToken(connection.encryptedAccessToken, secret, CONNECTION_SALT);
-    if (token === null) {
+    const accessToken = await decryptToken(
+      connection.encryptedAccessToken,
+      secret,
+      CONNECTION_SALT,
+    );
+    if (accessToken === null) {
       logger.warn("A removed GitHub connection does not decrypt; its token cannot be revoked", {
         userId: connection.userId,
       });
       continue;
     }
-    tokens.push(token);
+    const refreshToken =
+      connection.encryptedRefreshToken !== null
+        ? await decryptToken(connection.encryptedRefreshToken, secret, CONNECTION_SALT)
+        : null;
+    decrypted.push({
+      githubUserId: connection.githubUserId,
+      accessToken,
+      ...(refreshToken !== null ? { refreshToken } : {}),
+      ...(connection.accessExpiresAt !== null
+        ? { accessExpiresAt: connection.accessExpiresAt }
+        : {}),
+    });
   }
-  return tokens;
+  return decrypted;
+}
+
+/** GitHub ids asked about per statement, well under D1's limit on bound values. */
+const GITHUB_IDS_PER_QUERY = 50;
+
+/**
+ * Which of these GitHub accounts a stored connection still holds a token for.
+ * Revoking a GitHub account's whole authorization ends every token of it,
+ * including one another connection still uses, so a removed connection's
+ * grant is only revoked when this names nobody (SI-443).
+ *
+ * @param db - D1 database
+ * @param githubUserIds - GitHub user ids, as strings; repeats are fine
+ * @param logger - Request logger
+ * @returns The ids that still have a connection, or an error when D1 could not
+ *   be asked, which the caller must read as "maybe all of them"
+ */
+export async function githubUsersWithConnections(
+  db: D1Database,
+  githubUserIds: readonly string[],
+  logger: Logger,
+): Promise<Result<Set<string>, AppError>> {
+  const wanted = [...new Set(githubUserIds)];
+  const held = new Set<string>();
+  try {
+    for (let start = 0; start < wanted.length; start += GITHUB_IDS_PER_QUERY) {
+      const chunk = wanted.slice(start, start + GITHUB_IDS_PER_QUERY);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = await db
+        .prepare(
+          `SELECT DISTINCT github_user_id FROM github_user_connections
+           WHERE github_user_id IN (${placeholders})`,
+        )
+        .bind(...chunk)
+        .all<{ github_user_id: string }>();
+      for (const row of rows.results ?? []) held.add(row.github_user_id);
+    }
+    return ok(held);
+  } catch (error) {
+    logger.error(
+      "Failed to check for other GitHub connections of the same GitHub accounts",
+      undefined,
+      {
+        error: reason(error),
+      },
+    );
+    return err(storageError("Failed to check for other GitHub connections"));
+  }
 }
 
 /**
@@ -645,8 +735,9 @@ export async function deleteConnection(
 
 /**
  * Removes every connection made by one GitHub account, when GitHub reports that
- * the account revoked its authorization of the app. Nothing is revoked here:
- * GitHub has already invalidated every token of that authorization.
+ * the account's authorization of the app was revoked (by the person, or by
+ * Stratum revoking a dropped connection's grant, SI-443). Nothing is revoked
+ * here: GitHub has already invalidated every token of that authorization.
  *
  * @param db - D1 database
  * @param githubUserId - The GitHub user id, as a string

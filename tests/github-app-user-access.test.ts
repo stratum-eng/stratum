@@ -7,6 +7,8 @@ import {
   githubAppCallbackUrl,
   githubAppOAuthConfig,
   refreshGitHubAppUserTokens,
+  revokeGitHubAppUserAuthorization,
+  revokeGitHubAppUserGrant,
   revokeGitHubAppUserToken,
 } from "../src/github/user-access";
 import {
@@ -438,6 +440,109 @@ describe("revokeGitHubAppUserToken", () => {
       );
     }
     expect(recorded.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("revokeGitHubAppUserGrant (SI-443)", () => {
+  it("asks GitHub to delete the whole authorization with the app's credentials and the token", async () => {
+    let sent: { authorization: string | null; body: unknown; contentType: string | null } | null =
+      null;
+    answerWith((_url, init) => {
+      const headers = new Headers(init?.headers);
+      sent = {
+        authorization: headers.get("Authorization"),
+        contentType: headers.get("Content-Type"),
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(null, { status: 204 });
+    });
+
+    await expect(revokeGitHubAppUserGrant(CONFIG, TOKEN, logger)).resolves.toBe("revoked");
+    expect(requests).toEqual(["DELETE /applications/Iv1.unit/grant"]);
+    expect(sent).toEqual({
+      authorization: `Basic ${btoa("Iv1.unit:unit-secret")}`,
+      contentType: "application/json",
+      body: { access_token: TOKEN },
+    });
+  });
+
+  it("counts a 404 or 422 as an authorization already gone", async () => {
+    const recorded = { ...logger, info: vi.fn(), warn: vi.fn() };
+    for (const status of [404, 422]) {
+      answerWith(() => json({ message: "Not Found" }, status));
+      await expect(revokeGitHubAppUserGrant(CONFIG, TOKEN, recorded)).resolves.toBe(
+        "already_invalid",
+      );
+      expect(recorded.info).toHaveBeenLastCalledWith(
+        "GitHub reports a user authorization already gone",
+        { status },
+      );
+    }
+    expect(recorded.warn).not.toHaveBeenCalled();
+  });
+
+  it("reports any other answer, or no answer, as failed and never throws", async () => {
+    const recorded = { ...logger, info: vi.fn(), warn: vi.fn() };
+    answerWith(() => json({ message: "Server Error" }, 500));
+    await expect(revokeGitHubAppUserGrant(CONFIG, TOKEN, recorded)).resolves.toBe("failed");
+    expect(recorded.warn).toHaveBeenLastCalledWith("GitHub did not revoke a user authorization", {
+      status: 500,
+    });
+
+    answerWith(() => {
+      throw new TypeError("network down");
+    });
+    await expect(revokeGitHubAppUserGrant(CONFIG, TOKEN, recorded)).resolves.toBe("failed");
+    expect(recorded.warn).toHaveBeenLastCalledWith(
+      "Could not ask GitHub to revoke a user authorization",
+      { error: "network down" },
+    );
+    expect(JSON.stringify(recorded.warn.mock.calls)).not.toContain(TOKEN);
+    expect(JSON.stringify(recorded.warn.mock.calls)).not.toContain(CONFIG.clientSecret);
+  });
+});
+
+describe("revokeGitHubAppUserAuthorization (SI-443)", () => {
+  it("revokes the grant and nothing else when GitHub accepts it", async () => {
+    answerWith(() => new Response(null, { status: 204 }));
+    await revokeGitHubAppUserAuthorization(CONFIG, TOKEN, logger, "grant");
+    expect(requests).toEqual(["DELETE /applications/Iv1.unit/grant"]);
+  });
+
+  it("takes an authorization GitHub calls already gone as done, with no second call", async () => {
+    for (const status of [404, 422]) {
+      requests.length = 0;
+      answerWith(() => json({ message: "Not Found" }, status));
+      await revokeGitHubAppUserAuthorization(CONFIG, TOKEN, logger, "grant");
+      expect(requests).toEqual(["DELETE /applications/Iv1.unit/grant"]);
+    }
+  });
+
+  it("falls back to revoking the access token when the grant revoke fails", async () => {
+    for (const failure of [500, "network"] as const) {
+      requests.length = 0;
+      const tokenBodies: unknown[] = [];
+      answerWith((url, init) => {
+        if (url.pathname.endsWith("/grant")) {
+          if (failure === "network") throw new TypeError("network down");
+          return json({ message: "Server Error" }, failure);
+        }
+        tokenBodies.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      });
+      await revokeGitHubAppUserAuthorization(CONFIG, TOKEN, logger, "grant");
+      expect(requests).toEqual([
+        "DELETE /applications/Iv1.unit/grant",
+        "DELETE /applications/Iv1.unit/token",
+      ]);
+      expect(tokenBodies).toEqual([{ access_token: TOKEN }]);
+    }
+  });
+
+  it("revokes only the access token when told to", async () => {
+    answerWith(() => new Response(null, { status: 204 }));
+    await revokeGitHubAppUserAuthorization(CONFIG, TOKEN, logger, "token");
+    expect(requests).toEqual(["DELETE /applications/Iv1.unit/token"]);
   });
 });
 

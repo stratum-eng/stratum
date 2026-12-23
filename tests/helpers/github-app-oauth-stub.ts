@@ -2,7 +2,7 @@
  * A scripted GitHub for the app's user-to-server OAuth (#442), installed over
  * `globalThis.fetch`. It answers the five calls linking makes — the code
  * exchange, `GET /user`, `GET /user/installations`, `GET
- * /user/memberships/orgs`, and the token revocation — from what a test
+ * /user/memberships/orgs`, and the token and grant revocations — from what a test
  * says a person can reach on GitHub at that moment, and records every request
  * so a test can assert on what was (and was not) asked.
  *
@@ -42,8 +42,17 @@ export interface GitHubStub {
   calls: RecordedCall[];
   /** Every user token the stub has minted, in order. */
   tokens: string[];
-  /** Tokens the app asked GitHub to revoke. */
+  /**
+   * Access tokens GitHub invalidated at the app's request: the one a token
+   * revocation named, or every live one of the user a grant revocation named.
+   */
   revoked: string[];
+  /** The GitHub user ids whose whole authorization the app revoked (SI-443). */
+  grantsRevoked: number[];
+  /** When set, both revocation endpoints answer with this status instead. */
+  revokeAnswer?: number;
+  /** When set, both revocation endpoints wait for it before answering. */
+  revokeGate?: Promise<void>;
   /** API paths (prefix match) that answer with this status instead. */
   outages: Map<string, number>;
   /** When set, the code exchange answers with this instead of minting a token. */
@@ -107,6 +116,7 @@ export function stubGitHub(options: { pageSize?: number; expiring?: boolean } = 
     tokens: [],
     refreshTokens: [],
     revoked: [],
+    grantsRevoked: [],
     outages: new Map(),
     approve(persona) {
       minted += 1;
@@ -149,21 +159,53 @@ export function stubGitHub(options: { pageSize?: number; expiring?: boolean } = 
     return issue(persona);
   }
 
-  function api(method: string, url: URL, authorization: string | null, body: string | null) {
-    const revoke = /^\/applications\/([^/]+)\/token$/.exec(url.pathname);
-    if (method === "DELETE" && revoke) {
-      const expected = `Basic ${btoa(`${STUB_CLIENT_ID}:${STUB_CLIENT_SECRET}`)}`;
-      if (authorization !== expected) return json({ message: "Bad credentials" }, 401);
-      const sent = JSON.parse(body ?? "{}") as Record<string, unknown>;
-      if (typeof sent.access_token !== "string" || !live.has(sent.access_token)) {
-        return json({ message: "Not Found" }, 404);
-      }
-      live.delete(sent.access_token);
+  /** Invalidates one access token and the refresh token issued beside it. */
+  function invalidate(access: string): void {
+    live.delete(access);
+    for (const [refresh, entry] of refreshable) {
+      if (entry.access === access) refreshable.delete(refresh);
+    }
+    stub.revoked.push(access);
+  }
+
+  async function revocation(
+    kind: "token" | "grant",
+    authorization: string | null,
+    body: string | null,
+  ): Promise<Response> {
+    if (stub.revokeGate) await stub.revokeGate;
+    if (stub.revokeAnswer !== undefined) return json({ message: "x" }, stub.revokeAnswer);
+    const expected = `Basic ${btoa(`${STUB_CLIENT_ID}:${STUB_CLIENT_SECRET}`)}`;
+    if (authorization !== expected) return json({ message: "Bad credentials" }, 401);
+    const sent = JSON.parse(body ?? "{}") as Record<string, unknown>;
+    const persona = typeof sent.access_token === "string" ? live.get(sent.access_token) : undefined;
+    // GitHub names the authorization by a valid access token of it; one it no
+    // longer honours names nothing.
+    if (!persona || typeof sent.access_token !== "string") {
+      return json({ message: "Not Found" }, 404);
+    }
+    if (kind === "token") {
+      invalidate(sent.access_token);
+    } else {
+      // Every token of this app for that user, refresh tokens included.
+      for (const [access, owner] of [...live]) if (owner.id === persona.id) invalidate(access);
       for (const [refresh, entry] of refreshable) {
-        if (entry.access === sent.access_token) refreshable.delete(refresh);
+        if (entry.persona.id === persona.id) refreshable.delete(refresh);
       }
-      stub.revoked.push(sent.access_token);
-      return new Response(null, { status: 204 });
+      stub.grantsRevoked.push(persona.id);
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  function api(
+    method: string,
+    url: URL,
+    authorization: string | null,
+    body: string | null,
+  ): Response | Promise<Response> {
+    const revoke = /^\/applications\/([^/]+)\/(token|grant)$/.exec(url.pathname);
+    if (method === "DELETE" && revoke) {
+      return revocation(revoke[2] === "grant" ? "grant" : "token", authorization, body);
     }
 
     const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
