@@ -53,15 +53,18 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   push — it never describes your own authentication.)
 - `404`s likewise usually carry no code — `{"error": "..."}` only — and an
   unauthorized private project is deliberately indistinguishable from a
-  missing one. There is no `PROJECT_NOT_FOUND` code; where a code does
-  appear on a 404 it is the generic `NOT_FOUND`.
+  missing one. There is no `PROJECT_NOT_FOUND` code. Where a code does appear
+  on a 404 it is the generic `NOT_FOUND`, or one of the few listed below that
+  name what is missing (such as `USER_NOT_FOUND` or `ORG_NOT_FOUND`).
 - Rate limiting carries **no machine-readable code**: a `429` has
   `{"error": "Too many requests"}` plus `Retry-After`, `X-RateLimit-Limit`,
   and `X-RateLimit-Remaining` headers. Limits are per minute and approximate: on
   Stratum's hosted service each Cloudflare location counts separately, and a
   successful response reports only `X-RateLimit-Limit`, not how much of it is
   left. Back off on `429` and honour `Retry-After` rather than pacing against
-  a remaining count
+  a remaining count. A few endpoints' own limits do carry a code, and are
+  listed below: `RATE_LIMITED` (agent signup emails), `EXPORT_RATE_LIMITED`,
+  `ORG_INVITE_LIMIT` and `RESEND_TOO_SOON`
 - `INVALID_BODY` — `400`; an endpoint that takes a JSON body got one that is
   empty or is not valid JSON. Most endpoints that read fields from an object
   answer the same for a body that is `null`, an array, a string, a number or a
@@ -109,7 +112,7 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `RESYNC_DIVERGED` — `409`; a break-glass resync found that the project's
   default branch and the branch on GitHub have diverged. The body carries
   `projectSha` and `upstreamSha`. Nothing was changed. The other `RESYNC_*`
-  codes are listed with the
+  codes are under [Break-glass resync](#break-glass-resync) below, and with the
   [endpoint](/reference/endpoints/#resync-from-github-break-glass)
 - `CSRF` — `403`; a `POST`/`PUT`/`PATCH`/`DELETE` arrived with an `Origin` or
   `Referer` that is missing, malformed, or names a different host. Enforced for
@@ -163,6 +166,78 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `IP_ALLOWLIST_SELF_LOCKOUT` — `409`; `PUT /api/orgs/{slug}/security` would save
   an IP allowlist that excludes the caller's own address. Resend with
   `"allowSelfLockout": true` to save it anyway
+- `SECOND_FACTOR_REQUIRED` — `403`; an organization requires a second factor
+  (a passkey) and the session did not sign in with one. Returned on that
+  org's resources, and when an API token, an agent or a workspace remote
+  credential created from such a session could reach the org. The body carries `org` and `enroll`, the
+  page to add a passkey at. A browser page load gets the HTML page instead
+- `ADMIN_SECOND_FACTOR_REQUIRED` — `409`; `PUT /api/orgs/{slug}/security` was
+  asked to require a second factor by an admin who has no passkey yet.
+  Register one for your own account first
+- `ORG_ACCESS_LOOKUP_FAILED` — `503`; the check of an organization's IP
+  allowlist or token lifetime could not read the caller's access to the org.
+  Nothing was done; retry
+- `DOMAIN_VERIFICATION_FAILED` — `400`;
+  `POST /api/orgs/{slug}/sso/verify-domains` did not find the expected TXT
+  record on every domain. `failedDomains` lists the ones that failed
+- `USER_NOT_FOUND` — `404`; an organization member endpoint named a username
+  no account has
+- `NOT_ORG_ADMIN` — `403`; reading or changing an organization's default
+  policy, or moving a project into an organization, by someone who is not an
+  admin of it
+- `AGENT_CANNOT_SET_POLICY` — `403`; an agent (its own token, or a connection
+  bound to one) asked to read or change an organization's default policy. An
+  org admin does that as a person
+- `POLICY_INVALID` — `400` when an organization default policy sent to
+  `PUT /api/orgs/{slug}/default-policy` does not load (the message is the
+  loader's); `409` when a check is re-run on a project whose policy file is
+  invalid
+- `AGENT_NOT_ALLOWED` — `403`; an agent credential asked to delete a project,
+  or to resend a sign-up invite. Both are a person's to do
+- `PROJECT_READ_ONLY` — `403`; the caller can read this organization project
+  but not change it. An org admin can add them to a team with write permission
+- `TOKEN_REQUIRED` — `403`; a browser session asked for a workspace remote
+  credential (`POST .../workspaces/{name}/remote-credential`). Call it with an
+  API token, an agent token or an MCP grant
+- `REAUTHENTICATION_REQUIRED` — `403`; changing passkeys or recovery codes
+  needs a sign-in within the last 15 minutes. Sign in again. (The same
+  endpoints answer `SESSION_REQUIRED` to an API token)
+- `NO_PASSKEY` — `409`; recovery codes were asked for before the account has a
+  passkey. Register one first
+- `SESSION_CHECK_UNAVAILABLE` — `503`; `POST /auth/sessions/refresh` could not
+  check whether the session is a break-glass one. Nothing changed; retry
+- `EXPORT_RATE_LIMITED` — `429`, with `Retry-After`; `GET /api/me/export` was
+  called again within the hour. One export an hour
+- `ISSUE_CHANGED` — `409`; an issue edit sent `ifUpdatedAt` and someone changed
+  the issue since. Nothing was written; the body carries the issue as it is now
+- `WORKSPACE_NAME_TAKEN` — `409`; creating a workspace with a name the project
+  already uses. Pick another, or leave the name out to get one generated
+- `IMPORT_TOO_LARGE` — `422`; creating a project from a repository that is over
+  an import limit. Nothing was created. `sizeCheck` says what is over which
+  limit
+- `GITHUB_PRIVATE_REPO_NOT_LINKED` — `403`; creating a project from a private
+  GitHub repository that the instance's GitHub App cannot reach for you. The
+  message names the fix
+- `PUSH_MIRROR_ENABLED` — `409`; a project with a push mirror enabled was asked
+  to sync from GitHub, or a change on it to be promoted to a pull request.
+  With a mirror, GitHub is the read-only copy
+- `PUSH_MIRROR_UNKNOWN` — `503`; whether the project has a push mirror could not
+  be read, so the sync or promotion was not done. Retry
+- `AGENT_CANNOT_EVALUATE` — `403`; an agent asked
+  `POST /api/changes/{id}/evaluate`, which can spend on an AI review. A person
+  starts it
+- `PROMOTION_NEEDS_PERSON` — `403`; an agent token, a scoped API token or an
+  OAuth connection asked `POST /api/changes/{id}/github-pr` for a pull request
+  that is not a draft, or for a promotion that changes `.github/`. Those open a
+  draft, or need a person signed in to Stratum
+- `READY_NEEDS_PERSON` — `403`; a scoped API token or an OAuth connection asked
+  to mark a pull request ready for review. Only a person signed in to Stratum
+  can
+- `NOT_PROMOTED` — `409` when marking a pull request ready for review on a
+  change that has no open pull request; `404` when reading the pull request
+  feedback of a change that was never promoted
+- `PULL_REQUEST_CLOSED` — `409`; marking a pull request ready for review found
+  it closed on GitHub. The change's `githubPrState` is corrected to `closed`
 - `SYNC_DIVERGED` — the upstream and the Stratum copy have genuinely diverged in
   content. The fetch window is deepened incrementally first, so this is a real
   conflict rather than a too-shallow clone
@@ -358,11 +433,155 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   created from — a gated push and `POST /api/projects/{name}/changes` alike,
   since both run the same scan; git submodules are not supported
   (see [Importing from GitHub](/guides/importing/#unsupported-content)).
-  This code is internal and is **not** returned to API clients as a code:
   `POST /api/projects/{name}/changes` reports it as a plain 400 carrying the
-  explanatory message, a gated push reports it over the git protocol as a
-  per-ref `ng` reason, and an import records a `failed` queue job. Match on the
-  message, not on this identifier.
+  explanatory message, with no code, a gated push reports it over the git
+  protocol as a per-ref `ng` reason, and an import records a `failed` queue
+  job. Match on the message there. The one place it is a `code` is importing a
+  pull request from the mirror, which answers `422` with it (see
+  [Pull request import](#pull-request-import)).
+
+### Organization and sign-up invites
+
+- `ALREADY_INVITED` — `409`; that email or GitHub account already has an open
+  invite to the organization, or the address already has a sign-up invite
+- `ORG_INVITES_NOT_ALLOWED` — `403`; this organization can't send, resend or
+  renew invites yet: its owner joined before invites existed
+- `ORG_INVITE_LIMIT` — `429`; the organization holds as many open invites as it
+  may. Withdraw one, or wait for one to be used or expire
+- `GITHUB_UNAVAILABLE` — `503`; inviting by GitHub login, and GitHub did not
+  answer the lookup. Try again in a minute
+- `INVITE_NOT_OPEN` — `409`; only an open invite can be resent. Renew an
+  expired one instead
+- `INVITE_HAS_NO_EMAIL` — `409`; resending an invite made for a GitHub login,
+  which has no email to send to. Send the person the sign-up link
+- `RESEND_TOO_SOON` — `429`; the invite was resent too recently (an
+  organization invite within 24 hours, a sign-up invite within 10 minutes,
+  with `Retry-After`)
+- `INVITE_NOT_EXPIRED` — `409`; renewing an invite that has not expired. Resend
+  it instead
+- `INVITE_CLOSED` — `409`; renewing an invite that was used or withdrawn. Only
+  an expired, unused invite can be renewed
+- `INVITE_USED` — `409`; resending a sign-up invite that was already used
+
+### Moving a project into an organization
+
+`POST /api/projects/{namespace}/{slug}/move` (see the
+[endpoint](/reference/endpoints/#move-a-project-into-an-organization)) answers
+these as well as `NOT_ORG_ADMIN`, `TARGET_DELETING` and `NOT_FOUND`:
+
+- `ORG_NOT_FOUND` — `404`; no organization has that slug
+- `ALREADY_IN_ORG` — `409`; the project already belongs to an organization
+- `TOKEN_CANNOT_MOVE` — `403`; the token is limited to one project or
+  organization
+- `PRIVATE_LIMIT` — `403`; a private project would put the organization over
+  its private-project limit
+- `TARGET_TAKEN` — `409`; the organization already has a project at that name,
+  or one that moved away from it
+- `CHANGE_EVALUATING` — `409`; a change of the project is still being evaluated
+- `IMPORT_RUNNING` — `409`; an import or sync of the project is still running
+- `GITHUB_NOT_LINKED` — `409`; the project's GitHub repository is on a Stratum
+  GitHub App installation that isn't linked to the organization. Link it in the
+  organization's settings first
+- `MOVE_IN_PROGRESS` — `409`; another move of this project, into a different
+  organization, is still running
+- `MOVE_UNAVAILABLE` — `503`; the move couldn't start just now. Try again
+
+### Agent signup
+
+`POST /api/agent-signup` and `POST /api/agent-signup/poll` (see
+[Agent-initiated signup](/reference/authentication/#agent-initiated-signup)) answer these:
+
+- `AGENT_SIGNUP_DISABLED` — `404`; the operator turned agent signup off
+- `INVALID_EMAIL` — `400`; `email` is not a valid address
+- `INVALID_USERNAME` — `400`; `username` is not allowed; the message says why
+- `INVALID_AGENT_NAME` — `400`; `agentName` is missing or not 1-64 letters,
+  digits, spaces, `_` or `-`
+- `INVALID_MODEL` — `400`; `model` is not 1-100 characters with no spaces
+- `EMAIL_UNAVAILABLE` — `503`; this instance cannot send email
+- `RATE_LIMITED` — `429`; too many signup emails, for the address or from the
+  client. Try again later
+- `INVITE_REQUIRED` — `403`; the instance needs an `inviteCode` and none was sent
+- `INVALID_INVITE` — `403`; the invite code isn't valid or was used
+- `NOT_INVITED` — `403`; the instance is invite-only and the address has no
+  invite
+- `SIGNUP_UNAVAILABLE` — `503`; invites could not be checked. Try again
+- `EMAIL_EXISTS` — `409`; the address already has an account. Connect the agent
+  from Settings or over OAuth instead
+- `USERNAME_TAKEN` — `409`; the username is taken
+- `SIGNUP_FAILED` — `500`; the request could not be checked or recorded
+- `SEND_FAILED` — `500`; the approval email could not be sent
+- `INVALID_POLL_TOKEN` — `400`; the poll's `pollToken` is missing or malformed
+- `UNKNOWN_SIGNUP` — `404`; no signup request matches that `pollToken`
+- `ALREADY_COLLECTED` — `410`; the signup's agent token was already collected
+- `EXPIRED` — `410`; the signup request expired. Start again
+- `LOCKED` — `410`; too many wrong codes were entered on the approval page.
+  Start again
+- `POLL_FAILED` — `500`; the poll could not read the request or create the
+  agent. Poll again
+
+### Pull request import
+
+`POST /api/changes/{id}/import` (see the
+[endpoint](/reference/endpoints/#import-a-pull-request)) answers these. A `422`
+other than `CONTRIBUTOR_AGREEMENT_REQUIRED` is also stored on the change as
+`externalPullRequest.refusal` until the pull request gets new commits:
+
+- `NOT_EXTERNAL` — `409`; the change is not waiting to be imported
+- `PR_NOT_OPEN` — `409`; the pull request is closed, or no longer targets the
+  default branch
+- `EXTERNAL_IMPORT_UNAVAILABLE` — `409`; the mirror is disabled or no longer
+  accepts pull requests
+- `CONTRIBUTOR_AGREEMENT_REQUIRED` — `422`; the mirror requires the contributor
+  agreement and `agreementConfirmed` was not `true`
+- `GITHUB_ACCESS_DENIED` — `502`; GitHub refused the App's token for the mirror
+  repository, whatever status GitHub gave
+- `PR_TOO_MANY_COMMITS` / `PR_TOO_MANY_FILES` / `PR_TOO_LARGE` — `422`; the pull
+  request is over a
+  [limit](/guides/mirror-pull-requests/#limits)
+- `LFS_UNSUPPORTED` — `422`; the pull request adds a Git LFS pointer
+  (`SUBMODULES_UNSUPPORTED` likewise, for a submodule)
+- `PR_CONFLICTS` / `PR_UNRELATED_HISTORY` / `PR_EMPTY` — `422`; the pull request
+  cannot be joined to the default branch, or adds nothing to it
+
+### Break-glass resync
+
+`POST /api/projects/{namespace}/{slug}/resync` (see the
+[endpoint](/reference/endpoints/#resync-from-github-break-glass)) answers these
+as well as `RESYNC_DIVERGED`, `ADMIN_REQUIRES_DIRECT_CREDENTIAL` and
+`TARGET_DELETING`. A refusal carries `projectSha` and `upstreamSha` when it
+knows them:
+
+- `RESYNC_INVALID_SHA` — `400`; `expectedSha` is not a full 40-character SHA
+- `RESYNC_INVALID_BODY` — `400`; the body is present but is not a JSON object
+- `RESYNC_INVALID_DRY_RUN` — `400`; `dryRun` is present but is not `true` or
+  `false`
+- `RESYNC_NO_UPSTREAM` — `409`; the project has no push mirror and no linked
+  GitHub repository
+- `RESYNC_SHA_MISMATCH` — `409`; GitHub's branch is not at `expectedSha`
+- `RESYNC_PROJECT_MOVED` — `409`; a merge landed while the resync ran. Run it
+  again
+- `RESYNC_UPSTREAM_BRANCH_MISSING` — `409`; the GitHub repository has no branch
+  with the default branch's name
+- `RESYNC_PROJECT_BRANCH_MISSING` — `409`; the project has no commits, and a
+  resync does not populate it
+- `GITHUB_APP_NOT_AUTHORIZED` — `403`; the App installation is not linked to
+  the project's owner
+- `GITHUB_APP_PERMISSION_DENIED` — `403`; the App lacks **Contents: read** on
+  the repository
+- `GITHUB_APP_NOT_INSTALLED` — `409`; the App is not installed on the repository
+- `GITHUB_APP_NOT_CONFIGURED` — `503`; the GitHub App is not configured on this
+  instance
+- `RESYNC_UPSTREAM_UNAVAILABLE` — `502`; GitHub could not be read
+- `RESYNC_PROJECT_UNAVAILABLE` — `502`; the project's repository could not be
+  read
+- `RESYNC_HISTORY_INCOMPLETE` — `502`; the history between the two commits
+  could not be read completely
+- `RESYNC_PUSH_REJECTED` — `502`; the project's repository refused the
+  fast-forward
+- `RESYNC_FAILED` — `502`; the resync failed. **The outcome may be unknown**:
+  check the branch before you retry
+- `RESYNC_PUSH_TIMEOUT` — `504`; the push did not finish in time. **The outcome
+  is unknown**: check the branch before you retry
 
 ### Post-merge deployments
 
@@ -410,11 +629,21 @@ and reports them with its own codes:
 ### Generic codes
 
 Anything thrown as an `AppError` and not matched above surfaces with its own
-code and status: `VALIDATION_ERROR` (`400`), `NOT_FOUND` (`404`), `FORBIDDEN`
-(`403`), `CONFLICT` (`409`), `PAYLOAD_TOO_LARGE` (`413`),
-`EXTERNAL_SERVICE_ERROR` / `GITHUB_ERROR` / `GIT_PROTOCOL` (`502`), and
-`INTERNAL_ERROR` (`500`). Treat these as families, not as a stable contract for
-a specific endpoint — the coded errors above are the ones worth branching on.
+code and status. Treat these as families, not as a stable contract for a
+specific endpoint — the coded errors above are the ones worth branching on:
+
+- `VALIDATION_ERROR` — `400`; the request was refused as invalid
+- `NOT_FOUND` — `404`; the thing named does not exist, or you may not see it
+- `FORBIDDEN` — `403`; the caller may not do this
+- `CONFLICT` — `409`; the request clashes with the resource's current state
+- `PAYLOAD_TOO_LARGE` — `413`; a request body exceeded its cap
+- `EXTERNAL_SERVICE_ERROR` / `GITHUB_ERROR` / `GIT_PROTOCOL` — `502`; an
+  upstream call failed. `GITHUB_ERROR` is `503` where GitHub could not be asked
+  at all, and `GIT_PROTOCOL` is `400` for a malformed git request
+- `INTERNAL_ERROR` — `500`; the server failed
+- `DATABASE_ERROR` / `STORAGE_ERROR` / `CONFIGURATION_ERROR` — `500`; the server
+  failed, and the code names the part that did. The message is the fixed
+  `Internal error`, as for any `500`
 
 Separately, an **import job** records a failure *category* on the job row —
 `NETWORK_ERROR`, `TIMEOUT`, `AUTH_ERROR`, `NOT_FOUND`, `RATE_LIMITED`,
