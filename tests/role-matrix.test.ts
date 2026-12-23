@@ -227,6 +227,8 @@ const MATRIX: Row[] = [
   ["PUT /api/projects/:namespace/:slug/merge-freeze",                       "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/resync",                            "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/workspace-cleanup",                 "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  // The project page's setup card (SI-449): admins, people only.
+  ["POST /api/projects/:namespace/:slug/setup/dismiss",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/sync/settings",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/issues/import/github",              "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   // Deploy secrets: admins, never agents. A member who isn't one is told so; anyone else gets 404.
@@ -340,6 +342,8 @@ const FORM_MATRIX: Row[] = [
   ["POST /api/projects/:namespace/:slug/merge-freeze",                      "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401, { fields: { frozen: "true" } }],
   ["POST /api/projects/:namespace/:slug/resync",                            "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/workspace-cleanup",                 "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  // The project page's setup card (SI-449): admins, people only.
+  ["POST /api/projects/:namespace/:slug/setup/dismiss",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/issues/import/github",              "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
   ["POST /api/projects/:namespace/:slug/secrets",                           "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401, { fields: { name: "BAR", value: "baz" } }],
   ["POST /api/projects/:namespace/:slug/secrets/:name/delete",              "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
