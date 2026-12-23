@@ -87,6 +87,10 @@ export function parseStoredIpAllowlist(raw: string | null | undefined): string[]
 /** Stands in for an unreadable stored allowlist; parses as no range at all. */
 export const CORRUPT_IP_ALLOWLIST = "<unreadable>";
 
+/**
+ * Create an org owned by `ownerId`, with the owner as its first admin member.
+ * Both rows are written in one batch, so neither exists without the other.
+ */
 export async function createOrg(
   db: D1Database,
   logger: Logger,
@@ -104,13 +108,24 @@ export async function createOrg(
     // the INSERT itself so a concurrent rename onto this slug cannot slip in
     // between a route-level preflight and the write (renameUser does the same
     // in reverse).
-    const result = await db
-      .prepare(
-        "INSERT INTO orgs (id, name, slug, owner_id, created_at) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?)",
-      )
-      .bind(id, name, slug, ownerId, createdAt, slug)
-      .run();
-    if ((result.meta?.changes ?? 0) === 0) {
+    //
+    // The owner's admin membership is written in the same batch (SI-436), so
+    // an org never exists without its owner's member row: a failed batch
+    // leaves neither. The membership insert only fires when the org insert
+    // did, so a lost username race writes nothing at all.
+    const [result] = await db.batch([
+      db
+        .prepare(
+          "INSERT INTO orgs (id, name, slug, owner_id, created_at) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?)",
+        )
+        .bind(id, name, slug, ownerId, createdAt, slug),
+      db
+        .prepare(
+          "INSERT INTO org_members (org_id, user_id, role, joined_at) SELECT ?, ?, 'admin', ? WHERE EXISTS (SELECT 1 FROM orgs WHERE id = ?)",
+        )
+        .bind(id, ownerId, createdAt, id),
+    ]);
+    if ((result?.meta?.changes ?? 0) === 0) {
       return err(new AppError("slug is already taken", "CONFLICT", 409, { slug }));
     }
 
@@ -226,6 +241,42 @@ export async function listOrgsForUser(
     return ok(results.map(rowToOrg));
   } catch (error) {
     logger.error("Failed to list orgs for user", error instanceof Error ? error : undefined, {
+      userId,
+    });
+    return err(error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
+/**
+ * The orgs a user may administer by the org admin rule (SI-433): the ones
+ * they own, whether or not they still have a member row, and the ones where
+ * their member row has role 'admin' (SI-436). Each org once. The candidates
+ * for the admin pickers (GitHub App setup, settings); callers still apply
+ * their own checks (IP allowlist, block) per org. `listOrgsForUser` stays
+ * membership-only for everyone else.
+ */
+export async function listAdminOrgsForUser(
+  db: D1Database,
+  logger: Logger,
+  userId: string,
+): Promise<Result<Org[], Error>> {
+  logger.debug("Listing admin orgs for user", { userId });
+
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT o.* FROM orgs o
+           LEFT JOIN org_members om ON om.org_id = o.id AND om.user_id = ?
+          WHERE o.owner_id = ? OR (om.user_id = ? AND om.role = 'admin')
+          ORDER BY o.slug`,
+      )
+      .bind(userId, userId, userId)
+      .all<OrgRow>();
+
+    logger.debug("Admin orgs listed for user", { userId, count: results.length });
+    return ok(results.map(rowToOrg));
+  } catch (error) {
+    logger.error("Failed to list admin orgs for user", error instanceof Error ? error : undefined, {
       userId,
     });
     return err(error instanceof Error ? error : new Error(String(error)));

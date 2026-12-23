@@ -2454,6 +2454,9 @@ org's admins and owner; `GET /api/orgs` leaves it out for everyone.
 ### Create Organization
 `POST /api/orgs`
 
+The caller becomes the org's owner and an admin member in the same write; if
+that write fails, no org is created.
+
 ### SSO Connection (org admins/owner)
 
 - `PUT /api/orgs/:slug/sso` — create or replace the org's OIDC connection
@@ -2629,7 +2632,8 @@ keeps at least one admin: making the last admin a member is refused with
 make themselves a member; another admin trying it gets
 `409 OWNER_CANNOT_BE_DEMOTED` (making the owner an admin again is open to any
 admin). The owner keeps every admin power whatever role their membership
-shows, here and on every other org admin route. In the browser, org
+shows, or with no membership at all, here and on every other org admin route:
+sending invites included, and the owner's invites stay valid. In the browser, org
 admins add people by username and change roles on `/orgs/{slug}/members`, linked from **Settings** under
 Organizations. See the
 [OpenAPI specification](/reference/openapi/) for the exact routes and schemas.
