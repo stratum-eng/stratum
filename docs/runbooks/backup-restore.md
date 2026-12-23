@@ -132,8 +132,10 @@ secret.
 
 The daily run fires from its own `0 4 * * *` cron — deliberately separate from
 the `0 6 * * *` housekeeping so a slow project sync can't starve the backup of
-its ~15-minute invocation budget. Staging inherits the top-level crons, so it
-backs up daily too, and on Mondays the same job then runs the
+its ~15-minute invocation budget. Staging declares the same crons in its own
+`[env.staging.triggers]` (wrangler does not inherit the top-level ones once an
+environment has a triggers table, which staging's event triggers give it), so
+it backs up daily too, and on Mondays the same job then runs the
 [weekly restore drill](#the-weekly-automatic-drill).
 
 ## Triggering and verifying a run
@@ -311,7 +313,8 @@ least one tag.
 ### The weekly automatic drill
 
 Staging drills itself every **Monday**, straight after the 04:00 UTC backup
-(staging inherits the top-level crons). The drill runs inside the `backup` job,
+(staging declares the production crons in `[env.staging.triggers]`; see
+[staging's schedules](#staging-schedules)). The drill runs inside the `backup` job,
 so it uses the run that backup has just written:
 
 1. It skips the drill if the day's backup did not run (another run held the
@@ -329,6 +332,22 @@ It never runs anywhere `STRATUM_ENVIRONMENT` is not `staging`, production
 included: there it makes no fixture and drills nothing. It drills the pinned
 repos and the fixture once a week, so it adds no monthly cost. With no
 `BACKUP_PINNED_PROJECTS` on staging it drills the fixture alone.
+
+#### Staging schedules
+
+Staging's crons are declared in `[env.staging.triggers]`, beside its event
+triggers. Wrangler takes an environment's crons from its own triggers table
+once it has one, and the top-level `[triggers]` crons are then not used, so a
+staging deploy without that line would leave the Worker with whatever
+schedules it had, and a fresh one with none, and the drill would never run.
+`tests/scheduled-dispatch.test.ts` reads `wrangler.toml` and fails if staging
+resolves to no crons.
+
+Staging runs every scheduled job production runs except three (`OFF_ON_STAGING`
+in `src/scheduled.ts`): `evaluation-health`, whose canary calls the review
+models every day; `evaluation-sweep`, which re-dispatches stuck evaluations
+and reviewer jobs and so can run an AI review again (re-run a stuck staging
+evaluation by hand); and `workshop-dispatch`, which production already runs.
 
 #### The drill's fixture repo
 

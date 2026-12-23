@@ -14,6 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import {
   type JobRunners,
   jobsForCron,
+  jobsToRun,
+  OFF_ON_STAGING,
   runScheduledJobs,
   type ScheduledJob,
 } from "../src/scheduled";
@@ -333,27 +335,114 @@ describe("wrangler.toml's cron triggers", () => {
   });
 });
 
+/**
+ * The jobs a staging Worker skips (SI-422), written out here rather than read
+ * from `OFF_ON_STAGING`, so a job added to or dropped from that list has to
+ * change this test too: the canary's daily model calls, the sweep that can
+ * re-run AI reviews, and the workshop dispatch production already does.
+ */
+const STAGING_SKIPS: ScheduledJob[] = [
+  "evaluation-health",
+  "evaluation-sweep",
+  "workshop-dispatch",
+];
+
+/** The jobs an environment's Worker runs for a cron, by this test's own list. */
+function expectedJobs(cron: string, environment: string | undefined): ScheduledJob[] {
+  const jobs = jobsForCron(cron);
+  return environment === "staging" ? jobs.filter((job) => !STAGING_SKIPS.includes(job)) : jobs;
+}
+
+describe("staging's crons (SI-422)", () => {
+  it("declares its own crons, since its event triggers stop it inheriting the top-level ones", () => {
+    expect(environmentCrons("staging").length).toBeGreaterThan(0);
+  });
+
+  it("declares the same crons as production", () => {
+    expect([...environmentCrons("staging")].sort()).toEqual(
+      [...environmentCrons("production")].sort(),
+    );
+  });
+
+  it("includes the backup cron, so the weekly restore drill runs", () => {
+    expect(environmentCrons("staging")).toContain("0 4 * * *");
+    expect(jobsForCron("0 4 * * *")).toContain("backup");
+  });
+
+  it("skips exactly the jobs this test lists", () => {
+    expect([...OFF_ON_STAGING].sort()).toEqual([...STAGING_SKIPS].sort());
+  });
+
+  it("still routes every other job to one of staging's crons", () => {
+    const routed = environmentCrons("staging").flatMap((cron) =>
+      jobsToRun(cron, makeEnv("staging")),
+    );
+    const expected = Object.keys(JOB_CALLS).filter(
+      (job) => !STAGING_SKIPS.includes(job as ScheduledJob),
+    );
+    expect([...routed].sort()).toEqual(expected.sort());
+    expect(new Set(routed).size).toBe(routed.length);
+  });
+});
+
 describe.each(["production", "staging"])("the %s Worker's crons", (environment) => {
   const crons = environmentCrons(environment);
-
-  if (crons.length === 0) {
-    // Staging today: its `[[env.staging.triggers.events]]` blocks declare a
-    // `triggers` table, so it no longer inherits the top-level crons and
-    // resolves to none. Reported in SI-419; this turns into real cases below
-    // once staging declares its crons.
-    it.todo("declares its own crons (none resolve today; reported in SI-419)");
-    return;
-  }
 
   it.each(crons)("runs exactly the jobs routed to %s", async (cron) => {
     const env = makeEnv(environment);
     const { registered, settled } = await dispatch(cron, env, fakeLogger());
+    const jobs = expectedJobs(cron, environment);
+    const expected = [...new Set(jobs.flatMap((job) => JOB_CALLS[job]))].sort();
 
-    expect(registered).toHaveLength(jobsForCron(cron).length);
+    expect(registered).toHaveLength(jobs.length);
     expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
-    expect(calledSpies()).toEqual(expectedSpies(cron));
+    expect(calledSpies()).toEqual(expected);
     // Each job function runs once per tick, never twice.
-    for (const name of expectedSpies(cron)) expect(spies[name]).toHaveBeenCalledTimes(1);
+    for (const name of expected) expect(spies[name]).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the staging gate (SI-422)", () => {
+  it("never runs the evaluation canary on staging", async () => {
+    const { registered } = await dispatch("0 6 * * *", makeEnv("staging"), fakeLogger());
+    expect(registered).toHaveLength(jobsForCron("0 6 * * *").length - 1);
+    expect(spies.runEvaluationHealthCheck).not.toHaveBeenCalled();
+    // The rest of the 06:00 housekeeping still runs.
+    expect(spies.syncAllProjects).toHaveBeenCalledTimes(1);
+    expect(spies.reconcileReviewSpend).toHaveBeenCalledTimes(1);
+  });
+
+  it("never re-dispatches evaluations or re-sends reviewer jobs on staging", async () => {
+    await dispatch("*/5 * * * *", makeEnv("staging"), fakeLogger());
+    expect(spies.sweepStuckEvaluations).not.toHaveBeenCalled();
+    expect(spies.sweepOverdueReviewerJobs).not.toHaveBeenCalled();
+    expect(spies.sweepExpiredAgentReviews).not.toHaveBeenCalled();
+    expect(spies.sweepStaleEvents).toHaveBeenCalledTimes(1);
+    expect(spies.sweepOverdueChecks).toHaveBeenCalledTimes(1);
+  });
+
+  it("never dispatches the workshop on staging", async () => {
+    await dispatch("30 * * * *", makeEnv("staging"), fakeLogger());
+    expect(spies.dispatchWorkshop).not.toHaveBeenCalled();
+    expect(spies.catchUpMissedPushes).toHaveBeenCalledTimes(1);
+    expect(spies.purgeExpiredMagicLinks).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads staging from STRATUM_ENVIRONMENT, spaces trimmed", () => {
+    expect(jobsToRun("0 6 * * *", makeEnv(" staging "))).not.toContain("evaluation-health");
+    expect(jobsToRun("*/5 * * * *", makeEnv(" staging "))).not.toContain("evaluation-sweep");
+  });
+
+  it.each([
+    ["production", "production"],
+    ["a self-hosted Worker with no environment", undefined],
+    ["an environment that only looks like staging", "staging-2"],
+  ])("runs every job on %s", async (_label, environment) => {
+    for (const cron of ["0 6 * * *", "*/5 * * * *", "30 * * * *"]) {
+      expect(jobsToRun(cron, makeEnv(environment))).toEqual(jobsForCron(cron));
+    }
+    await dispatch("0 6 * * *", makeEnv(environment), fakeLogger());
+    expect(spies.runEvaluationHealthCheck).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -594,6 +683,39 @@ describe("one job failing", () => {
 });
 
 describe("staging-only work", () => {
+  /** Run every cron an environment declares, at the current fake time; the drill outcomes seen. */
+  async function drillOutcomes(environment: string): Promise<unknown[]> {
+    const outcomes: unknown[] = [];
+    for (const cron of environmentCrons(environment)) {
+      const { registered } = await dispatch(cron, makeEnv(environment), fakeLogger());
+      for (const result of await Promise.all(registered)) {
+        if (result !== null && typeof result === "object" && "restoreDrill" in result) {
+          outcomes.push((result as { restoreDrill: unknown }).restoreDrill);
+        }
+      }
+    }
+    return outcomes;
+  }
+
+  it("runs the restore drill once from staging's declared crons on a Monday (SI-422)", async () => {
+    vi.setSystemTime(MONDAY);
+    const outcomes = await drillOutcomes("staging");
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ status: "ran" });
+  });
+
+  it("does not drill from staging's crons on other days", async () => {
+    const outcomes = await drillOutcomes("staging");
+    expect(outcomes).toEqual([{ status: "not-drill-day" }]);
+  });
+
+  it("never drills from production's crons, even on a Monday", async () => {
+    vi.setSystemTime(MONDAY);
+    const outcomes = await drillOutcomes("production");
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ status: "refused" });
+  });
+
   it("never runs the weekly restore drill in production, even on a Monday", async () => {
     vi.setSystemTime(MONDAY);
     const { registered } = await dispatch("0 4 * * *", makeEnv("production"), fakeLogger());
