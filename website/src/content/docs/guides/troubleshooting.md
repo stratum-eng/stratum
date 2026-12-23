@@ -42,6 +42,18 @@ install the App on the account or organization that owns the repository, pick
 the repository, then link the installation, as in
 [the quick start](/guides/quick-start/#2-bring-your-repository-in).
 
+### "Your GitHub connection was reset. Connect GitHub again."
+
+Settings shows this when you connected GitHub while Stratum was revoking an
+earlier authorization for the same GitHub account, for example one you had just
+disconnected. Revoking an authorization ends every token GitHub issued for it,
+so GitHub ended the new one too. Stratum checks for this once the revoke
+finishes, removes the connection GitHub no longer honours, and leaves this
+notice instead of opening your next pull request as the app without saying why.
+Press **Connect GitHub** again; the notice goes once you have. Stratum also
+waits up to 10 seconds, while connecting, for such a revoke to finish first, so
+this is rare.
+
 ### "This GitHub repository is private, or Stratum can't see it."
 
 Importing a repository Stratum can't read anonymously needs a GitHub App

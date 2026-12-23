@@ -370,6 +370,33 @@ export async function fetchGitHubUserIdentity(
   return ok({ id: String(body.id), login });
 }
 
+/** Whether GitHub still honours a user token. */
+export type UserTokenCheck = "valid" | "rejected" | "unknown";
+
+/**
+ * Asks GitHub whether a user-to-server token still works, by reading the user
+ * it belongs to (SI-451). A 401 is GitHub rejecting it; any other failure,
+ * including a timeout, is reported as unknown, never as rejected. Logs only a
+ * status, never the token.
+ *
+ * @param token - The access token
+ * @param logger - Request logger
+ * @returns `valid`, `rejected`, or `unknown` when GitHub could not say
+ */
+export async function checkGitHubUserToken(token: string, logger: Logger): Promise<UserTokenCheck> {
+  const response = await githubGet("/user", token);
+  if (!response.success) {
+    logger.warn("Could not ask GitHub whether a user token still works");
+    return "unknown";
+  }
+  if (response.data.ok) return "valid";
+  if (response.data.status === 401) return "rejected";
+  logger.warn("GitHub did not say whether a user token still works", {
+    status: response.data.status,
+  });
+  return "unknown";
+}
+
 /** The GitHub user id the token belongs to. */
 async function fetchTokenUserId(token: string, logger: Logger): Promise<Result<string, AppError>> {
   const identity = await fetchGitHubUserIdentity(token, logger);

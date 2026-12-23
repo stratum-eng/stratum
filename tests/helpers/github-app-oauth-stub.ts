@@ -53,6 +53,11 @@ export interface GitHubStub {
   revokeAnswer?: number;
   /** When set, both revocation endpoints wait for it before answering. */
   revokeGate?: Promise<void>;
+  /**
+   * When set, the next `GET /user` that GitHub would answer waits for it before
+   * its answer arrives, and the gate is then used up (SI-451).
+   */
+  nextUserGate?: Promise<void>;
   /** API paths (prefix match) that answer with this status instead. */
   outages: Map<string, number>;
   /** When set, the code exchange answers with this instead of minting a token. */
@@ -216,7 +221,13 @@ export function stubGitHub(options: { pageSize?: number; expiring?: boolean } = 
       if (url.pathname.startsWith(prefix)) return json({ message: "outage" }, status);
     }
 
-    if (url.pathname === "/user") return json({ id: persona.id, login: `user${persona.id}` });
+    if (url.pathname === "/user") {
+      const answer = json({ id: persona.id, login: `user${persona.id}` });
+      const gate = stub.nextUserGate;
+      if (!gate) return answer;
+      stub.nextUserGate = undefined;
+      return gate.then(() => answer);
+    }
 
     if (url.pathname === "/user/installations") {
       const page = Number(url.searchParams.get("page") ?? "1");

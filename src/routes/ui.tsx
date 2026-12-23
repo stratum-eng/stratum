@@ -21,6 +21,7 @@ import {
   setChangeNotificationPrefs,
 } from "../services/change-notifications";
 import { CI_DEADLINE_ALLOWANCE_MS, ciMinutesView } from "../services/ci-executor";
+import { readConnectionReset } from "../services/github-grant-revoke-guard";
 import { userConnectionConfig } from "../services/github-pr-author";
 import { orgDefaultPolicyCovers } from "../services/org-default-policy";
 import {
@@ -770,7 +771,12 @@ async function githubConnectionView(
       connectedAt: summary.data.connectedAt,
     };
   }
-  return { state: "not_connected", canConnect: user.hasGitHubIdentity };
+  const reset = await readConnectionReset(env.STATE, user.id, logger);
+  return {
+    state: "not_connected",
+    canConnect: user.hasGitHubIdentity,
+    ...(reset ? { reset } : {}),
+  };
 }
 
 /**
