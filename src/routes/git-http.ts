@@ -44,7 +44,7 @@ import {
   extractTokenSecret,
   freshRepoToken,
 } from "../storage/git-ops";
-import type { CredentialRef } from "../storage/org-credential-refusals";
+import { type CredentialRef, legacyKeyCredentialId } from "../storage/org-credential-refusals";
 import { deleteWorkspace, getProjectByPath, getWorkspace } from "../storage/state";
 import { getUser, getUserByToken } from "../storage/users";
 import {
@@ -361,6 +361,12 @@ async function authenticate(
     // or of the agent it acts as, refuses it too.
     const refusable: CredentialRef[] = [];
     if (credential.parent !== undefined) refusable.push(credential.parent);
+    if (credential.mintedByLegacyKey === true) {
+      refusable.push({
+        kind: "legacy_key",
+        id: await legacyKeyCredentialId(credential.user.id, credential.user.tokenHash),
+      });
+    }
     if (credential.agentId !== undefined && credential.parent?.kind !== "agent") {
       refusable.push({ kind: "agent", id: credential.agentId });
     }
@@ -438,6 +444,10 @@ async function authenticate(
     }
     c.set?.("telemetryOptOut", keyHolder.telemetryOptOut === true);
     applyCredentialPolicyToCurrentRequest(keyHolder.keyPolicy);
+    // An org admin's refusal of this legacy key on the org (SI-443).
+    applyRefusableCredentialsToCurrentRequest([
+      { kind: "legacy_key", id: await legacyKeyCredentialId(keyHolder.id, keyHolder.tokenHash) },
+    ]);
     // The legacy credential predates scopes and carries full account power.
     return { userId: keyHolder.id, tokenScope: "read_write", binding: UNBOUND };
   }

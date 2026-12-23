@@ -1198,18 +1198,18 @@ export function buildTools(
     ),
     tool(
       "stratum_list_org_credentials",
-      "List the credentials that can reach an organization's projects right now: API tokens limited to the org or one of its projects, account-wide API tokens, agents and OAuth connections (MCP clients, CLI sign-ins) of the org's members, its owner included. For each: its `kind` (api_token, agent or oauth_grant), `id`, owner's `username`, `name`, `scope`, `createdAt`, `lastUsedAt`, `expiresAt`, its `reach` (`org`: limited to the org, so revoking deletes it; `wider`: also reaches the owner's personal projects or other orgs, so revoking refuses it on this org only) and `refusedForOrg`. Never a token value or any part of one. Revoke one with stratum_revoke_org_credential. Org admins only. User credentials only (agent tokens are refused); not available to a token bound to one project or org.",
+      "List the credentials that can reach an organization's projects right now: API tokens limited to the org or one of its projects, account-wide API tokens, agents and OAuth connections (MCP clients, CLI sign-ins) of the org's members, its owner included, and every member's legacy API key (listed for each member because Stratum can't tell whether it is in use). For each: its `kind` (api_token, agent, oauth_grant or legacy_key), `id`, owner's `username`, `name`, `scope`, `createdAt`, `lastUsedAt`, `expiresAt`, its `reach` (`org`: limited to the org, so revoking deletes it; `wider`: also reaches the owner's personal projects or other orgs, so revoking refuses it on this org only), `refusedForOrg`, and `revocable` (false for the org owner's own credentials unless you are the owner). Never a token value or any part of one. Revoke one with stratum_revoke_org_credential. Org admins only. User credentials only (agent tokens are refused); not available to a token bound to one project or org.",
       { org: orgArg },
       (a) => client.listOrgCredentials(a.org),
     ),
     tool(
       "stratum_revoke_org_credential",
-      "Revoke one credential that can reach an organization's projects, by the `kind` and `id` stratum_list_org_credentials gives, for example after a lost laptop. An API token limited to the org or one of its projects is revoked and stops working everywhere. Anything wider (an account-wide token, an agent, an OAuth connection) is refused on this org's projects only and keeps working on its owner's personal projects and other orgs; refusing an agent also refuses the connections that act as it. The answer's `outcome` is `revoked`, `refused_for_org`, or `unchanged` when the org already refuses it. Each revocation is written to the org's audit log and emailed to the credential's owner. A credential that does not reach this org is not found. Org admins only. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Revoke one credential that can reach an organization's projects, by the `kind` and `id` stratum_list_org_credentials gives, for example after a lost laptop. An API token limited to the org or one of its projects is revoked and stops working everywhere. Anything wider (an account-wide token, an agent, an OAuth connection) is refused on this org's projects only and keeps working on its owner's personal projects and other orgs; refusing an agent also refuses the connections that act as it. A legacy API key is refused on this org's projects like any wider credential; once its holder rotates it, the new key is a new credential. The answer's `outcome` is `revoked`, `refused_for_org`, or `unchanged` when the org already refuses it. A revocation can't be undone: the credential's owner makes a new one. Each revocation is written to the org's audit log and emailed to the credential's owner. A credential that does not reach this org is not found. Only the org's owner may revoke the owner's own credentials (403 for anyone else). Org admins only. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         org: orgArg,
         kind: {
           type: "enum",
-          values: ["api_token", "agent", "oauth_grant"],
+          values: ["api_token", "agent", "oauth_grant", "legacy_key"],
           description: "The credential's kind, from stratum_list_org_credentials",
         },
         id: {

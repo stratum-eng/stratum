@@ -15,6 +15,7 @@ import type { Context } from "hono";
 import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
 import { queryAuditLog } from "../storage/audit";
 import { type EventCursor, type EventRecord, listEventsForProjects } from "../storage/events";
+import { asOrgCredentialKind } from "../storage/org-credential-refusals";
 import { asTokenLifetimeDays } from "../storage/org-token-lifetime";
 import { getOrgBySlug } from "../storage/orgs";
 import { listProjectsByNamespace } from "../storage/state";
@@ -395,10 +396,11 @@ async function orgCredentialRevocations(
   });
   if (!page.success) return [];
   return page.data.entries.flatMap((entry): OrgCredentialRevocation[] => {
-    const { kind, name, userId, outcome } = entry.detail;
+    const { name, userId, outcome } = entry.detail;
+    const kind = asOrgCredentialKind(entry.detail.kind);
     if (
       entry.actorId === undefined ||
-      (kind !== "api_token" && kind !== "agent" && kind !== "oauth_grant") ||
+      kind === null ||
       typeof name !== "string" ||
       typeof userId !== "string" ||
       (outcome !== "revoked" && outcome !== "refused_for_org")

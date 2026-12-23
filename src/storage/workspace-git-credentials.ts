@@ -93,11 +93,17 @@ export interface ResolvedWorkspaceGitCredential {
    * parent was bound to takes the child with it. */
   parentBinding: CredentialBinding;
   /**
-   * The credential that minted it, when that is one an org admin can refuse
-   * on the org (SI-439): an API token, an OAuth grant or an agent. Absent for
-   * the legacy account key, which no org can refuse.
+   * The credential that minted it, when that is an API token, an OAuth grant
+   * or an agent, which an org admin can refuse on the org (SI-439). Absent for
+   * the legacy account key: see `mintedByLegacyKey`.
    */
   parent?: { kind: "api_token" | "oauth_grant" | "agent"; id: string };
+  /**
+   * Minted by the legacy account key the user holds now (a rotated key's
+   * children are already refused). An org admin can refuse that key on the
+   * org too (SI-443); git smart-HTTP derives its id from `user.tokenHash`.
+   */
+  mintedByLegacyKey?: true;
   /**
    * What the minter of this credential was minted with, and the orgs whose second-factor policy that
    * falls short of (#441). The resolver always sets it; see
@@ -480,6 +486,7 @@ export async function resolveWorkspaceGitCredential(
     };
     if (status.data.agentId !== undefined) resolved.agentId = status.data.agentId;
     if (parent.kind !== "legacy_token") resolved.parent = { kind: parent.kind, id: parent.id };
+    else resolved.mintedByLegacyKey = true;
     return ok(resolved);
   } catch (error) {
     logger.warn("Workspace git credential lookup failed", {

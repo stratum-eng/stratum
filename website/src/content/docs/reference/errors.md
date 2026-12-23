@@ -136,12 +136,17 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   `maxTokenLifetimeDays: null`) when the limit could not be read. See
   [Organization API token lifetime](/guides/org-token-lifetime/)
 - `CREDENTIAL_REFUSED_BY_ORG` — `403`; an organization admin stopped this API
-  token, agent or OAuth grant from reaching the organization's projects, and
+  token, agent, OAuth grant or legacy API key from reaching the organization's projects, and
   it asked for that org's resources. The body carries `org`. The credential
   keeps working outside that org. Only a member's credential sees this; anyone
   else gets the route's usual `404`. Over git it is a plain-text `403` with an
   `X-Stratum-Error-Code: CREDENTIAL_REFUSED_BY_ORG` header. The same code comes
   with `503` when the org's refusals could not be read; try again. See
+  [Organization credentials](/guides/org-credentials/)
+- `OWNER_CREDENTIAL` — `403`; `DELETE /api/orgs/{slug}/credentials/{kind}/{id}`
+  asked to revoke one of the organization owner's own credentials, and the
+  caller is an admin who is not the owner. Only the owner can revoke or refuse
+  the owner's credentials. Nothing was changed. See
   [Organization credentials](/guides/org-credentials/)
 - `SSO_REQUIRED` — `401`; a browser session was ended because an organization
   requires single sign-on for the account's email domain and the session did

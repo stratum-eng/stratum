@@ -326,16 +326,17 @@ organization's verified domains:
   keep working, unless the admin revokes them (below). The org's other rules
   (second factor, IP allowlist, token lifetime) still apply to them.
 
-**Credentials made before.** A token, agent or connected app that a covered
-person made before SSO was required was made outside the identity provider's
+**Credentials made before.** A token, agent, connected app or legacy API key
+that a covered person made before SSO was required was made outside the identity provider's
 controls. When turning the requirement on, the settings page shows how many
 such credentials reach the organization's projects, per kind and never by
 name, with a **Revoke them** option, unchecked by default
 (`revokeExistingCredentials: true` with the API). Chosen, each is revoked as
 an admin revoking it alone would: an API token limited to the organization or
-one of its projects stops working everywhere; an account-wide token, an agent
-or a connected app stops reaching the organization's projects and keeps
-working elsewhere. Each is recorded in the audit log (`org.credential_revoked`,
+one of its projects stops working everywhere; an account-wide token, an agent,
+a connected app or a legacy API key stops reaching the organization's projects
+and keeps working elsewhere. Only the owner can revoke the owner's own: when
+an admin who is not the owner revokes them, the owner's are left and counted. Each is recorded in the audit log (`org.credential_revoked`,
 `reason: "sso_required"`), and each owner gets one email counting what was
 revoked. The same count and a **Revoke them** button stay on the settings
 page afterwards (`POST /api/orgs/{slug}/security/sso-credentials/revoke`), for

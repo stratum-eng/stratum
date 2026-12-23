@@ -76,7 +76,7 @@ export interface OrgCredentialRevocation {
   actorId: string;
   /** Whose credential it was. */
   ownerId: string;
-  kind: "api_token" | "agent" | "oauth_grant";
+  kind: "api_token" | "agent" | "oauth_grant" | "legacy_key";
   name: string;
   outcome: "revoked" | "refused_for_org";
   at: string;
@@ -86,6 +86,7 @@ const CREDENTIAL_KIND_TEXT: Record<OrgCredentialRevocation["kind"], string> = {
   api_token: "API token",
   agent: "agent",
   oauth_grant: "connected app",
+  legacy_key: "legacy key",
 };
 
 /** The feed's filters, already checked against the org's projects and the known types. */

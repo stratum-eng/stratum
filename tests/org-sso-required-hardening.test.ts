@@ -14,6 +14,9 @@
  * - left unchecked nothing is revoked; chosen, those credentials stop working
  *   on the org's projects and each owner gets one email; the same action
  *   stays available afterwards;
+ * - every covered member's legacy account key is counted and refused with the
+ *   rest, and the owner's own credentials are left for the owner when an
+ *   admin who is not the owner asks (SI-443);
  * - the setting is refused while the owner has no passkey;
  * - the owner's break-glass magic link asks for the second factor, and fails
  *   without one, with no session, still audited and emailed;
@@ -383,8 +386,14 @@ describe("turning it on shows the counts", () => {
     const body = JSON.parse(text) as Record<string, unknown>;
     expect(body.ssoOwnerHasSecondFactor).toBe(true);
     // dev: an org-limited token, a wide token, an agent and an OAuth grant;
-    // olive: a wide token. Cora's (personal address) is not counted.
-    expect(body.ssoCredentialImpact).toEqual({ apiTokens: 3, agents: 1, oauthGrants: 1 });
+    // olive: a wide token; olive, ada and dev: a legacy key each (SI-443).
+    // Cora's (personal address) are not counted.
+    expect(body.ssoCredentialImpact).toEqual({
+      apiTokens: 3,
+      agents: 1,
+      oauthGrants: 1,
+      legacyKeys: 3,
+    });
     expectNoNames(text);
 
     // A member who is not an admin sees the policy, not the counts.
@@ -397,7 +406,7 @@ describe("turning it on shows the counts", () => {
     const html = await (
       await call("/orgs/acme/settings", { session: await ssoSession("usr_ada") })
     ).text();
-    expect(html).toContain("3 API tokens, 1 agent and 1 connected app");
+    expect(html).toContain("3 API tokens, 1 agent, 1 connected app and 3 legacy API keys");
     const checkbox = /<input[^>]*name="revokeExistingCredentials"[^>]*>/.exec(html)?.[0];
     expect(checkbox).toBeDefined();
     expect(checkbox).not.toContain("checked");
@@ -419,7 +428,12 @@ describe("turning it on with 'Revoke them' left unchecked", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.requireSsoForVerifiedDomains).toBe(true);
-    expect(body.ssoCredentialImpact).toEqual({ apiTokens: 3, agents: 1, oauthGrants: 1 });
+    expect(body.ssoCredentialImpact).toEqual({
+      apiTokens: 3,
+      agents: 1,
+      oauthGrants: 1,
+      legacyKeys: 3,
+    });
     expect(body.ssoCredentialRevocation).toBeUndefined();
     expect(auditRows("org.credential_revoked")).toHaveLength(0);
     expect(sent.slice(sentBefore)).toEqual([]);
@@ -526,7 +540,7 @@ describe("a non-admin", () => {
 });
 
 describe("turning it on with 'Revoke them' chosen", () => {
-  it("stops those credentials on the org's projects and emails each owner once", async () => {
+  it("stops those credentials on the org's projects and emails each owner once, leaving the owner's to the owner", async () => {
     const sentBefore = sent.length;
     const ada = await ssoSession("usr_ada");
     const res = await call("/api/orgs/acme/security", {
@@ -539,18 +553,26 @@ describe("turning it on with 'Revoke them' chosen", () => {
     expectNoNames(text);
     const body = JSON.parse(text) as Record<string, unknown>;
     expect(body.requireSsoForVerifiedDomains).toBe(true);
+    // Ada is not the owner (SI-443): olive's wide token and legacy key are
+    // left, counted as remaining and as the owner's alone.
     expect(body.ssoCredentialRevocation).toEqual({
-      revoked: { apiTokens: 3, agents: 1, oauthGrants: 1 },
-      remaining: { apiTokens: 0, agents: 0, oauthGrants: 0 },
-      complete: true,
+      revoked: { apiTokens: 2, agents: 1, oauthGrants: 1, legacyKeys: 2 },
+      remaining: { apiTokens: 1, agents: 0, oauthGrants: 0, legacyKeys: 1 },
+      ownerOnly: { apiTokens: 1, agents: 0, oauthGrants: 0, legacyKeys: 1 },
+      complete: false,
     });
-    expect(body.ssoCredentialImpact).toEqual({ apiTokens: 0, agents: 0, oauthGrants: 0 });
+    expect(body.ssoCredentialImpact).toEqual({
+      apiTokens: 1,
+      agents: 0,
+      oauthGrants: 0,
+      legacyKeys: 1,
+    });
 
     // The org-limited token is revoked everywhere; the wider ones are refused
     // on the org's projects only and keep working elsewhere.
     expect(await projectStatus(creds.devOrg.plaintext)).toBe(401);
     expect(await projectStatus(creds.devWide.plaintext)).toBe(403);
-    expect(await projectStatus(creds.oliveWide.plaintext)).toBe(403);
+    expect(await projectStatus(creds.oliveWide.plaintext)).toBe(200);
     expect(await projectStatus(creds.devGrant)).toBe(403);
     expect((await call("/api/users/me", { bearer: creds.devWide.plaintext })).status).toBe(200);
     // Cora's credential is not covered: untouched.
@@ -562,16 +584,17 @@ describe("turning it on with 'Revoke them' chosen", () => {
 
     // One audit entry per credential, saying why.
     const rows = auditRows("org.credential_revoked");
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(6);
     for (const row of rows) {
       expect(row.actor_id).toBe("usr_ada");
       expect(row.org_id).toBe(acmeId);
       expect(JSON.parse(row.detail)).toMatchObject({ reason: "sso_required", via: "api" });
     }
 
-    // One email per owner, counting by kind; none to cora.
+    // One email per owner, counting by kind; none to cora, none to olive
+    // (nothing of hers was revoked); ada's legacy key was refused.
     const mails = sent.slice(sentBefore);
-    expect(mails.map((mail) => mail.to).sort()).toEqual(["dev@acme.example", "olive@acme.example"]);
+    expect(mails.map((mail) => mail.to).sort()).toEqual(["ada@acme.example", "dev@acme.example"]);
     const toDev = mails.find((mail) => mail.to === "dev@acme.example");
     expect(toDev?.subject).toBe(
       "An organization now requires single sign-on and stopped your Stratum credentials",
@@ -579,6 +602,7 @@ describe("turning it on with 'Revoke them' chosen", () => {
     expect(toDev?.text).toContain("API tokens: 2");
     expect(toDev?.text).toContain("Agents: 1");
     expect(toDev?.text).toContain("Connected applications: 1");
+    expect(toDev?.text).toContain("Legacy API key: Refused on the organization's projects");
   });
 
   it("keeps the count and the action on the settings page afterwards", async () => {
@@ -587,7 +611,8 @@ describe("turning it on with 'Revoke them' chosen", () => {
     const late = await mintToken("usr_dev");
     const ada = await ssoSession("usr_ada");
     const html = await (await call("/orgs/acme/settings", { session: ada })).text();
-    expect(html).toContain("1 API token, 0 agents and 0 connected apps");
+    // dev's new token, and olive's wide token and legacy key (hers to revoke).
+    expect(html).toContain("2 API tokens, 0 agents, 0 connected apps and 1 legacy API key");
     expect(html).toContain('action="/orgs/acme/settings/sso-credentials/revoke"');
 
     const sentBefore = sent.length;
@@ -597,16 +622,17 @@ describe("turning it on with 'Revoke them' chosen", () => {
     });
     expect(res.status).toBe(303);
     expect(res.headers.get("Location")).toBe(
-      "/orgs/acme/settings?ssoCredentials=revoked#sso-required",
+      "/orgs/acme/settings?ssoCredentials=owner_only#sso-required",
     );
     expect(await projectStatus(late.plaintext)).toBe(403);
     expect(sent.slice(sentBefore).map((mail) => mail.to)).toEqual(["dev@acme.example"]);
     const notice = await (
-      await call("/orgs/acme/settings?ssoCredentials=revoked", { session: ada })
+      await call("/orgs/acme/settings?ssoCredentials=owner_only", { session: ada })
     ).text();
     expect(notice).toContain("each owner was emailed once");
+    expect(notice).toContain("only the owner can revoke those");
 
-    // Nothing left: the API answers so and revokes nothing.
+    // Only the owner's are left: the API answers so and revokes nothing.
     const again = await call("/api/orgs/acme/security/sso-credentials/revoke", {
       session: ada,
       method: "POST",
@@ -614,17 +640,19 @@ describe("turning it on with 'Revoke them' chosen", () => {
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({
       org: "acme",
-      revoked: { apiTokens: 0, agents: 0, oauthGrants: 0 },
-      remaining: { apiTokens: 0, agents: 0, oauthGrants: 0 },
-      complete: true,
+      revoked: { apiTokens: 0, agents: 0, oauthGrants: 0, legacyKeys: 0 },
+      remaining: { apiTokens: 1, agents: 0, oauthGrants: 0, legacyKeys: 1 },
+      ownerOnly: { apiTokens: 1, agents: 0, oauthGrants: 0, legacyKeys: 1 },
+      complete: false,
     });
     expect(sent.length).toBe(sentBefore + 1);
   });
 
-  it("revokes from the page's save too, when 'Revoke them' is ticked", async () => {
+  it("revokes from the page's save too, when 'Revoke them' is ticked, the owner's for the owner", async () => {
     const late = await mintToken("usr_olive", { kind: "org", orgId: acmeId });
+    const sentBefore = sent.length;
     const res = await call("/orgs/acme/settings/sso-required", {
-      session: await ssoSession("usr_ada"),
+      session: await ssoSession("usr_olive"),
       method: "POST",
       form: { required: "on", revokeExistingCredentials: "on" },
     });
@@ -633,6 +661,8 @@ describe("turning it on with 'Revoke them' chosen", () => {
       "/orgs/acme/settings?sso=unchanged&ssoCredentials=revoked#sso-required",
     );
     expect(await projectStatus(late.plaintext)).toBe(401);
+    expect(await projectStatus(creds.oliveWide.plaintext)).toBe(403);
+    expect(sent.slice(sentBefore).map((mail) => mail.to)).toEqual(["olive@acme.example"]);
   });
 
   it("revokes at most a batch at a time and says how many remain", async () => {
@@ -642,7 +672,7 @@ describe("turning it on with 'Revoke them' chosen", () => {
     mini.get("/", async (c) =>
       c.json(
         await revokeSsoCoveredCredentials(c, logger, {
-          org: { id: acmeId, slug: "acme" },
+          org: { id: acmeId, slug: "acme", ownerId: "usr_olive" },
           actorId: "usr_ada",
           via: "api",
           batch: 1,
@@ -655,14 +685,16 @@ describe("turning it on with 'Revoke them' chosen", () => {
     >;
     expect(first).toMatchObject({
       outcome: "done",
-      revoked: { apiTokens: 1, agents: 0, oauthGrants: 0 },
-      remaining: { apiTokens: 1, agents: 0, oauthGrants: 0 },
+      revoked: { apiTokens: 1, agents: 0, oauthGrants: 0, legacyKeys: 0 },
+      remaining: { apiTokens: 1, agents: 0, oauthGrants: 0, legacyKeys: 0 },
     });
     const second = (await (await mini.fetch(new Request(`${ORIGIN}/`), env)).json()) as Record<
       string,
       unknown
     >;
-    expect(second).toMatchObject({ remaining: { apiTokens: 0, agents: 0, oauthGrants: 0 } });
+    expect(second).toMatchObject({
+      remaining: { apiTokens: 0, agents: 0, oauthGrants: 0, legacyKeys: 0 },
+    });
   });
 });
 

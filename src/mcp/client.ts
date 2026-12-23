@@ -278,7 +278,11 @@ export class StratumClient {
   }
 
   /** Revoke one credential that reaches an org's projects (SI-439). Org admins only. */
-  async revokeOrgCredential(org: string, kind: "api_token" | "agent" | "oauth_grant", id: string) {
+  async revokeOrgCredential(
+    org: string,
+    kind: "api_token" | "agent" | "oauth_grant" | "legacy_key",
+    id: string,
+  ) {
     return this.request<unknown>(
       "DELETE",
       `${orgPath(org)}/credentials/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,

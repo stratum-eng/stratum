@@ -5,6 +5,7 @@ import {
   validateIpAllowlistInput,
 } from "../services/org-ip-allowlist";
 import {
+  emptySsoCredentialCounts,
   revokeSsoCoveredCredentials,
   type SsoCredentialRevocation,
   ssoCredentialImpactFor,
@@ -423,13 +424,15 @@ function revocationBody(revocation: SsoCredentialRevocation): Record<string, unk
     return {
       revoked: revocation.revoked,
       remaining: revocation.remaining,
+      // The owner's own (SI-443), left for the owner; counted in `remaining` too.
+      ...(revocation.ownerOnly !== undefined ? { ownerOnly: revocation.ownerOnly } : {}),
       complete:
         left === 0 && revocation.remaining.truncated !== true && revocation.failed === undefined,
       ...(revocation.failed !== undefined ? { error: revocation.failed } : {}),
     };
   }
   return {
-    revoked: { apiTokens: 0, agents: 0, oauthGrants: 0 },
+    revoked: emptySsoCredentialCounts(),
     complete: false,
     error:
       revocation.outcome === "failed"

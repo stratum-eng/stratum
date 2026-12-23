@@ -275,7 +275,18 @@ describe("listing", () => {
       credentials: Array<Record<string, unknown> & { id: string; owner: { username: string } }>;
     };
     expect(body.org).toBe("acme");
-    const ids = body.credentials.map((c) => c.id).sort();
+    // Every live member's legacy key is listed too (SI-443; pinned in
+    // org-credentials-owner-legacy.test.ts): carol's and erin's are not.
+    expect(
+      body.credentials
+        .filter((c) => c.kind === "legacy_key")
+        .map((c) => c.owner.username)
+        .sort(),
+    ).toEqual(["alice", "bob", "dave"]);
+    const ids = body.credentials
+      .filter((c) => c.kind !== "legacy_key")
+      .map((c) => c.id)
+      .sort();
     expect(ids).toEqual(
       [
         creds.daveOrg.id,
@@ -631,7 +642,13 @@ describe("the settings page and the activity page", () => {
     expect(html).toContain('id="credentials"');
     expect(html).toContain("dave-bot");
     expect(html).toContain("Refused on Acme");
-    expect(html).toContain(`/orgs/acme/settings/credentials/api_token/${creds.bobWide.id}/revoke`);
+    expect(html).toContain(
+      `/orgs/acme/settings/credentials/api_token/${creds.aliceWide.id}/revoke`,
+    );
+    // The owner's are the owner's to revoke (SI-443): no button for alice.
+    expect(html).not.toContain(
+      `/orgs/acme/settings/credentials/api_token/${creds.bobWide.id}/revoke`,
+    );
     expectNoSecrets(html);
   });
 

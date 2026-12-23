@@ -150,34 +150,39 @@ While the connection is active, `GET /api/orgs/:slug/security` gives an admin
 ```json
 {
   "requireSsoForVerifiedDomains": false,
-  "ssoCredentialImpact": { "apiTokens": 3, "agents": 1, "oauthGrants": 1 },
+  "ssoCredentialImpact": { "apiTokens": 3, "agents": 1, "oauthGrants": 1, "legacyKeys": 3 },
   "ssoOwnerHasSecondFactor": true
 }
 ```
 
-The counts are the live API tokens, agents and OAuth grants that reach the
-org (as `GET /api/orgs/:slug/credentials` lists them), belong to a member,
-the owner included, whose account address is on one of the verified domains,
-and that the org does not refuse yet. Counts by kind only, never a name or
-an owner. Revoking does to each exactly what
-`DELETE /api/orgs/:slug/credentials/:kind/:id` does (an API token bound to
-the org or one of its projects is revoked everywhere; an account-wide token,
-an agent or an OAuth grant is refused on the org's projects only), writes
-one `org.credential_revoked` audit entry each with `reason: "sso_required"`,
-and sends each owner **one** security email counting what was revoked. At
-most 100 per call:
+The counts are the live API tokens, agents, OAuth grants and legacy keys
+that reach the org (as `GET /api/orgs/:slug/credentials` lists them, so one
+legacy key per member), belong to a member, the owner included, whose account
+address is on one of the verified domains, and that the org does not refuse
+yet. Counts by kind only, never a name or an owner. Revoking does to each
+exactly what `DELETE /api/orgs/:slug/credentials/:kind/:id` does (an API
+token bound to the org or one of its projects is revoked everywhere; an
+account-wide token, an agent, an OAuth grant or a legacy key is refused on
+the org's projects only), writes one `org.credential_revoked` audit entry
+each with `reason: "sso_required"`, and sends each owner **one** security
+email counting what was revoked. At most 100 per call:
 
 ```json
 {
   "org": "acme",
-  "revoked": { "apiTokens": 3, "agents": 1, "oauthGrants": 1 },
-  "remaining": { "apiTokens": 0, "agents": 0, "oauthGrants": 0 },
-  "complete": true
+  "revoked": { "apiTokens": 2, "agents": 1, "oauthGrants": 1, "legacyKeys": 2 },
+  "remaining": { "apiTokens": 1, "agents": 0, "oauthGrants": 0, "legacyKeys": 1 },
+  "ownerOnly": { "apiTokens": 1, "agents": 0, "oauthGrants": 0, "legacyKeys": 1 },
+  "complete": false
 }
 ```
 
-`complete` is false while some are left (call again) or when a revocation
-failed part way (`error` says why; those before it stand). An admin's own
+Only the owner may revoke the owner's own credentials. Called by an admin who
+is not the owner, the owner's covered credentials are skipped: counted in
+`remaining`, and again in `ownerOnly` (absent when there are none), and never
+touched. `complete` is false while some are left (call again, or, for
+`ownerOnly`, ask the owner) or when a revocation failed part way (`error`
+says why; those before it stand). An admin's own
 covered credential is revoked too, so an admin calling with one of their own
 account-wide tokens loses it on the org from the next request.
 
@@ -202,19 +207,30 @@ after the setting was turned on, turns the requirement off and audits why
   grants (MCP connections, CLI sign-ins) of the org's members, its owner
   included, that can reach the org's projects: API tokens bound to the org or
   one of its projects, account-wide API tokens, agents with their own token,
-  and OAuth grants. Each with its `kind` (`api_token`, `agent` or
-  `oauth_grant`), `id`, `owner` (`id`, `username`), `name`, `scope`,
-  `createdAt`, `lastUsedAt`, `expiresAt`, `reach` and `refusedForOrg`. Never a
-  token value, hash or prefix.
+  and OAuth grants; and every live member's legacy account key
+  (`kind: "legacy_key"`, `name: "Legacy API key"`, `scope: "read_write"`,
+  `reach: "wider"`, never expiring, `createdAt` the account's creation),
+  listed for each member because Stratum can't tell whether one is in use.
+  Each with its `kind` (`api_token`, `agent`, `oauth_grant` or `legacy_key`),
+  `id`, `owner` (`id`, `username`), `name`, `scope`, `createdAt`,
+  `lastUsedAt`, `expiresAt`, `reach`, `refusedForOrg` and `revocable` (false
+  for the org owner's own credentials when the caller is not the owner).
+  Never a token value, hash or prefix. A legacy key's `id` is derived from the
+  key the account holds now, so it changes when the key is rotated or
+  disabled.
 - `DELETE /api/orgs/:slug/credentials/:kind/:id` — revoke one. `reach: org`
   (bound to the org or one of its projects): the token is revoked and stops
   working everywhere (`outcome: "revoked"`). `reach: wider` (an account-wide
-  token, an agent, an OAuth grant): it is refused on the org's projects only
-  and keeps working elsewhere (`outcome: "refused_for_org"`); refusing an agent
-  also refuses the grants that act as it. Already refused: `outcome:
-  "unchanged"`, nothing written. A credential that does not reach the org is
-  `404`. Each revocation writes one `org.credential_revoked` audit entry and
-  emails the credential's owner.
+  token, an agent, an OAuth grant, a legacy key): it is refused on the org's
+  projects only and keeps working elsewhere (`outcome: "refused_for_org"`);
+  refusing an agent also refuses the grants that act as it. Already refused:
+  `outcome: "unchanged"`, nothing written. A credential that does not reach
+  the org, or a legacy key id for a key since rotated, is `404`. The org
+  owner's own credential, for anyone but the owner, is
+  `403 OWNER_CREDENTIAL`, nothing written. A revocation can't be undone: the
+  credential's owner makes a new one (for a legacy key, rotates it). Each
+  revocation writes one `org.credential_revoked` audit entry and emails the
+  credential's owner.
 
 ```json
 {
@@ -230,7 +246,8 @@ after the setting was turned on, turns the requirement off and audits why
     "lastUsedAt": "2026-12-22T18:40:00.000Z",
     "expiresAt": null,
     "reach": "wider",
-    "refusedForOrg": true
+    "refusedForOrg": true,
+    "revocable": true
   }
 }
 ```

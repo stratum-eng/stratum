@@ -1,23 +1,54 @@
 /**
  * Per-org refusals of a credential (SI-439), kept in KV: an org admin stopped
  * a credential whose reach is wider than the org (an account-wide API token,
- * an agent, an OAuth grant) from reaching the org's projects, without deleting
- * it. No migration: one key per (org, credential), so a refusal is a single
- * idempotent write and two admins refusing at once can't lose each other's.
+ * an agent, an OAuth grant, the legacy account key) from reaching the org's
+ * projects, without deleting it. No migration: one key per (org, credential),
+ * so a refusal is a single idempotent write and two admins refusing at once
+ * can't lose each other's.
  *
  * The key's presence is the refusal. Its value (and the key's metadata, so a
  * listing needs no second read) holds only when it was made; who made it is in
  * the org's audit log, so nothing here names a person.
  *
  * Credential ids are random and never given again, so a refusal of a credential
- * that is later deleted can never apply to another one.
+ * that is later deleted can never apply to another one. A legacy key's id is
+ * derived from the key it holds (`legacyKeyCredentialId`), so a rotated key
+ * gets a new one.
  */
+import { hashToken } from "../utils/crypto";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
 
-/** The credentials an org admin can see and stop (SI-439). */
-export const ORG_CREDENTIAL_KINDS = ["api_token", "agent", "oauth_grant"] as const;
+/**
+ * The credentials an org admin can see and stop (SI-439), and the legacy
+ * account key (`users.token_hash`, SI-443).
+ */
+export const ORG_CREDENTIAL_KINDS = ["api_token", "agent", "oauth_grant", "legacy_key"] as const;
 export type OrgCredentialKind = (typeof ORG_CREDENTIAL_KINDS)[number];
+
+/** Hex characters of the legacy key's derived fingerprint. */
+const LEGACY_KEY_FINGERPRINT_LENGTH = 16;
+
+/**
+ * The id the org credentials listing gives a member's legacy account key
+ * (SI-443): `lk_<fingerprint>_<user id>`. The legacy key has no row of its own,
+ * so its id names the account and the key it holds now. The fingerprint is
+ * derived from the stored hash through a second, domain-separated hash, so it
+ * is no part of the hash (nor of the slice a workspace git credential records)
+ * and can't be matched against either. Rotating or disabling the key changes
+ * it: the new key is a new credential, and a refusal of the old one never
+ * applies to it.
+ */
+export async function legacyKeyCredentialId(userId: string, tokenHash: string): Promise<string> {
+  const derived = await hashToken(`stratum:org-credential:legacy-key:v1:${tokenHash}`);
+  return `lk_${derived.slice(0, LEGACY_KEY_FINGERPRINT_LENGTH)}_${userId}`;
+}
+
+/** The account a legacy key id names, or null when it is not one. */
+export function legacyKeyCredentialOwner(id: string): string | null {
+  const match = /^lk_[0-9a-f]{16}_(.+)$/.exec(id);
+  return match?.[1] ?? null;
+}
 
 /** Narrow any value to a kind, or null when it is not one. */
 export function asOrgCredentialKind(value: unknown): OrgCredentialKind | null {

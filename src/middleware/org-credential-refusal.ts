@@ -17,7 +17,7 @@ type AppContext = Context<{ Bindings: Env }>;
 /**
  * Enforces an org admin's refusal of a credential (SI-439) on THAT ORG'S
  * resources only. Runs after `authMiddleware`; a request with no API token,
- * agent or OAuth grant passes straight through without a read.
+ * agent, OAuth grant or legacy key passes straight through without a read.
  *
  * Two halves, mirroring `orgTokenLifetimeMiddleware` (SI-403):
  * - Before routing: `/api/orgs/:slug/*` is refused for a member's credential
