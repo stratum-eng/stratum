@@ -292,7 +292,7 @@ all.
 | Account deletion (`DELETE /api/users/me`) | Deletes the account and its owned projects (including their Artifacts repositories), revokes tokens and sessions, deletes a stored GitHub authorization and asks GitHub to revoke it, and anonymizes contributions to other people's projects and audit log entries. See [Users API](../api/endpoints/users.md#delete-account) |
 | Import job records | Pruned after 30 days by the daily housekeeping cron |
 | Sign-in links (the email, username and invite code they were sent for) | Deleted by an hourly job an hour after they expire, used or not. A link is good for minutes |
-| Expired sessions | Deleted by the daily housekeeping cron one to two days after they expire |
+| Expired sessions | Deleted by the daily housekeeping cron one to three days after they expire. The cron runs once a day at 06:00 UTC and counts whole days, so each period in this table can run up to a day over |
 | Org invites (the invited email address) | Deleted by the daily housekeeping cron 30 days after the invite was used, withdrawn, declined or expired. Open invites are kept until one of those happens |
 | Instance sign-up invites (the invited email address or GitHub login) | An unused invite is deleted 90 days after it was made, and a withdrawn one when it is withdrawn. A used invite keeps its row, which records that the account came in by invite, but the daily housekeeping cron removes its email address once the account has been created; a GitHub login stays |
 | Project events (the activity feed and the outbox for webhooks) | Deleted 90 days after they were raised, once delivered or failed. Undelivered events are kept until the outbox is done with them |
