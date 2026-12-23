@@ -79,7 +79,9 @@ export const ProjectSetupCard: FC<{
         <Item n={1} title="Install the Stratum GitHub App" status={checklist.app}>
           {checklist.app === "not_needed" ? (
             <p class="setup-step-text">
-              This project has no GitHub repository for the App to reach, so it needs none.
+              {checklist.appNotNeeded === "no_app"
+                ? "This instance has no Stratum GitHub App set up, so there is nothing to install. Its operator can add one."
+                : "This project has no GitHub repository for the App to reach, so it needs none."}
             </p>
           ) : (
             <>
@@ -117,15 +119,20 @@ export const ProjectSetupCard: FC<{
                 ? `This instance pays for up to ${formatUsd(funding.usd)} of AI review on this project a day. Past that, a person reviews each change until the next day (UTC).`
                 : funding.hasKey
                   ? "This project runs AI review on its own provider key."
-                  : funding.providersOffered
-                    ? "This instance pays for no AI review on this project. Add your own provider key, or a person reviews each change."
-                    : "This instance pays for no AI review on this project and offers no provider for your own key, so a person reviews each change."}
+                  : aiReview.status === "unknown"
+                    ? "This instance pays for no AI review on this project, and Stratum couldn't check the project's provider keys just now."
+                    : funding.providersOffered
+                      ? "This instance pays for no AI review on this project. Add your own provider key, or a person reviews each change."
+                      : "This instance pays for no AI review on this project and offers no provider for your own key, so a person reviews each change."}
           </p>
-          {funding.kind === "own_key" && funding.providersOffered && !funding.hasKey && (
-            <a href={OWN_MODEL_KEY_DOCS_URL} target="_blank" rel="noopener noreferrer">
-              Bringing your own model key
-            </a>
-          )}
+          {funding.kind === "own_key" &&
+            funding.providersOffered &&
+            !funding.hasKey &&
+            aiReview.status !== "unknown" && (
+              <a href={OWN_MODEL_KEY_DOCS_URL} target="_blank" rel="noopener noreferrer">
+                Bringing your own model key
+              </a>
+            )}
         </Item>
         <Item n={4} title="Get a first verdict" status={checklist.firstVerdict}>
           <p class="setup-step-text">

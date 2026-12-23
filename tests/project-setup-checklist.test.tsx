@@ -228,14 +228,22 @@ describe("the setup card's items", () => {
       sourceOwner: undefined,
       sourceRepo: undefined,
     });
-    expect((await checklist({}, blank))?.app).toBe("not_needed");
-    expect((await checklist({ GITHUB_APP_ID: undefined }))?.app).toBe("not_needed");
+    expect(await checklist({}, blank)).toMatchObject({
+      app: "not_needed",
+      appNotNeeded: "no_repo",
+    });
+    expect(await checklist({ GITHUB_APP_ID: undefined })).toMatchObject({
+      app: "not_needed",
+      appNotNeeded: "no_app",
+    });
     expect(appCoverage).not.toHaveBeenCalled();
   });
 
   it("says the App couldn't be checked when GitHub didn't answer", async () => {
     vi.mocked(appCoverage).mockResolvedValue("unknown");
-    expect((await checklist())?.app).toBe("unknown");
+    const result = await checklist();
+    expect(result?.app).toBe("unknown");
+    expect(result?.appNotNeeded).toBeUndefined();
   });
 
   it("shows the policy as unknown when the page couldn't read the default branch", async () => {
@@ -424,6 +432,28 @@ describe("the card's words", () => {
     });
     expect(ownKey).toContain("pays for no AI review on this project. Add your own provider key");
     expect(ownKey).toContain("Bringing your own model key");
+  });
+
+  it("says why the App isn't needed", () => {
+    expect(render({ ...base, app: "not_needed", appNotNeeded: "no_repo" })).toContain(
+      "This project has no GitHub repository for the App to reach",
+    );
+    const noApp = render({ ...base, app: "not_needed", appNotNeeded: "no_app" });
+    expect(noApp).toContain("This instance has no Stratum GitHub App set up");
+    expect(noApp).not.toContain("no GitHub repository");
+  });
+
+  it("says a provider key couldn't be checked rather than asking for one", () => {
+    const html = render({
+      ...base,
+      aiReview: {
+        status: "unknown",
+        funding: { kind: "own_key", hasKey: false, providersOffered: true },
+      },
+    });
+    expect(html).toContain("couldn&#39;t check the project&#39;s provider keys just now");
+    expect(html).not.toContain("Add your own provider key");
+    expect(html).not.toContain("Bringing your own model key");
   });
 
   it("marks each state in words", () => {

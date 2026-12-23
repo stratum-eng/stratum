@@ -49,6 +49,8 @@ export type AiReviewFunding =
 
 export interface ProjectSetupChecklist {
   app: SetupItemStatus;
+  /** Why the App isn't needed: the project has no GitHub repository, or the instance has no App. */
+  appNotNeeded?: "no_repo" | "no_app";
   policy: SetupItemStatus;
   aiReview: { status: SetupItemStatus; funding: AiReviewFunding };
   firstVerdict: SetupItemStatus;
@@ -121,14 +123,20 @@ export interface ProjectSetupInputs {
 type SetupEnv = Env;
 
 /** Item 1: the GitHub App reaches the linked repository. */
-async function appItem(env: SetupEnv, project: ProjectEntry, logger: Logger) {
+async function appItem(
+  env: SetupEnv,
+  project: ProjectEntry,
+  logger: Logger,
+): Promise<Pick<ProjectSetupChecklist, "app" | "appNotNeeded">> {
   const repo = resolveGitHubRepo(project);
   // A blank project, or one with no GitHub repository: nothing to install.
-  if (!repo) return "not_needed" as const;
+  if (!repo) return { app: "not_needed", appNotNeeded: "no_repo" };
   // An instance with no App can't offer one; there is nothing to install either.
-  if (!(env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY)) return "not_needed" as const;
+  if (!(env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY)) {
+    return { app: "not_needed", appNotNeeded: "no_app" };
+  }
   const coverage = await appCoverage(env, repo.owner, repo.repo, projectPrincipal(project), logger);
-  return coverage === "covered" ? "done" : coverage === "not_covered" ? "todo" : "unknown";
+  return { app: coverage === "covered" ? "done" : coverage === "not_covered" ? "todo" : "unknown" };
 }
 
 /** Item 3: who pays for AI review on this project. */
@@ -256,7 +264,7 @@ export async function buildProjectSetupChecklist(
   ]);
   const policy: SetupItemStatus =
     inputs.policyApplies === undefined ? "unknown" : inputs.policyApplies ? "done" : "todo";
-  const checklist: ProjectSetupChecklist = { app, policy, aiReview, firstVerdict, people };
+  const checklist: ProjectSetupChecklist = { ...app, policy, aiReview, firstVerdict, people };
 
   if (setupChecklistComplete(checklist)) {
     try {
