@@ -1,0 +1,2 @@
+### Changed
+- **The org members page and the org activity page make fewer database queries.** The members page reads every team's members in one query rather than one per team, and the activity page reads the change titles of every project on the page in one query. A new test keeps a query budget for nine busy pages and API routes, and fails when one goes over or starts making more queries as data grows.

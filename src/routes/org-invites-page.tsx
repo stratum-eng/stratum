@@ -95,6 +95,7 @@ import {
   createTeam,
   deleteTeam,
   getTeam,
+  listOrgTeamMembers,
   listTeamMembers,
   listTeams,
   removeTeamMember,
@@ -580,16 +581,17 @@ async function teamRows(
 ): Promise<OrgTeamRow[]> {
   const listed = await listTeams(c.env.DB, logger, orgId);
   if (!listed.success) throw listed.error;
+  // Every team's members in one query, not one per team (SI-452).
+  const teamMembers = await listOrgTeamMembers(c.env.DB, logger, orgId);
+  if (!teamMembers.success) throw teamMembers.error;
   const names = new Map(members.map((member) => [member.userId, member.username]));
   const rows: OrgTeamRow[] = [];
   for (const team of [...listed.data].sort((a, b) => a.name.localeCompare(b.name))) {
-    const ids = await listTeamMembers(c.env.DB, logger, team.id);
-    if (!ids.success) throw ids.error;
     rows.push({
       id: team.id,
       name: team.name,
       permissions: team.permissions,
-      members: ids.data
+      members: (teamMembers.data.get(team.id) ?? [])
         .filter((id) => names.has(id))
         .map((id) => ({ userId: id, username: names.get(id) ?? "" }))
         .sort((a, b) => a.username.localeCompare(b.username)),

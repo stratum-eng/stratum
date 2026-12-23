@@ -145,7 +145,7 @@ import {
   setUserDisplayName,
   setUserTelemetryOptOut,
 } from "../storage/users";
-import type { ApiTokenScope, CommitLogEntry, Env, ProjectEntry } from "../types";
+import type { ApiTokenScope, Change, CommitLogEntry, Env, ProjectEntry } from "../types";
 import { getUserNamespace, projectDefaultBranch } from "../types";
 import {
   CHANGES_PAGE_SIZE,
@@ -3576,8 +3576,49 @@ export async function changeTitlesById(
   if (ids.length === 0) return {};
   const result = await getChangesByIds(db, logger, ids);
   if (!result.success) return {};
+  return titlesInProject(project, result.data);
+}
+
+/**
+ * {@link changeTitlesById} for several projects at once, in one query rather
+ * than one per project (SI-452): the org activity page names changes from
+ * every project on its page. Each project gets only the titles of its own
+ * changes among the ids asked for it, exactly as `changeTitlesById` would
+ * give it, keyed by project id. When the read fails every project gets none.
+ */
+export async function changeTitlesForProjects(
+  db: D1Database,
+  logger: ReturnType<typeof createLogger>,
+  requests: ReadonlyArray<{ project: { id: string; name: string }; changeIds: Iterable<string> }>,
+): Promise<Map<string, Record<string, string>>> {
+  const wanted = requests.map((request) => ({
+    project: request.project,
+    ids: new Set(request.changeIds),
+  }));
+  const all = [...new Set(wanted.flatMap((entry) => [...entry.ids]))];
+  const result = all.length > 0 ? await getChangesByIds(db, logger, all) : undefined;
+  const titles = new Map<string, Record<string, string>>();
+  for (const entry of wanted) {
+    titles.set(
+      entry.project.id,
+      result?.success === true
+        ? titlesInProject(
+            entry.project,
+            result.data.filter((change) => entry.ids.has(change.id)),
+          )
+        : {},
+    );
+  }
+  return titles;
+}
+
+/** The titles of the changes that belong to this project, by change id. */
+function titlesInProject(
+  project: { id: string; name: string },
+  changes: Change[],
+): Record<string, string> {
   const titles: Record<string, string> = {};
-  for (const change of result.data) {
+  for (const change of changes) {
     // Rows written before project ids carry only the name.
     const sameProject =
       change.projectId !== undefined

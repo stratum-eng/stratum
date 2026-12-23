@@ -19,6 +19,7 @@ import {
   createTeam,
   deleteTeam,
   getTeam,
+  listOrgTeamMembers,
   listTeamMembers,
   listTeams,
   removeTeamMember,
@@ -169,6 +170,31 @@ describe("team storage", () => {
     });
   });
 
+  it("lists every team's members of one org in one read, and no other org's", async () => {
+    const eng = await team(db, acme, "eng", "write");
+    const ops = await team(db, acme, "ops");
+    await team(db, acme, "empty");
+    const betaEng = await team(db, beta, "beta-eng");
+    await addTeamMember(db, logger, eng.id, "usr_dev");
+    await addTeamMember(db, logger, eng.id, "usr_rita");
+    await addTeamMember(db, logger, ops.id, "usr_dev");
+    await addTeamMember(db, logger, betaEng.id, "usr_bea");
+    const listed = await listOrgTeamMembers(db, logger, acme);
+    expect(listed.success).toBe(true);
+    if (!listed.success) return;
+    // The same members, team by team, as asking each team on its own; a team
+    // with nobody on it has no entry.
+    expect([...listed.data.keys()].sort()).toEqual([eng.id, ops.id].sort());
+    for (const id of [eng.id, ops.id]) {
+      const one = await listTeamMembers(db, logger, id);
+      expect(one.success && [...one.data].sort()).toEqual([...(listed.data.get(id) ?? [])].sort());
+    }
+    expect(await listOrgTeamMembers(db, logger, "org_none")).toEqual({
+      success: true,
+      data: new Map(),
+    });
+  });
+
   describe("when the database fails", () => {
     for (const [label, thrown] of [
       ["an Error", new Error("D1_ERROR: boom")],
@@ -182,6 +208,7 @@ describe("team storage", () => {
           await addTeamMember(broken, logger, "team_1", "usr_dev"),
           await removeTeamMember(broken, logger, "team_1", "usr_dev"),
           await listTeamMembers(broken, logger, "team_1"),
+          await listOrgTeamMembers(broken, logger, acme),
           await deleteTeam(broken, logger, "team_1"),
         ];
         for (const result of results) {
