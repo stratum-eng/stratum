@@ -13,15 +13,8 @@ import {
   MAX_FILE_BYTES,
   resolveConflict,
 } from "../storage/git-ops";
-import { getProject, getProjectByPath, getWorkspace, setProject } from "../storage/state";
-import {
-  checkForSyncUpdates,
-  getSyncHistory,
-  getSyncStatus,
-  recordSyncHistory,
-  setSyncSettings,
-  updateProjectAfterSync,
-} from "../storage/sync";
+import { getProjectByPath, getWorkspace, setProject } from "../storage/state";
+import { getSyncHistory, getSyncStatus, recordSyncHistory, setSyncSettings } from "../storage/sync";
 import type { CredentialBinding, Env } from "../types";
 import { projectDefaultBranch, projectDisplayName } from "../types";
 import { canWriteProject, credentialBindingFrom } from "../utils/authz";
@@ -29,7 +22,6 @@ import { isGitDirPath } from "../utils/commit-paths";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
-import { notFound, ok } from "../utils/response";
 import { isTraversalPath } from "../utils/validation";
 import { requireAdmin, routeLogger } from "./mirror";
 
@@ -66,103 +58,7 @@ async function verifyProjectAccess(
 // GET /projects/:namespace/:slug/sync/status lives in routes/projects.ts,
 // which is mounted first and serves readers a view without the raw sync error,
 // settings or import logs (SI-140). A second handler here would never run.
-
-/**
- * POST /projects/:namespace/:slug/sync
- * Trigger a sync check and potentially sync if updates available
- */
-app.post("/projects/:namespace/:slug/sync", async (c) => {
-  const userId = c.get("userId");
-  if (!userId) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-
-  const { namespace, slug } = c.req.param();
-  const logger = createLogger({
-    requestId: crypto.randomUUID(),
-    path: c.req.path,
-    method: c.req.method,
-    userId,
-  });
-
-  logger.info("Manual sync triggered", { namespace, slug });
-
-  // Verify project access
-  const hasAccess = await verifyProjectAccess(
-    c.env,
-    namespace,
-    slug,
-    userId,
-    credentialBindingFrom(c),
-    logger,
-  );
-  if (!hasAccess) {
-    logger.warn("Unauthorized sync attempt", { namespace, slug, userId });
-    return c.json({ error: "Forbidden - You do not have access to this project" }, 403);
-  }
-
-  // Get project first
-  const projectResult = await getProject(c.env.STATE, `${namespace}/${slug}`, logger);
-  if (!projectResult.success) {
-    return notFound("Project", `${namespace}/${slug}`);
-  }
-  const project = projectResult.data;
-
-  // First check for updates
-  const checkResult = await checkForSyncUpdates(c.env.STATE, project, undefined, logger);
-
-  if (!checkResult.success) {
-    logger.error("Sync check failed", checkResult.error, { namespace, slug });
-    // Propagate the error status code from the underlying error (e.g., 400 for INVALID_STATE)
-    const statusCode = (checkResult.error.statusCode || 500) as 400 | 401 | 403 | 404 | 500 | 502;
-    return c.json(
-      {
-        error: "Failed to check for updates",
-        message: checkResult.error.message,
-        code: checkResult.error.code,
-      },
-      statusCode,
-    );
-  }
-
-  const updateInfo = checkResult.data;
-
-  // If no updates, just return the status
-  if (!updateInfo.hasUpdates) {
-    return ok({
-      message: "No updates available",
-      upToDate: true,
-      lastSyncedCommit: updateInfo.currentCommit,
-    });
-  }
-
-  // There are updates - perform sync
-  logger.info("Syncing project", {
-    namespace,
-    slug,
-    commitsBehind: updateInfo.commitsBehind,
-    latestCommit: updateInfo.latestCommit?.slice(0, 7),
-  });
-
-  const syncResult = await updateProjectAfterSync(
-    c.env.STATE,
-    project,
-    updateInfo.latestCommit || "",
-    logger,
-  );
-
-  if (!syncResult.success) {
-    logger.error("Sync failed", syncResult.error, { namespace, slug });
-    return c.json({ error: "Sync failed", message: syncResult.error.message }, 500);
-  }
-
-  return ok({
-    message: `Synced successfully - ${updateInfo.commitsBehind || 0} commit(s) pulled`,
-    synced: true,
-    commitsBehind: updateInfo.commitsBehind,
-    latestCommit: updateInfo.latestCommit,
-  });
-});
+// POST /projects/:namespace/:slug/sync lives in routes/projects.ts as well (SI-432).
 
 /**
  * POST /projects/:namespace/:slug/sync/settings

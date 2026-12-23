@@ -1,11 +1,10 @@
 /**
  * SI-309, second half: the branches of `src/routes/projects.ts` that change a
- * project as a whole — sync (`POST .../sync`, this router's copy, which the
- * Worker serves ahead of the duplicate in routes/sync-management.ts), its
- * status, project creation, deletion and the move into an organization —
- * driven through the whole Worker with real auth, real SQLite and an in-memory
- * KV. Anything that reaches a git provider, Artifacts or a queue is stood in
- * for; storage runs for real unless a test makes one call fail.
+ * project as a whole — sync (`POST .../sync`), its status, project creation,
+ * deletion and the move into an organization — driven through the whole
+ * Worker with real auth, real SQLite and an in-memory KV. Anything that
+ * reaches a git provider, Artifacts or a queue is stood in for; storage runs
+ * for real unless a test makes one call fail.
  *
  * Deletion and the move are owner-only, and answer everyone else with the
  * same 404 a missing project gets.

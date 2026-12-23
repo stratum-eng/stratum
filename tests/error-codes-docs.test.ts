@@ -102,9 +102,9 @@ const NOT_DOCUMENTED: Record<string, string> = {
     "Raised by background imports, which record it on the import, and by resync, which answers RESYNC_UPSTREAM_UNAVAILABLE",
   PR_FETCH_TOO_LARGE: "Its only caller, the pull request import, answers PR_TOO_LARGE in its place",
   INVALID_STATE:
-    "Reaches no client: the sync route that passed it on is shadowed by the projects router's own POST .../sync, which answers a code-less 500; GitHub verdict posting only logs it, and import status writes take only valid statuses",
+    "Reaches no client: POST .../sync refuses a project it can't sync from before the update check that raises it, the scheduled auto-sync only logs it, the import cancel route answers it as a code-less 400, GitHub verdict posting only logs it, and import status writes take only valid statuses",
   SYNC_ERROR:
-    "Reaches no client: the sync route that passed it on is shadowed by the projects router's own POST .../sync, which answers a code-less 500",
+    "Reaches no client: POST .../sync answers a failed update check with a code-less 500 and records it on the project, and the scheduled auto-sync only logs it",
   EEXIST: ERRNO,
   EINVAL: ERRNO,
   EISDIR: ERRNO,
