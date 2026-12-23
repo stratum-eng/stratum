@@ -9,7 +9,8 @@
  *
  * - every Stratum API call, a `curl` to the instance or an endpoint line such
  *   as `` `POST /api/projects/{namespace}/{slug}/changes` ``, reaches a route of
- *   the app (not the not-found fallback, not 405), and the credential the page
+ *   the app (not the not-found fallback, not 405, not a server error of 500 or
+ *   more, SI-416), and the credential the page
  *   passes is accepted. An endpoint line names no credential, so it is signed
  *   with whichever of the fixture's (a personal token, a browser session, the
  *   admin key) the route accepts; a signed callback's signature refusal counts
@@ -32,9 +33,11 @@
  * Each API call gets a fresh instance holding the projects, change and comment
  * the examples name, so a call that moves or deletes something cannot change
  * what the next one finds.
- * The app runs in-process on SQLite and in-memory KV and R2; `fetch` is
- * stubbed, so nothing leaves the process, and every credential is a test value
- * minted here.
+ * The app runs in-process on SQLite, in-memory KV and R2, and a fake Artifacts
+ * binding whose repositories are real git repositories, with the GitHub App,
+ * SSO and the deploy secret store configured; `fetch` is stubbed, so nothing
+ * leaves the process (the fixture answers for Artifacts and GitHub's API), and
+ * every credential and key is a test value minted here.
  */
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
