@@ -7,19 +7,25 @@
  * A test that uses `send` or `check` must mock `src/ui/pages/error` so its
  * `notFoundResponse` counts into `./not-found-counter`; that is how a request
  * that reached no route is told from a route's own 404. It must also stub
- * `fetch`, so nothing leaves the process.
+ * `fetch`, so nothing leaves the process: `send` puts the fixture's own
+ * network (its Artifacts remotes and a scripted GitHub API) in front of that
+ * stub for the length of each request.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import git from "isomorphic-git";
 import worker from "../../src/index";
 import { SESSION_COOKIE } from "../../src/services/second-factor";
 import { createApiToken } from "../../src/storage/api-tokens";
+import { linkInstallation, upsertInstallation } from "../../src/storage/github-installations";
 import { addOrgMember, createOrg } from "../../src/storage/orgs";
 import { createSession } from "../../src/storage/sessions";
 import type { Env } from "../../src/types";
 import { hashToken } from "../../src/utils/crypto";
 import type { Logger } from "../../src/utils/logger";
-import { fakeCredential } from "./fake-credential";
+import { commitFiles, type FakeArtifacts, makeFakeArtifacts } from "./fake-artifacts-namespace";
+import { fakeCredential, pemBlock } from "./fake-credential";
+import { FakeGitRemote } from "./fake-git-server";
 import { makeFakeKV } from "./fake-kv";
 import { makeFakeR2 } from "./fake-r2";
 import { fallback } from "./not-found-counter";
@@ -36,6 +42,8 @@ export const RUN_TS = "2026-01-01T00:00:00Z";
 export const CHANGE_ID = "chg_runbook";
 export const SAMPLE_SHA = "a".repeat(40);
 export const ADMIN_KEY = fakeCredential("admin-key-", "r".repeat(32));
+/** The GitHub App installation the pages' examples name, linked to the org. */
+export const INSTALLATION_ID = 777;
 
 export interface AllowlistEntry {
   file: string;
@@ -810,6 +818,17 @@ export interface Fixture {
   token: string;
   /** A browser session of the same user, signed in just now. */
   session: string;
+  /** The Artifacts binding's repositories, one per project. */
+  artifacts: FakeArtifacts;
+  /**
+   * The instance's network: the Artifacts git remotes and the GitHub API
+   * answer here; anything else goes to `outside`, the test's stubbed `fetch`.
+   */
+  network(
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    outside: typeof fetch,
+  ): Promise<Response>;
 }
 
 export interface FixtureOptions {
@@ -838,32 +857,195 @@ const ctx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
+/** Random bytes as hex: a test-only secret, made at runtime. */
+function randomSecret(bytes = 32): string {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+interface Secrets {
+  appPrivateKey: string;
+  appClientSecret: string;
+  ssoEncryptionSecret: string;
+  deploySecretKey: string;
+}
+
+let secrets: Promise<Secrets> | undefined;
+
+/**
+ * The instance's test-only secrets, made once per test file: the GitHub App's
+ * private key (an RSA key generated here, PKCS#8 as the App needs), its OAuth
+ * client secret, and the keys SSO and the deploy secret store derive theirs
+ * from. No secret sits in the source.
+ */
+function testSecrets(): Promise<Secrets> {
+  secrets ??= (async () => {
+    const pair = (await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const der = (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer;
+    let binary = "";
+    for (const byte of new Uint8Array(der)) binary += String.fromCharCode(byte);
+    return {
+      appPrivateKey: pemBlock("PRIVATE KEY", (btoa(binary).match(/.{1,64}/g) ?? []).join("\n")),
+      appClientSecret: randomSecret(20),
+      ssoEncryptionSecret: randomSecret(),
+      deploySecretKey: randomSecret(),
+    };
+  })();
+  return secrets;
+}
+
+/**
+ * What every project's repository holds: on `main`, the files the pages read
+ * back (`.stratum/policy.yaml`, `.stratum/ci.yaml`); a `trunk` branch at the
+ * same commit; and a tag. An import clones it too.
+ */
+let seed: Promise<FakeGitRemote> | undefined;
+
+function seedRepository(): Promise<FakeGitRemote> {
+  seed ??= (async () => {
+    const remote = new FakeGitRemote();
+    await remote.init();
+    const sha = await commitFiles(
+      remote,
+      {
+        "README.md": "# app\n",
+        ".stratum/policy.yaml": "gates: []\n",
+        ".stratum/ci.yaml": "jobs: {}\n",
+      },
+      "Initial commit",
+    );
+    const { fs, dir } = remote.repo;
+    await git.tag({ fs, dir, ref: "v1.0.0", object: sha });
+    // The branch the API reference's branch example starts from.
+    await git.branch({ fs, dir, ref: "trunk", object: sha });
+    return remote;
+  })();
+  return seed;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
+ * GitHub's API, as far as the documented calls reach it: every repository is
+ * public, the GitHub App is installed on it (installation
+ * {@link INSTALLATION_ID}) and mints a token for it. Anything else is
+ * GitHub's 404.
+ */
+function fakeGitHub(url: URL, init: RequestInit | undefined): Response {
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method === "GET" && /^\/repos\/[^/]+\/[^/]+\/installation$/.test(url.pathname)) {
+    return json({ id: INSTALLATION_ID, account: { login: url.pathname.split("/")[2] } });
+  }
+  const repo = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/);
+  if (method === "GET" && repo) {
+    return json({
+      id: 4242,
+      name: repo[2],
+      full_name: `${repo[1]}/${repo[2]}`,
+      private: false,
+      visibility: "public",
+      default_branch: "main",
+      size: 12,
+    });
+  }
+  if (method === "POST" && url.pathname === `/app/installations/${INSTALLATION_ID}/access_tokens`) {
+    return json(
+      {
+        token: fakeCredential("installation-", randomSecret(18)),
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        permissions: { contents: "write" },
+      },
+      201,
+    );
+  }
+  return json({ message: "Not Found" }, 404);
+}
+
 /**
  * An instance with one org (`acme`), whose admin holds a read_write personal
  * token and a browser session, and one private org project,
- * `@acme/app`, plus any other `@acme` projects and changes named. The instance
- * admin key is a test value.
+ * `@acme/app`, plus any other `@acme` projects and changes named. Each
+ * project's code is an Artifacts repository holding the seed files. The
+ * GitHub App is configured and its installation is linked to the org; SSO and
+ * the deploy secret store have their keys. Every secret is a test value.
  */
 export async function makeFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const { projects = [], changes = [], comments = [], userIsInstanceAdmin = false } = options;
+  const keys = await testSecrets();
+  const source = await seedRepository();
+  // An import clones whatever GitHub repository the page names: the seed.
+  const artifacts = makeFakeArtifacts((url) =>
+    /^https:\/\/github\.com\//.test(url) ? source : undefined,
+  );
   const sqlite = makeSqliteD1();
   const env = {
     DB: sqlite.db,
     STATE: makeFakeKV(),
     BACKUPS: makeFakeR2(),
+    ARTIFACTS: artifacts.binding,
     ADMIN_API_KEY: ADMIN_KEY,
+    APP_URL: ORIGIN,
+    GITHUB_APP_ID: "12345",
+    GITHUB_APP_PRIVATE_KEY: keys.appPrivateKey,
+    GITHUB_APP_CLIENT_ID: "Iv1.docs-check",
+    GITHUB_APP_CLIENT_SECRET: keys.appClientSecret,
+    SSO_ENCRYPTION_SECRET: keys.ssoEncryptionSecret,
+    DEPLOY_SECRET_KEY: keys.deploySecretKey,
     ...(userIsInstanceAdmin ? { ADMIN_EMAIL: "admin@test" } : {}),
   } as unknown as Env;
-  await env.DB.prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
-    .bind("usr_admin", "admin@test", "admin", await hashToken("legacy-usr_admin"))
+  // The user has a GitHub account connected, which linking an installation needs.
+  await env.DB.prepare(
+    "INSERT INTO users (id, email, username, token_hash, github_id) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind("usr_admin", "admin@test", "admin", await hashToken("legacy-usr_admin"), "1001")
     .run();
   const org = await createOrg(env.DB, logger, "usr_admin", "Acme", ORG);
   if (!org.success) throw org.error;
   await addOrgMember(env.DB, logger, org.data.id, "usr_admin", "admin");
+  const installed = await upsertInstallation(
+    env.DB,
+    {
+      installationId: INSTALLATION_ID,
+      accountLogin: "acme-gh",
+      accountId: "4242",
+      accountType: "Organization",
+    },
+    logger,
+  );
+  if (!installed.success) throw installed.error;
+  const linked = await linkInstallation(
+    env.DB,
+    INSTALLATION_ID,
+    { type: "org", id: org.data.id },
+    "usr_admin",
+    logger,
+  );
+  if (!linked.success) throw linked.error;
   for (const ref of [PROJECT, ...projects]) {
     const [namespace, slug] = ref.split("/") as [string, string];
     const owned = namespace === `@${ORG}`;
     if (!owned && namespace !== "@admin") throw new Error(`no owner for ${ref}`);
+    const repoName = `${namespace.slice(1)}__${slug}`;
+    // The project's repository, a copy of the seed (made as an import is).
+    const created = await artifacts.binding.import({
+      source: { url: "https://github.com/acme-gh/app" },
+      target: { name: repoName },
+    });
     await env.STATE.put(
       `project:${namespace}:${slug}`,
       JSON.stringify({
@@ -874,7 +1056,7 @@ export async function makeFixture(options: FixtureOptions = {}): Promise<Fixture
         ownerId: owned ? org.data.id : "usr_admin",
         ownerType: owned ? "org" : "user",
         visibility: "private",
-        remote: `https://acct.artifacts.cloudflare.net/git/x/${namespace.slice(1)}__${slug}.git`,
+        remote: created.remote,
         createdAt: new Date().toISOString(),
       }),
     );
@@ -902,9 +1084,26 @@ export async function makeFixture(options: FixtureOptions = {}): Promise<Fixture
   if (!token.success) throw token.error;
   const session = await createSession(env.DB, "usr_admin", logger);
   if (!session.success) throw session.error;
-  return { env, token: token.data.plaintext, session: session.data.id };
+  return {
+    env,
+    token: token.data.plaintext,
+    session: session.data.id,
+    artifacts,
+    network(input, init, outside) {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      const fromArtifacts = artifacts.serve(url, init);
+      if (fromArtifacts) return fromArtifacts;
+      if (url.host === "api.github.com") return Promise.resolve(fakeGitHub(url, init));
+      return outside(input, init);
+    },
+  };
 }
 
+/**
+ * Sends one request to the app. For its length the instance's network stands
+ * in for `fetch`, so the app reaches its Artifacts remotes and GitHub, and
+ * anything else still goes to the test's stub.
+ */
 export async function send(
   fixture: Fixture,
   method: string,
@@ -913,19 +1112,26 @@ export async function send(
   body: string | undefined,
 ): Promise<Sent> {
   const before = fallback.hits;
-  const res = await worker.fetch(
-    new Request(url, { method, headers, ...(body !== undefined ? { body } : {}) }),
-    fixture.env,
-    ctx,
-  );
-  // An event stream stays open for as long as the import it reports runs:
-  // its status is the answer, and its body is not read.
-  if (res.headers.get("content-type")?.includes("text/event-stream")) {
-    await res.body?.cancel();
-    return { status: res.status, fellThrough: fallback.hits !== before, text: "(event stream)" };
+  const outside = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+    fixture.network(input, init, outside)) as typeof fetch;
+  try {
+    const res = await worker.fetch(
+      new Request(url, { method, headers, ...(body !== undefined ? { body } : {}) }),
+      fixture.env,
+      ctx,
+    );
+    // An event stream stays open for as long as the import it reports runs:
+    // its status is the answer, and its body is not read.
+    if (res.headers.get("content-type")?.includes("text/event-stream")) {
+      await res.body?.cancel();
+      return { status: res.status, fellThrough: fallback.hits !== before, text: "(event stream)" };
+    }
+    const text = await res.text();
+    return { status: res.status, fellThrough: fallback.hits !== before, text: text.slice(0, 200) };
+  } finally {
+    globalThis.fetch = outside;
   }
-  const text = await res.text();
-  return { status: res.status, fellThrough: fallback.hits !== before, text: text.slice(0, 200) };
 }
 
 /** A value of another JSON type than `value`'s. */
@@ -1102,6 +1308,12 @@ export async function checkApiCall(
   ] as const) {
     if (sent.fellThrough || sent.status === 405) {
       problems.push(`${where}: no route answers it ${who} (${sent.status} ${sent.text})`);
+    }
+    // The fixture holds every binding and secret the documented routes need
+    // (SI-416), so a server error is the route failing, not the test app
+    // missing a piece: a bug, or a page documenting a call that cannot work.
+    if (sent.status >= 500) {
+      problems.push(`${where}: answers ${sent.status} ${who} (${sent.text})`);
     }
   }
   // The test's credential is an org admin's, so a 401 or 403 with it means the

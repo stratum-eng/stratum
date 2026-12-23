@@ -11,8 +11,9 @@
  *   and `https://<host>` forms, and a bare `POST /api/...` line), in a fenced
  *   block or an inline code span, reaches a route of the app: called once
  *   unauthenticated and once with the credential the runbook passes, neither
- *   call may fall through to the app's not-found fallback or answer 405, and
- *   the credentialed call may not answer 401 or 403 (a credential the app
+ *   call may fall through to the app's not-found fallback, answer 405 or
+ *   answer 500 or more (SI-416), and the credentialed call may not answer 401
+ *   or 403 (a credential the app
  *   refuses, or none where the route needs one); a single-quoted `$VAR` is
  *   checked as the literal text the shell sends;
  * - every JSON body field in those calls is one the route's parser reads: the
@@ -30,9 +31,11 @@
  *
  * The reading and checking live in `tests/helpers/doc-commands.ts`, shared
  * with the user guide and API reference check (SI-409). The app runs
- * in-process (`worker.fetch`) on SQLite and in-memory KV and R2. `fetch` is
- * stubbed, so nothing leaves the process, and every credential is a test value
- * minted here.
+ * in-process (`worker.fetch`) on SQLite, in-memory KV and R2, and a fake
+ * Artifacts binding whose repositories are real git repositories, with the
+ * GitHub App, SSO and the deploy secret store configured. `fetch` is stubbed,
+ * so nothing leaves the process: the fixture answers for Artifacts and
+ * GitHub's API. Every credential and key is a test value minted here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -166,6 +169,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("runbook commands", () => {
@@ -311,6 +315,30 @@ describe("the checker", () => {
         /admin\/restore\/drill: needs a credential the page does not pass \(40[13] /,
       ),
       expect.stringMatching(/fixture\.md:15: .*rule\/branches\/main: not the form/),
+    ]);
+  });
+
+  it("reports a documented call that answers a server error, with its line and answer", async () => {
+    const snippet = [
+      "```bash",
+      "STRATUM_URL=https://stratum.example PROJECT=@acme/app",
+      "read -rs STRATUM_AUTH",
+      'curl -s "$STRATUM_URL/api/projects/$PROJECT/branches" -K "$STRATUM_AUTH"',
+      'curl -s "$STRATUM_URL/api/health"',
+      "```",
+    ].join("\n");
+    // With every binding in place both calls answer: the health check finds
+    // its critical dependencies up (SI-416).
+    expect(await check("fixture.md", snippet, fixture)).toEqual([]);
+
+    // The route throws: reading the project's repository fails, as a broken
+    // binding would. Only the signed call reaches the read; a stranger gets
+    // the private project's 404 first.
+    vi.spyOn(fixture.artifacts.binding, "get").mockRejectedValue(new Error("binding failed"));
+    expect(await check("fixture.md", snippet, fixture)).toEqual([
+      expect.stringMatching(
+        /^fixture\.md:4: GET \$STRATUM_URL\/api\/projects\/\$PROJECT\/branches: answers 5\d\d with the page's credential \(\{"error":/,
+      ),
     ]);
   });
 
