@@ -603,6 +603,18 @@ it as `requestId` in its JSON body:
 
 The id is logged with the failure on the server. Quote it when you report one.
 
+### Who may write a workspace
+
+A workspace belongs to the person who created it. Commits, updates, remote
+credentials, pushes over git and deletes on it are for its creator (and their
+agents, which act as them) and for the project's admins: a personal project's
+owner, or the owner or an admin of the organization that owns it. The admin
+override is for the admin as a person: an agent acting for an admin writes only
+the workspaces its owner created, and gets the same `404` as any other
+non-creator on another member's workspace. A workspace from before creators
+were recorded is for the project's admins alone, and on a personal project for
+its owner's agents too.
+
 ### Locked Workspaces
 
 A workspace whose work was turned down is locked: once it has no open change
@@ -722,7 +734,8 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 - **Limits:** 2,000 paths per commit, all five kinds counted together; 25 MiB
   in all; 10 MiB per file or patch, and per patched result.
 - **Who may commit:** project write access and workspace write access (its
-  creator or a project admin). Every other refusal is a `404`.
+  creator or a project admin; see [Who may write a
+  workspace](#who-may-write-a-workspace)). Every other refusal is a `404`.
 - **Storage failure:** `502 ARTIFACTS_ERROR` when the workspace's repository
   failed the clone or the push, for example `Git error: Failed to push to
   remote`. The request was fine: send it again as it was. An `upload` is kept

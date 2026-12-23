@@ -583,7 +583,8 @@ What the credential is, and is not:
   ends it too.
 - **Needs write access.** It is refused for an `mcp:read` grant or a read-only
   token, and for anyone who cannot push to the workspace (its creator or a
-  project admin can).
+  project admin can; a connection bound to an admin's agent can push only to
+  workspaces the admin created).
 - **Audited.** Every mint is recorded as `workspace_remote.credential_minted`,
   and a refused use of an expired or revoked one as `auth.failed`. The secret
   itself is never logged or stored; only its hash is.

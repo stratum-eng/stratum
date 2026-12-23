@@ -249,14 +249,16 @@ const MATRIX: Row[] = [
   // Checks a policy file and writes nothing.
   ["POST /api/projects/:namespace/:slug/policy/check",                      "read+agent",  ok,   ok,   ok,    ok,    404,     404,    ok,   404,     404],
   // Workspaces: a project writer, on their own workspace or as an admin on anyone's.
+  // The fixture's workspace is the writer's: the admin's agent gets the same 404
+  // as any non-creator, since the admin override is for a person only.
   ["POST /api/workspaces/:namespace/:slug/workspaces",                      "write+agent", ok,   ok,   ok,    403,   403,     403,    ok,   404,     401],
-  ["POST /api/workspaces/:namespace/:slug/workspaces/:name/update",         "write+agent", ok,   ok,   ok,    404,   404,     404,    ok,   404,     401],
+  ["POST /api/workspaces/:namespace/:slug/workspaces/:name/update",         "write",       ok,   ok,   ok,    404,   404,     404,    404,  404,     401],
   // A browser session is refused before anything else (403 TOKEN_REQUIRED).
-  ["POST /api/workspaces/:namespace/:slug/workspaces/:name/remote-credential", "write+agent", ok,  ok,   ok,    404,   404,     404,    ok,   404,     401, { removedSession: 403 }],
-  ["DELETE /api/workspaces/:namespace/:slug/workspaces/:name",              "write+agent", ok,   ok,   ok,    404,   404,     404,    ok,   404,     401],
-  ["POST /api/workspaces/:name/commit",                                     "write+agent", ok,   ok,   ok,    403,   404,     404,    ok,   404,     401, { body: COMMIT_BODY }],
-  ["POST /api/workspaces/:name/commit-parts",                               "write+agent", ok,   ok,   ok,    403,   404,     404,    ok,   404,     401, { body: PART_BODY }],
-  ["DELETE /api/workspaces/:name",                                          "write+agent", ok,   ok,   ok,    404,   404,     404,    ok,   404,     401, { query: `?projectId=${PROJECT_ID}` }],
+  ["POST /api/workspaces/:namespace/:slug/workspaces/:name/remote-credential", "write",    ok,   ok,   ok,    404,   404,     404,    404,  404,     401, { removedSession: 403 }],
+  ["DELETE /api/workspaces/:namespace/:slug/workspaces/:name",              "write",       ok,   ok,   ok,    404,   404,     404,    404,  404,     401],
+  ["POST /api/workspaces/:name/commit",                                     "write",       ok,   ok,   ok,    403,   404,     404,    404,  404,     401, { body: COMMIT_BODY }],
+  ["POST /api/workspaces/:name/commit-parts",                               "write",       ok,   ok,   ok,    403,   404,     404,    404,  404,     401, { body: PART_BODY }],
+  ["DELETE /api/workspaces/:name",                                          "write",       ok,   ok,   ok,    404,   404,     404,    404,  404,     401, { query: `?projectId=${PROJECT_ID}` }],
   // Retired: 410 to every caller.
   ["POST /api/workspaces/:name/merge",                                      "nobody",      410,  410,  410,   410,   410,     410,    410,  410,     410],
   // Changes.

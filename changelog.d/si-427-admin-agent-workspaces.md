@@ -1,0 +1,2 @@
+### Changed
+- **An org admin's agent no longer writes other members' workspaces.** The project admin override on workspaces (commit, commit parts, update, remote credential, git push and delete) now applies to the admin as a person only. An agent acting for an admin writes the workspaces its owner created, like any other agent, and gets `404` on another member's workspace, the same answer as any non-creator. On a personal project the owner's agents still write every workspace, including ones from before creators were recorded.
