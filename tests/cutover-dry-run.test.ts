@@ -547,6 +547,51 @@ describe("each step makes the runbook's calls, in order, then runs its check", (
     },
   );
 
+  it.each(["rollback-5", "rollback-7"])(
+    "%s: Stratum main moving during the rollback sync stops the step before the freeze lifts",
+    async (step) => {
+      const before = step === "rollback-7" ? MERGE : MAIN;
+      const h = harness({
+        [`PUT ${API}/merge-freeze`]: [
+          [200, { frozen: true }],
+          [200, { frozen: false }],
+        ],
+        [`GET ${API}/mirror`]: OK_MIRROR(before),
+        [`GET ${API}/branches`]: [BRANCHES(before), BRANCHES("e".repeat(40))],
+        [`PUT ${API}/mirror`]: [200, { mirror: { repo: REPO, enabled: false } }],
+        [`POST ${API}/sync`]: [200, { hasUpdates: false, lastSyncedCommit: before }],
+        [`GET ${API}/changes?status=external`]: [200, { changes: [] }],
+      });
+      expect(await runDryRunCommand([step], h.io)).toBe(1);
+      // The freeze is never lifted and no GitHub rollback is asked for.
+      expect(
+        h.calls.filter((c) => c.method === "PUT" && c.url === `${API}/merge-freeze`),
+      ).toHaveLength(1);
+      expect(h.calls.some((c) => c.url === `${API}/changes?status=external`)).toBe(false);
+      expect(h.prompts).toHaveLength(0);
+      expect(h.out()).toMatch(/Stratum main unchanged/);
+    },
+  );
+
+  it("rollback: an unreadable branch list after the sync stops the step too", async () => {
+    const h = harness({
+      [`PUT ${API}/merge-freeze`]: [
+        [200, { frozen: true }],
+        [200, { frozen: false }],
+      ],
+      [`GET ${API}/mirror`]: OK_MIRROR(MAIN),
+      [`GET ${API}/branches`]: [BRANCHES(MAIN), [503, { error: "unavailable" }]],
+      [`PUT ${API}/mirror`]: [200, { mirror: { repo: REPO, enabled: false } }],
+      [`POST ${API}/sync`]: [200, { hasUpdates: false, lastSyncedCommit: MAIN }],
+      [`GET ${API}/changes?status=external`]: [200, { changes: [] }],
+    });
+    expect(await runDryRunCommand(["rollback-5"], h.io)).toBe(1);
+    expect(
+      h.calls.filter((c) => c.method === "PUT" && c.url === `${API}/merge-freeze`),
+    ).toHaveLength(1);
+    expect(h.prompts).toHaveLength(0);
+  });
+
   it("rollback: a mirror behind Stratum's main is not disabled either", async () => {
     const h = harness({
       [`PUT ${API}/merge-freeze`]: [200, { frozen: true }],

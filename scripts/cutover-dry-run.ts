@@ -568,6 +568,9 @@ function rollbackActions(target: Target, mode: "rollback-5" | "rollback-7"): Act
       judge: (reply, state) => {
         const oid = mainOid(reply);
         const same = oid !== undefined && oid === state.mainBefore;
+        // A main that moved, or can't be read, stops the rollback here: the
+        // freeze stays on and nothing on GitHub is undone until a person has
+        // looked at what changed.
         return [
           {
             status: same ? "pass" : "fail",
@@ -575,8 +578,9 @@ function rollbackActions(target: Target, mode: "rollback-5" | "rollback-7"): Act
             detail: oid
               ? same
                 ? `${oid}, as written down`
-                : `${short(oid)}, written down ${short(state.mainBefore)}`
+                : `${short(oid)}, written down ${short(state.mainBefore)}; the freeze stays on until someone has looked`
               : describeFailure(reply, "Stratum's branches"),
+            ...(same ? {} : { stop: true }),
           },
         ];
       },
