@@ -473,6 +473,8 @@ const PAGE_TO_API: Record<string, string> = {
   "POST /orgs/:slug/settings/default-policy": "PUT /api/orgs/:slug/default-policy",
   "POST /orgs/:slug/settings/sso-required": "PUT /api/orgs/:slug/security",
   "POST /orgs/:slug/settings/token-lifetime": "PUT /api/orgs/:slug/security",
+  "POST /orgs/:slug/settings/credentials/:kind/:id/revoke":
+    "DELETE /api/orgs/:slug/credentials/:kind/:id",
 };
 
 /** The people columns: who submits a form with a browser session, or nothing. */
