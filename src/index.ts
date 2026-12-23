@@ -79,6 +79,7 @@ import { policyCheckRouter } from "./routes/policy-check";
 import { posthogProxyRouter } from "./routes/posthog-proxy";
 import { prFeedbackRouter } from "./routes/pr-feedback";
 import { projectApproversRouter } from "./routes/project-approvers";
+import { projectSetupRouter } from "./routes/project-setup";
 import { projectsRouter } from "./routes/projects";
 import { restoreRouter } from "./routes/restore";
 import { resyncRouter } from "./routes/resync";
@@ -357,6 +358,7 @@ app.route("/api/projects", workspaceCleanupSettingsRouter);
 app.route("/api/projects", mergeFreezeRouter);
 // Who could approve a change today (SI-445): admins only.
 app.route("/api/projects", projectApproversRouter);
+app.route("/api/projects", projectSetupRouter);
 app.route("/api/projects", projectsRouter);
 // The CI executor's signed report on a pipeline deployment (#416). Its own
 // prefix, like /api/checks: it is outside the surfaces a project- or org-bound

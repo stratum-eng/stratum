@@ -93,6 +93,12 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
   margin-bottom: var(--space-2);
 }
 .dashboard-setup-intro { color: var(--text-muted); margin-bottom: var(--space-4); }
+/* The project page's setup card (SI-449): a heading with Dismiss beside it, then the steps. */
+.project-setup { margin-top: var(--space-4); }
+.project-setup-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.project-setup-title { font-size: var(--text-lg); font-weight: var(--weight-bold); }
+.project-setup-intro { color: var(--text-muted); margin: var(--space-2) 0 var(--space-4); max-width: var(--prose-max); }
+.project-setup .setup-steps { margin-bottom: 0; }
 /* A member's role on an org's members page: a select and its Save, on one line (SI-247). */
 .role-form { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 /* An org's teams on its members page (SI-281): one block per team, its

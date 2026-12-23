@@ -211,6 +211,31 @@ export function renderAllPages(): RenderedPage[] {
       ),
     ],
     [
+      "repo-setup",
+      () => (
+        <RepoPage
+          project={repoProject}
+          files={["README.md", "src/index.ts"]}
+          log={[]}
+          readme={null}
+          user={user}
+          canWrite={true}
+          isOwner={true}
+          nonce="sweep"
+          defaultBranch="main"
+          branchNames={["main"]}
+          setupNotice="dismissed"
+          setupChecklist={{
+            app: "todo",
+            policy: "done",
+            aiReview: { status: "done", funding: { kind: "daily_budget", usd: 2 } },
+            firstVerdict: "todo",
+            people: { status: "todo", personal: false, orgSlug: "acme", others: 0, openInvites: 0 },
+          }}
+        />
+      ),
+    ],
+    [
       "file-viewer",
       () => (
         <FileViewerPage

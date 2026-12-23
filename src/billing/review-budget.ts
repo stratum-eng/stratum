@@ -362,6 +362,28 @@ function dailyCapApplies(config: ReviewBudgetConfig, subject: ReviewBudgetSubjec
 }
 
 /**
+ * How this instance pays for a project's AI review, as the project setup card
+ * says it (SI-449): with no daily cap for the project, up to a daily amount,
+ * or not at all, so the project needs its own provider key. Read from the
+ * same settings {@link checkReviewBudget} enforces. The monthly cap is the
+ * whole instance's ceiling and is not part of the answer.
+ */
+export function reviewFundingFor(
+  env: Partial<BudgetEnv>,
+  namespace: string,
+  logger?: Logger,
+): { kind: "included" } | { kind: "daily_budget"; usd: number } | { kind: "own_key" } {
+  const config = reviewBudgetConfig(env, logger);
+  const subject = { projectId: "", namespace, projectName: "" };
+  if (!dailyCapApplies(config, subject) || config.projectDailyUsd === null) {
+    return { kind: "included" };
+  }
+  return config.projectDailyUsd > 0
+    ? { kind: "daily_budget", usd: config.projectDailyUsd }
+    : { kind: "own_key" };
+}
+
+/**
  * Whether a review call estimated at `estimateUsd` may run.
  *
  * Fails CLOSED on a database error: a cap that admits whatever it cannot read
