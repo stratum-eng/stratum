@@ -17,6 +17,7 @@ import { deleteGaugeCharges } from "./gauge-index";
 import { artifactsRepoNameFromRemote, deleteStagedTrees } from "./git-ops";
 import { deleteIdentitiesForUser } from "./identities";
 import { deleteOAuthDataForUser } from "./oauth";
+import { deleteOrgCredentialRefusals, orgCredentialRefusalPrefix } from "./org-credential-refusals";
 import { deleteOrgDefaultPolicy, orgDefaultPolicyKey } from "./org-default-policy";
 import { withdrawInvitesSentBy } from "./org-invites";
 import { deleteOrgTokenLifetime, orgTokenLifetimeKey } from "./org-token-lifetime";
@@ -1243,6 +1244,12 @@ async function resolveOrgOwnership(
     await deleteOrgTokenLifetime(env.STATE, org.id);
   } catch {
     residuals.push(`kv:${orgTokenLifetimeKey(org.id)}`);
+  }
+  // Its credential refusals (SI-439) likewise.
+  try {
+    await deleteOrgCredentialRefusals(env.STATE, org.id);
+  } catch {
+    residuals.push(`kv:${orgCredentialRefusalPrefix(org.id)}*`);
   }
   await db.prepare("DELETE FROM orgs WHERE id = ?").bind(org.id).run();
   // The org's audit rows outlive it (the trail is append-only); this is the

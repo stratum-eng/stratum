@@ -272,6 +272,19 @@ export class StratumClient {
     return this.request<unknown>("DELETE", `${orgPath(org)}/default-policy`);
   }
 
+  /** The credentials that can reach an org's projects (SI-439). Org admins only. */
+  async listOrgCredentials(org: string) {
+    return this.request<unknown>("GET", `${orgPath(org)}/credentials`);
+  }
+
+  /** Revoke one credential that reaches an org's projects (SI-439). Org admins only. */
+  async revokeOrgCredential(org: string, kind: "api_token" | "agent" | "oauth_grant", id: string) {
+    return this.request<unknown>(
+      "DELETE",
+      `${orgPath(org)}/credentials/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+    );
+  }
+
   /** Invite a teammate by email or GitHub account (SI-239, SI-250). */
   async inviteOrgMember(
     org: string,

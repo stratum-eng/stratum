@@ -19,7 +19,10 @@
  *   POST /orgs/:slug/teams/:id/delete         delete a team (SI-281)
  *   GET  /orgs/:slug/usage                    this month's AI review count and cost (SI-258)
  *   GET  /orgs/:slug/activity                 every org project's events in one feed, for members (SI-334)
- *   GET  /orgs/:slug/settings                 the org's default policy (SI-388)
+ *   GET  /orgs/:slug/settings                 the org's default policy (SI-388), security
+ *                                             settings and credentials (SI-439)
+ *   POST /orgs/:slug/settings/credentials/:kind/:id/revoke  revoke a credential that
+ *                                             reaches the org (SI-439)
  *   POST /orgs/:slug/settings/default-policy  save or remove the org's default policy (SI-388)
  *
  * The invites, members, usage and settings pages are shown only to the org's admins,
@@ -38,6 +41,7 @@
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isGithubLogin, normalizeGithubLogin, resolveGithubLogin } from "../services/github-login";
+import { listOrgCredentialsFor, revokeOrgCredential } from "../services/org-credentials";
 import {
   ORG_DEFAULT_POLICY_MAX_BYTES,
   writeOrgDefaultPolicy,
@@ -50,6 +54,7 @@ import {
 } from "../services/org-sso-required";
 import { tokenLifetimeImpactFor, writeOrgTokenLifetime } from "../services/org-token-lifetime";
 import { recordAudit } from "../storage/audit";
+import { asOrgCredentialKind } from "../storage/org-credential-refusals";
 import { getOrgDefaultPolicy } from "../storage/org-default-policy";
 import {
   declineOrgInvite,
@@ -96,6 +101,7 @@ import {
   type OrgTeamRow,
 } from "../ui/pages/org-members";
 import {
+  type OrgCredentialsListView,
   type OrgDefaultPolicyView,
   type OrgSettingsNotice,
   OrgSettingsPage,
@@ -740,14 +746,45 @@ async function ssoRequiredView(
   return { required: inForce.data, connection };
 }
 
+/** The credentials that reach the org (SI-439), as the settings page lists them. */
+async function credentialsView(
+  c: AppContext,
+  org: { id: string; slug: string },
+  logger: Logger,
+): Promise<OrgCredentialsListView> {
+  const view = await listOrgCredentialsFor(c.env, org, logger);
+  if (view === undefined) return "unavailable";
+  return {
+    credentials: view.credentials.map((credential) => ({
+      kind: credential.kind,
+      id: credential.id,
+      ownerUsername: credential.owner.username,
+      name: credential.name,
+      scope: credential.scope,
+      createdAt: credential.createdAt,
+      lastUsedAt: credential.lastUsedAt,
+      expiresAt: credential.expiresAt,
+      reach: credential.reach,
+      refusedForOrg: credential.refusedForOrgAt !== undefined,
+      ...(credential.actsAsAgent !== undefined ? { actsAsAgent: credential.actsAsAgent.name } : {}),
+    })),
+    ...(view.truncated ? { truncated: true as const } : {}),
+  };
+}
+
 async function renderSettings(
   c: AppContext,
   access: NonNullable<Access>,
-  opts: { notice?: OrgSettingsNotice; draft?: string; status?: 200 | 400 | 409 | 500 } = {},
+  opts: {
+    notice?: OrgSettingsNotice;
+    draft?: string;
+    status?: 200 | 400 | 404 | 409 | 500;
+  } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
   const tokenLifetime = await tokenLifetimeView(c, org, logger);
   const ssoRequired = await ssoRequiredView(c, org, logger);
+  const credentials = await credentialsView(c, org, logger);
   const stored = await getOrgDefaultPolicy(c.env.STATE, org.id, logger);
   let defaultPolicy: OrgDefaultPolicyView | null | "unavailable" = "unavailable";
   if (stored.success) {
@@ -768,6 +805,7 @@ async function renderSettings(
       defaultPolicy={defaultPolicy}
       tokenLifetime={tokenLifetime}
       ssoRequired={ssoRequired}
+      credentials={credentials}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
       {...(opts.draft !== undefined ? { draft: opts.draft } : {})}
     />,
@@ -785,7 +823,48 @@ app.get("/:slug/settings", async (c) => {
     return renderSettings(c, access, { notice: { kind: "lifetime", change: lifetime } });
   const sso = SSO_SAVED.find((value) => value === c.req.query("sso"));
   if (sso) return renderSettings(c, access, { notice: { kind: "sso", change: sso } });
+  const credential = CREDENTIAL_REVOKED.find((value) => value === c.req.query("credential"));
+  if (credential) {
+    return renderSettings(c, access, { notice: { kind: "credential", outcome: credential } });
+  }
   return renderSettings(c, access);
+});
+
+/** The closed vocabulary a credential revocation redirects with (SI-439). */
+const CREDENTIAL_REVOKED = ["revoked", "refused_for_org", "unchanged"] as const;
+
+// Revoke a credential that reaches the org (SI-439). Org admins only
+// (`orgAdminSession`); the CSRF middleware's same-origin check covers the form.
+app.post("/:slug/settings/credentials/:kind/:id/revoke", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const kind = asOrgCredentialKind(c.req.param("kind"));
+  const id = c.req.param("id");
+  const notFoundNotice = {
+    notice: {
+      kind: "error" as const,
+      message: "That credential no longer reaches this organization.",
+    },
+    status: 404 as const,
+  };
+  if (kind === null || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    return renderSettings(c, access, notFoundNotice);
+  }
+  const result = await revokeOrgCredential(c, logger, {
+    org,
+    actorId: user.id,
+    credential: { kind, id },
+    via: "page",
+  });
+  if (result.outcome === "not_found") return renderSettings(c, access, notFoundNotice);
+  if (result.outcome === "failed") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: `${result.message}. Try again in a moment.` },
+      status: 500,
+    });
+  }
+  return c.redirect(`/orgs/${org.slug}/settings?credential=${result.outcome}#credentials`, 303);
 });
 
 /** The closed vocabulary a require-SSO save redirects with (SI-411). */

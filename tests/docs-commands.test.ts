@@ -119,11 +119,13 @@ const PLACEHOLDERS: Record<string, string> = {
   "{checkRunId}": "chk_1",
   "{findingKey}": "finding_1",
   "{uid}": "usr_admin",
+  "{kind}": "api_token",
   "<org>": ORG,
   ":slug": ORG,
   ":id": "chg_123",
   ":name": "fix-retries",
   ":checkId": "chk_1",
+  ":kind": "api_token",
 };
 
 const DOCS_CONFIG: CheckConfig = {

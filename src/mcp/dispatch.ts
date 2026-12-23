@@ -23,6 +23,7 @@
 import { Hono, type ExecutionContext as HonoExecutionContext } from "hono";
 import { contextStorage } from "hono/context-storage";
 import { authMiddleware } from "../middleware/auth";
+import { orgCredentialRefusalMiddleware } from "../middleware/org-credential-refusal";
 import { orgIpAllowlistMiddleware } from "../middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "../middleware/org-second-factor";
 import { orgTokenLifetimeMiddleware } from "../middleware/org-token-lifetime";
@@ -32,6 +33,7 @@ import { changesRouter } from "../routes/changes";
 import { changeChecksRouter } from "../routes/checks";
 import { healthRouter } from "../routes/health";
 import { issuesRouter } from "../routes/issues";
+import { orgCredentialsRouter } from "../routes/org-credentials";
 import { orgInvitesRouter } from "../routes/org-invites";
 import { orgsRouter } from "../routes/orgs";
 import { prFeedbackRouter } from "../routes/pr-feedback";
@@ -83,6 +85,9 @@ api.use("*", orgIpAllowlistMiddleware);
 // An org's maximum API token lifetime (SI-403): `TOKEN_LIFETIME_EXCEEDS_ORG_LIMIT`
 // for an API token the org's limit refuses, as in src/index.ts.
 api.use("*", orgTokenLifetimeMiddleware);
+// A credential an org admin refused on the org (SI-439): `CREDENTIAL_REFUSED_BY_ORG`,
+// as in src/index.ts.
+api.use("*", orgCredentialRefusalMiddleware);
 
 // Mount order mirrors src/index.ts exactly. It matters: `issuesRouter` and
 // `projectsRouter` share the `/api/projects` prefix, and swapping them lets a
@@ -107,6 +112,10 @@ api.route("/api", reviewsRouter);
 // route that is not mounted here cannot be reached by any tool call.
 api.route("/api/orgs", orgsRouter);
 api.route("/api/orgs", orgInvitesRouter);
+// The org admin's credential list and revocation (SI-439): the one security
+// surface with tools (stratum_list_org_credentials, stratum_revoke_org_credential),
+// for an admin dealing with a lost laptop from their editor.
+api.route("/api/orgs", orgCredentialsRouter);
 
 // JSON, not the HTML error pages the outer app serves: the only consumer is
 // `StratumClient`, which reads `{error}` out of the body to build the tool's

@@ -1197,6 +1197,29 @@ export function buildTools(
       },
     ),
     tool(
+      "stratum_list_org_credentials",
+      "List the credentials that can reach an organization's projects right now: API tokens limited to the org or one of its projects, account-wide API tokens, agents and OAuth connections (MCP clients, CLI sign-ins) of the org's members, its owner included. For each: its `kind` (api_token, agent or oauth_grant), `id`, owner's `username`, `name`, `scope`, `createdAt`, `lastUsedAt`, `expiresAt`, its `reach` (`org`: limited to the org, so revoking deletes it; `wider`: also reaches the owner's personal projects or other orgs, so revoking refuses it on this org only) and `refusedForOrg`. Never a token value or any part of one. Revoke one with stratum_revoke_org_credential. Org admins only. User credentials only (agent tokens are refused); not available to a token bound to one project or org.",
+      { org: orgArg },
+      (a) => client.listOrgCredentials(a.org),
+    ),
+    tool(
+      "stratum_revoke_org_credential",
+      "Revoke one credential that can reach an organization's projects, by the `kind` and `id` stratum_list_org_credentials gives, for example after a lost laptop. An API token limited to the org or one of its projects is revoked and stops working everywhere. Anything wider (an account-wide token, an agent, an OAuth connection) is refused on this org's projects only and keeps working on its owner's personal projects and other orgs; refusing an agent also refuses the connections that act as it. The answer's `outcome` is `revoked`, `refused_for_org`, or `unchanged` when the org already refuses it. Each revocation is written to the org's audit log and emailed to the credential's owner. A credential that does not reach this org is not found. Org admins only. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      {
+        org: orgArg,
+        kind: {
+          type: "enum",
+          values: ["api_token", "agent", "oauth_grant"],
+          description: "The credential's kind, from stratum_list_org_credentials",
+        },
+        id: {
+          type: "string",
+          description: "The credential's id, from stratum_list_org_credentials",
+        },
+      },
+      (a) => client.revokeOrgCredential(a.org, a.kind, a.id),
+    ),
+    tool(
       "stratum_invite_org_member",
       "Invite a teammate to an organization by email, or by GitHub username (`github`) for someone who signs in with GitHub: give exactly one. A GitHub invite is resolved to the GitHub account's numeric id when sent, admits only a Continue with GitHub sign-up by that account (or an existing account linked to it), and sends no email, so tell the person to sign up. For an email invite, the answer is the same whether or not the address has a Stratum account. The email is attempted after the answer; `emailed: queued` means attempted, not delivered. With no account, the invite lets that address sign up, even while sign-up is invite-only, and the new account joins the org with the role given. An existing account joins when its owner accepts (stratum_accept_org_invite). An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner came in by invite may send them, except an org the instance administrator owns or the instance administrator inviting as an org admin; each org holds a limited number of open invites. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {

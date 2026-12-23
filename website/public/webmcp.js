@@ -41,6 +41,7 @@
     ["/guides/cli/", "The Stratum CLI — the change flow from the terminal"],
     ["/guides/mcp/", "The MCP server — the eval-gated change flow for any MCP client"],
     ["/guides/passkeys/", "Passkeys, recovery codes, and requiring two-factor sign-in"],
+    ["/guides/org-credentials/", "See and revoke the credentials that reach an organization"],
     ["/guides/org-ip-allowlist/", "Limit an organization's resources to its own networks with CIDR allowlists"],
     ["/guides/org-token-lifetime/", "Require API tokens that reach an organization to expire within 30, 90 or 365 days"],
     ["/guides/troubleshooting/", "Troubleshooting"],

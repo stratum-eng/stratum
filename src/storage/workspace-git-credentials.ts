@@ -93,6 +93,12 @@ export interface ResolvedWorkspaceGitCredential {
    * parent was bound to takes the child with it. */
   parentBinding: CredentialBinding;
   /**
+   * The credential that minted it, when that is one an org admin can refuse
+   * on the org (SI-439): an API token, an OAuth grant or an agent. Absent for
+   * the legacy account key, which no org can refuse.
+   */
+  parent?: { kind: "api_token" | "oauth_grant" | "agent"; id: string };
+  /**
    * What the minter of this credential was minted with, and the orgs whose second-factor policy that
    * falls short of (#441). The resolver always sets it; see
    * `LegacyKeyHolder.keyPolicy` for why the type leaves it optional.
@@ -473,6 +479,7 @@ export async function resolveWorkspaceGitCredential(
       policy: credentialPolicyFromRow(row),
     };
     if (status.data.agentId !== undefined) resolved.agentId = status.data.agentId;
+    if (parent.kind !== "legacy_token") resolved.parent = { kind: parent.kind, id: parent.id };
     return ok(resolved);
   } catch (error) {
     logger.warn("Workspace git credential lookup failed", {

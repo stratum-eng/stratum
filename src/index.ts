@@ -11,6 +11,7 @@ import { configGuardMiddleware } from "./middleware/config-guard";
 import { csrfMiddleware } from "./middleware/csrf";
 import { htmlErrorPagesMiddleware } from "./middleware/html-errors";
 import { movedProjectMiddleware } from "./middleware/moved-project";
+import { orgCredentialRefusalMiddleware } from "./middleware/org-credential-refusal";
 import { orgIpAllowlistMiddleware } from "./middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "./middleware/org-second-factor";
 import { orgTokenLifetimeMiddleware } from "./middleware/org-token-lifetime";
@@ -66,6 +67,7 @@ import { metricsRouter } from "./routes/metrics";
 import { mirrorRouter } from "./routes/mirror";
 import { notificationUnsubscribeRouter } from "./routes/notification-unsubscribe";
 import { oauthSignupRouter } from "./routes/oauth-signup";
+import { orgCredentialsRouter } from "./routes/org-credentials";
 import { orgDefaultPolicyRouter } from "./routes/org-default-policy";
 import { orgInvitesRouter } from "./routes/org-invites";
 import { orgInvitesPageRouter } from "./routes/org-invites-page";
@@ -172,6 +174,8 @@ app.use("*", orgSecondFactorMiddleware);
 app.use("*", orgIpAllowlistMiddleware);
 // After auth, same shape again: an org's maximum API token lifetime (SI-403).
 app.use("*", orgTokenLifetimeMiddleware);
+// After auth, same shape again: a credential an org admin refused on the org (SI-439).
+app.use("*", orgCredentialRefusalMiddleware);
 app.use("*", rateLimitMiddleware());
 // After auth: a 404 at the path a project moved away from forwards to its new
 // path, for callers who may read it (SI-254).
@@ -388,6 +392,8 @@ app.route("/api/me/export", meExportRouter);
 app.route("/api/orgs", orgSsoRouter);
 // Org security policy (/api/orgs/:slug/security) — require a second factor (#256).
 app.route("/api/orgs", orgSecurityRouter);
+// The credentials that reach an org's projects, and revoking one (SI-439) — org admins only.
+app.route("/api/orgs", orgCredentialsRouter);
 // Org audit log read + NDJSON export (/api/orgs/:slug/audit) — org admins only (#255).
 app.route("/api/orgs", orgAuditRouter);
 // Org default policy (/api/orgs/:slug/default-policy) — org admins, never agents (SI-388).

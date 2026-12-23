@@ -143,6 +143,54 @@ the setting was turned on, turns the requirement off and audits why (rotating
 the SCIM token or saving the same domains keeps it). See
 [Organization single sign-on](../authentication.md#organization-single-sign-on).
 
+### Credentials that reach the org
+
+- `GET /api/orgs/:slug/credentials` — the live API tokens, agents and OAuth
+  grants (MCP connections, CLI sign-ins) of the org's members, its owner
+  included, that can reach the org's projects: API tokens bound to the org or
+  one of its projects, account-wide API tokens, agents with their own token,
+  and OAuth grants. Each with its `kind` (`api_token`, `agent` or
+  `oauth_grant`), `id`, `owner` (`id`, `username`), `name`, `scope`,
+  `createdAt`, `lastUsedAt`, `expiresAt`, `reach` and `refusedForOrg`. Never a
+  token value, hash or prefix.
+- `DELETE /api/orgs/:slug/credentials/:kind/:id` — revoke one. `reach: org`
+  (bound to the org or one of its projects): the token is revoked and stops
+  working everywhere (`outcome: "revoked"`). `reach: wider` (an account-wide
+  token, an agent, an OAuth grant): it is refused on the org's projects only
+  and keeps working elsewhere (`outcome: "refused_for_org"`); refusing an agent
+  also refuses the grants that act as it. Already refused: `outcome:
+  "unchanged"`, nothing written. A credential that does not reach the org is
+  `404`. Each revocation writes one `org.credential_revoked` audit entry and
+  emails the credential's owner.
+
+```json
+{
+  "outcome": "refused_for_org",
+  "changed": true,
+  "credential": {
+    "kind": "api_token",
+    "id": "tok_8f2c…",
+    "owner": { "id": "usr_…", "username": "sam" },
+    "name": "laptop",
+    "scope": "read_write",
+    "createdAt": "2026-11-02T09:14:00.000Z",
+    "lastUsedAt": "2026-12-22T18:40:00.000Z",
+    "expiresAt": null,
+    "reach": "wider",
+    "refusedForOrg": true
+  }
+}
+```
+
+Both are for org admins and the owner, as people: a member who is not an admin
+gets `403`, anyone else the missing-org `404`, and an agent credential `401`.
+A refused credential gets `403 CREDENTIAL_REFUSED_BY_ORG` with `org` on the
+org's projects (including git and MCP) and `/api/orgs/:slug/` endpoints, except
+reading the security policy and leaving the org; `503` with the same code when
+the refusals can't be read. The MCP tools are `stratum_list_org_credentials` and
+`stratum_revoke_org_credential`. See
+[Organization credentials](../../user-guide/org-credentials.md).
+
 ## Members and teams
 
 Any member can leave with `DELETE /api/orgs/:slug/members/<own user id>`, even

@@ -14,6 +14,8 @@
  * - the last passkey is removed, which turns two-factor sign-in off
  *   (`two_factor_off`, sent instead of `passkey_removed`);
  * - recovery codes are regenerated (`recovery_codes`);
+ * - an org admin revokes one of the account's credentials for that org
+ *   (`org_credential_revoked`, SI-439), sent every time like break-glass;
  * - an org owner signs in by magic link while their org requires SSO, the
  *   break-glass sign-in (`sso_break_glass`, SI-411), and the same sign-in to
  *   each other admin of that org (`sso_break_glass_admin`). These kinds are
@@ -168,7 +170,9 @@ export function securityNoticeRequest(
 }
 
 /** Where each kind is reviewed and revoked. Fixed paths, never input. */
-function reviewPath(kind: Exclude<SecurityNoticeKind, "sso_break_glass_admin">): string {
+function reviewPath(
+  kind: Exclude<SecurityNoticeKind, "sso_break_glass_admin" | "org_credential_revoked">,
+): string {
   switch (kind) {
     case "api_token":
       return "/settings#tokens";
@@ -192,6 +196,11 @@ function reviewPathFor(event: SecurityNoticeEvent): string {
   if (event.kind === "sso_break_glass_admin") {
     return `/orgs/${encodeURIComponent(event.orgSlug)}/activity`;
   }
+  if (event.kind === "org_credential_revoked") {
+    if (event.credentialKind === "oauth_grant") return "/settings#connections";
+    if (event.credentialKind === "agent") return "/settings#agents";
+    return "/settings#tokens";
+  }
   return reviewPath(event.kind);
 }
 
@@ -199,6 +208,9 @@ function reviewPathFor(event: SecurityNoticeEvent): string {
 const UNLIMITED_KINDS: ReadonlySet<SecurityNoticeKind> = new Set([
   "sso_break_glass",
   "sso_break_glass_admin",
+  // An org admin's revocation (SI-439): one email for each, as each is a
+  // deliberate act on the account's credential.
+  "org_credential_revoked",
 ]);
 
 function parseRecord(raw: string | null): LimitRecord | null {
