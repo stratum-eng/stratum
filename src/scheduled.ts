@@ -250,6 +250,41 @@ export function jobsForCron(cron: string): ScheduledJob[] {
   }
 }
 
+/**
+ * Jobs a staging Worker skips (SI-422). Staging declares the same crons as
+ * production, so its weekly restore drill (inside `backup`) runs, and these
+ * are the jobs that could spend money or act outside staging there:
+ *
+ * - `evaluation-health` runs the evaluation canary, which calls the review
+ *   models through AI Gateway every day.
+ * - `evaluation-sweep` re-dispatches stuck evaluations and re-sends overdue
+ *   reviewer jobs, each of which can run an AI review again. On staging, a
+ *   stuck evaluation is re-run by hand.
+ * - `workshop-dispatch` starts the workshop workflow on GitHub; production
+ *   already does, and a second dispatcher would start it twice. It is off
+ *   anyway without `WORKSHOP_DISPATCH_PROJECT`, which staging does not set.
+ *
+ * Every other job runs on staging as it does in production: housekeeping on
+ * staging's own D1, KV, R2 and Artifacts, GitHub reads, and mail only to
+ * staging's own accounts and operator alert address.
+ */
+export const OFF_ON_STAGING: ReadonlySet<ScheduledJob> = new Set<ScheduledJob>([
+  "evaluation-health",
+  "evaluation-sweep",
+  "workshop-dispatch",
+]);
+
+/** Staging, by `STRATUM_ENVIRONMENT`: the same check the restore drill makes. */
+function isStagingWorker(env: Pick<Env, "STRATUM_ENVIRONMENT">): boolean {
+  return env.STRATUM_ENVIRONMENT?.trim() === "staging";
+}
+
+/** The jobs this Worker runs for `cron`: `jobsForCron`, less `OFF_ON_STAGING` on staging. */
+export function jobsToRun(cron: string, env: Pick<Env, "STRATUM_ENVIRONMENT">): ScheduledJob[] {
+  const jobs = jobsForCron(cron);
+  return isStagingWorker(env) ? jobs.filter((job) => !OFF_ON_STAGING.has(job)) : jobs;
+}
+
 /** Both invite tables' housekeeping (SI-249); a failure is logged and retried tomorrow. */
 async function purgeFinishedInvites(db: D1Database, logger: Logger) {
   try {
@@ -375,9 +410,9 @@ function startJob(
  * Dispatch the jobs for a cron event. Each job is registered independently with
  * `waitUntil` (rather than a single `Promise.all`) so one failing job cannot
  * hold up the others, and each is started by `startJob`, so a job that throws
- * or rejects is logged by name and the rest still start. `waitUntil` and
- * `runners` are injected so this stays unit-testable without executing the
- * real jobs.
+ * or rejects is logged by name and the rest still start. A staging Worker
+ * skips the jobs in `OFF_ON_STAGING`. `waitUntil` and `runners` are injected
+ * so this stays unit-testable without executing the real jobs.
  */
 export function runScheduledJobs(
   cron: string,
@@ -386,7 +421,7 @@ export function runScheduledJobs(
   waitUntil: (promise: Promise<unknown>) => void,
   runners: JobRunners = JOB_RUNNERS,
 ): void {
-  for (const job of jobsForCron(cron)) {
+  for (const job of jobsToRun(cron, env)) {
     waitUntil(startJob(job, cron, env, logger, runners));
   }
 }

@@ -1228,6 +1228,16 @@ name = "stratum-staging-repo-events"
 binding = "REPO_EVENTS_WORKFLOW"
 class_name = "RepoEventsWorkflow"
 
+# Staging's own crons (SI-422). Declared here because wrangler does not
+# inherit the top-level [triggers] crons once an environment has a triggers
+# table of its own, as the event triggers below give it: without this line a
+# fresh staging Worker has no schedules, and the weekly restore drill (inside
+# the 04:00 backup, Mondays) never runs. The same schedules as production;
+# staging skips the jobs in OFF_ON_STAGING (src/scheduled.ts), the ones that
+# could spend money (AI review calls) or start the workshop a second time.
+[env.staging.triggers]
+crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *", "30 * * * *"]
+
 [[env.staging.triggers.events]]
 type = "cf.artifacts.repo.pushed"
 

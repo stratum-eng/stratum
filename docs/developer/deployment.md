@@ -87,8 +87,10 @@ binding = "BACKUPS"
 bucket_name = "stratum-backups-staging"
 ```
 
-Staging inherits the top-level crons, so it backs up daily at 04:00 UTC like
-production, and on Mondays it drills the restore of its own fixture repo and any
+Staging declares the production crons in its own `[env.staging.triggers]`
+(wrangler does not inherit the top-level crons once an environment has a
+triggers table, and staging's event triggers give it one), so it backs up daily
+at 04:00 UTC like production, and on Mondays it drills the restore of its own fixture repo and any
 pinned repos (including the Artifacts push, which CI cannot cover); see the
 restore drill in
 [`docs/runbooks/backup-restore.md`](../runbooks/backup-restore.md#restore-drill).
