@@ -67,6 +67,24 @@ const SSO_STOP_REASON_TEXT: Record<NonNullable<OrgSsoChange["reason"]>, string> 
   connection_changed: "because the SSO connection changed after it was turned on",
 };
 
+/** An org admin's revocation of a member's credential (SI-439), from the audit log. */
+export interface OrgCredentialRevocation {
+  /** The org admin who revoked it. */
+  actorId: string;
+  /** Whose credential it was. */
+  ownerId: string;
+  kind: "api_token" | "agent" | "oauth_grant";
+  name: string;
+  outcome: "revoked" | "refused_for_org";
+  at: string;
+}
+
+const CREDENTIAL_KIND_TEXT: Record<OrgCredentialRevocation["kind"], string> = {
+  api_token: "API token",
+  agent: "agent",
+  oauth_grant: "connected app",
+};
+
 /** The feed's filters, already checked against the org's projects and the known types. */
 export interface OrgActivityFilters {
   project?: string;
@@ -98,6 +116,8 @@ interface OrgActivityPageProps {
   tokenLifetimeChanges?: OrgTokenLifetimeChange[];
   /** The latest single sign-on requirement changes and break-glass sign-ins (SI-411). */
   ssoChanges?: OrgSsoChange[];
+  /** The latest credential revocations, newest first (SI-439). Admins only. */
+  credentialRevocations?: OrgCredentialRevocation[];
 }
 
 /** The page's address with these filters and cursor, leaving out what is unset. */
@@ -136,6 +156,7 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
   policyChanges = [],
   tokenLifetimeChanges = [],
   ssoChanges = [],
+  credentialRevocations = [],
 }) => {
   const byId = new Map(projects.map((project) => [project.id, project]));
   const contextFor = (event: EventRecord): ActivityContext => {
@@ -229,6 +250,29 @@ export const OrgActivityPage: FC<OrgActivityPageProps> = ({
           {isAdmin && (
             <p class="settings-help">
               <a href={`/orgs/${org.slug}/settings#sso-required`}>See the security settings</a>
+            </p>
+          )}
+        </div>
+      )}
+
+      {credentialRevocations.length > 0 && (
+        <div class="card" id="credential-revocations">
+          <h2>Revoked credentials</h2>
+          <ul class="org-policy-changes">
+            {credentialRevocations.map((entry) => (
+              <li key={`${entry.at}-${entry.actorId}-${entry.name}`}>
+                <ActorName type="user" id={entry.actorId} names={actors} />{" "}
+                {entry.outcome === "revoked" ? "revoked" : "stopped"}{" "}
+                <ActorName type="user" id={entry.ownerId} names={actors} />
+                's {CREDENTIAL_KIND_TEXT[entry.kind]} "{entry.name}"
+                {entry.outcome === "revoked" ? "" : ` from reaching ${org.name}'s projects`}{" "}
+                <Timestamp iso={entry.at} />
+              </li>
+            ))}
+          </ul>
+          {isAdmin && (
+            <p class="settings-help">
+              <a href={`/orgs/${org.slug}/settings#credentials`}>See the credentials</a>
             </p>
           )}
         </div>

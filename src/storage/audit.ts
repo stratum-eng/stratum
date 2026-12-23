@@ -174,6 +174,13 @@ export type AuditAction =
   // lifetime (SI-403). Records the new limit and the previous one (null for
   // off) and how (`via`: page or api).
   | "org.token_lifetime_changed"
+  // An org admin revoked a credential that could reach the org's projects
+  // (SI-439): deleted an API token limited to the org or one of its projects
+  // (`outcome: "revoked"`), or refused a wider one on the org's projects only
+  // (`outcome: "refused_for_org"`). `subject` is the credential's id; records
+  // its kind, its name, its owner (`userId`) and how (`via`: page or api),
+  // never any part of its secret.
+  | "org.credential_revoked"
   // An org admin turned "Require SSO for verified domains" on or off (SI-411),
   // or the SSO admin routes turned it off because the connection was
   // disabled, deleted or re-domained (`via: "connection"`, with `reason`).

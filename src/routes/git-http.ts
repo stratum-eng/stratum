@@ -3,6 +3,12 @@ import { flags, projectFlagScope } from "../flags";
 import { type EventActor, emitEvent } from "../queue/events";
 import { createChangeWithEvaluation, createWorkspaceFork } from "../services/change-flow";
 import {
+  applyRefusableCredentialsToCurrentRequest,
+  CREDENTIAL_REFUSED_BY_ORG,
+  credentialRefusalMessage,
+  takeRecordedCredentialRefusal,
+} from "../services/org-credential-refusal";
+import {
   IP_NOT_ALLOWED,
   ipNotAllowedMessage,
   takeRecordedIpDenial,
@@ -38,6 +44,7 @@ import {
   extractTokenSecret,
   freshRepoToken,
 } from "../storage/git-ops";
+import type { CredentialRef } from "../storage/org-credential-refusals";
 import { deleteWorkspace, getProjectByPath, getWorkspace } from "../storage/state";
 import { getUser, getUserByToken } from "../storage/users";
 import {
@@ -198,6 +205,15 @@ async function refuseGitAccess(identity: Identity | null): Promise<Response> {
       },
     });
   }
+  // An org admin refused this credential on the org (SI-439). Same reasoning
+  // again: a 404 would only send git round a retry loop.
+  const credentialRefusal = identity === null ? undefined : await takeRecordedCredentialRefusal();
+  if (credentialRefusal !== undefined) {
+    return new Response(`${credentialRefusalMessage(credentialRefusal)}\n`, {
+      status: credentialRefusal.unavailable ? 503 : 403,
+      headers: { "Content-Type": "text/plain", "X-Stratum-Error-Code": CREDENTIAL_REFUSED_BY_ORG },
+    });
+  }
   return identity === null ? authChallenge() : gitNotFound();
 }
 
@@ -341,6 +357,14 @@ async function authenticate(
     const credential = resolved.data;
     c.set?.("telemetryOptOut", credential.user.telemetryOptOut === true);
     applyCredentialPolicyToCurrentRequest(credential.policy);
+    // An org admin's refusal (SI-439) of the credential that minted this one,
+    // or of the agent it acts as, refuses it too.
+    const refusable: CredentialRef[] = [];
+    if (credential.parent !== undefined) refusable.push(credential.parent);
+    if (credential.agentId !== undefined && credential.parent?.kind !== "agent") {
+      refusable.push({ kind: "agent", id: credential.agentId });
+    }
+    applyRefusableCredentialsToCurrentRequest(refusable);
     const restriction: WorkspaceRestriction = {
       projectId: credential.projectId,
       workspaceName: credential.workspaceName,
@@ -378,6 +402,8 @@ async function authenticate(
       // Org maximum token lifetime (SI-403): enforced by the same authz check
       // every clone, fetch and push here goes through.
       applyApiTokenLifetimeToCurrentRequest(scoped.data.lifetime);
+      // An org admin's refusal of this token on the org (SI-439).
+      applyRefusableCredentialsToCurrentRequest([{ kind: "api_token", id: scoped.data.tokenId }]);
       return {
         userId: scoped.data.user.id,
         tokenScope: scoped.data.scope,
@@ -452,6 +478,8 @@ async function authenticate(
   // way it inherits the owner's access.
   c.set?.("telemetryOptOut", owner.data.telemetryOptOut === true);
   applyCredentialPolicyToCurrentRequest(result.data.policy);
+  // An org admin's refusal of this agent on the org (SI-439).
+  applyRefusableCredentialsToCurrentRequest([{ kind: "agent", id: result.data.id }]);
   return { agentId: result.data.id, agentOwnerId: result.data.ownerId, binding: UNBOUND };
 }
 

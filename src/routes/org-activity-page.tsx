@@ -25,6 +25,7 @@ import { ErrorPage, notFoundResponse, serverErrorResponse } from "../ui/pages/er
 import {
   OrgActivityPage,
   type OrgActivityProject,
+  type OrgCredentialRevocation,
   type OrgPolicyChange,
   type OrgSsoChange,
   type OrgTokenLifetimeChange,
@@ -173,6 +174,11 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
     before === undefined ? await orgTokenLifetimeChanges(c, logger, org.data.id) : [];
   // As is its single sign-on requirement (SI-411), with each break-glass sign-in.
   const ssoChanges = before === undefined ? await orgSsoChanges(c, logger, org.data.id) : [];
+  // Credential revocations (SI-439) name members' credentials: admins only.
+  const credentialRevocations =
+    before === undefined && standing === "admin"
+      ? await orgCredentialRevocations(c, logger, org.data.id)
+      : [];
 
   const idsOf = (actorType: "user" | "agent") => [
     ...events.flatMap((e) =>
@@ -182,6 +188,9 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
     ...(actorType === "user" ? lifetimeChanges.map((entry) => entry.actorId) : []),
     ...(actorType === "user"
       ? ssoChanges.flatMap((entry) => (entry.actorId !== undefined ? [entry.actorId] : []))
+      : []),
+    ...(actorType === "user"
+      ? credentialRevocations.flatMap((entry) => [entry.actorId, entry.ownerId])
       : []),
   ];
   const changeIdsByProject = new Map<string, string[]>();
@@ -242,6 +251,7 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
       policyChanges={policyChanges}
       tokenLifetimeChanges={lifetimeChanges}
       ssoChanges={ssoChanges}
+      credentialRevocations={credentialRevocations}
     />,
   );
 }
@@ -354,4 +364,35 @@ async function orgSsoChanges(
   return entries
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
     .slice(0, ORG_POLICY_CHANGES_SHOWN);
+}
+
+/**
+ * The latest credential revocations by the org's admins (SI-439), from its
+ * audit log: who, whose credential, its kind and name, what it did and when.
+ * A failed read shows none rather than failing the feed.
+ */
+async function orgCredentialRevocations(
+  c: AppContext,
+  logger: Logger,
+  orgId: string,
+): Promise<OrgCredentialRevocation[]> {
+  const page = await queryAuditLog(c.env.DB, logger, {
+    orgId,
+    action: "org.credential_revoked",
+    limit: ORG_POLICY_CHANGES_SHOWN,
+  });
+  if (!page.success) return [];
+  return page.data.entries.flatMap((entry): OrgCredentialRevocation[] => {
+    const { kind, name, userId, outcome } = entry.detail;
+    if (
+      entry.actorId === undefined ||
+      (kind !== "api_token" && kind !== "agent" && kind !== "oauth_grant") ||
+      typeof name !== "string" ||
+      typeof userId !== "string" ||
+      (outcome !== "revoked" && outcome !== "refused_for_org")
+    ) {
+      return [];
+    }
+    return [{ actorId: entry.actorId, ownerId: userId, kind, name, outcome, at: entry.createdAt }];
+  });
 }

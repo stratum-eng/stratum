@@ -47,6 +47,7 @@ const GUIDES = [
   ["passkeys", "Add a passkey as a second factor, keep recovery codes, and require two-factor sign-in for an organization."],
   ["org-ip-allowlist", "Limit an organization's projects and settings to its own networks with IPv4/IPv6 CIDR allowlists, for every kind of credential."],
   ["org-token-lifetime", "Require every API token that can reach an organization's projects to expire within 30, 90 or 365 days, and see how many existing tokens break the limit."],
+  ["org-credentials", "See the API tokens, agents and connected apps that can reach an organization's projects, and revoke one: deleted when it is limited to the org, refused on the org only when it reaches more."],
   ["troubleshooting", "Symptoms and fixes for auth, imports, evaluation, merges, and access."],
   ["faq", "Common questions about Stratum's merge gate, provenance, CI, limitations, and telemetry."],
   ["trust", "Security architecture, subprocessors, encryption, backups, data residency, and compliance status — what the code does today."],

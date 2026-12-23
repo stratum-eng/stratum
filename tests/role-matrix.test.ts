@@ -186,6 +186,8 @@ const MATRIX: Row[] = [
   ["POST /api/orgs/:slug/invites/accept",                                   "invitee",     404,  404,  404,   404,   ok,      404,    401,  403,     401],
   // Org security, default policy and SSO.
   ["PUT /api/orgs/:slug/security",                                          "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  // Revoking a credential that reaches the org (SI-439): the fixture's is a member's account-wide token.
+  ["DELETE /api/orgs/:slug/credentials/:kind/:id",                          "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
   ["PUT /api/orgs/:slug/default-policy",                                    "admin",       ok,   ok,   403,   403,   404,     404,    403,  403,     401],
   ["DELETE /api/orgs/:slug/default-policy",                                 "admin",       ok,   ok,   403,   403,   404,     404,    403,  403,     401],
   ["PUT /api/orgs/:slug/sso",                                               "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
@@ -208,6 +210,7 @@ const MATRIX: Row[] = [
   ["POST /orgs/:slug/settings/default-policy",                              "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
   ["POST /orgs/:slug/settings/sso-required",                                "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
   ["POST /orgs/:slug/settings/token-lifetime",                              "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
+  ["POST /orgs/:slug/settings/credentials/:kind/:id/revoke",                "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
   // Anyone else signed in is sent back to the dashboard with "invite gone" (303).
   ["POST /orgs/:slug/invites/:id/join",                                     "invitee",     303,  303,  303,   303,   ok,      303,    404,  403,     404],
   ["POST /orgs/:slug/invites/:id/decline",                                  "invitee",     303,  303,  303,   303,   ok,      303,    404,  403,     404],
@@ -498,7 +501,7 @@ interface Credential {
   cookie?: string;
 }
 const creds: Record<string, Credential> = {};
-const ids = { org: "", otherOrg: "", spareTeam: "", change: "", webhook: "" };
+const ids = { org: "", otherOrg: "", spareTeam: "", change: "", webhook: "", targetToken: "" };
 
 let golden: { tables: [string, string[], unknown[][]][]; kv: [string, string][] } | undefined;
 let triggers: { name: string; sql: string }[] = [];
@@ -649,6 +652,10 @@ async function buildFixture(): Promise<void> {
     token: must(await createAgent(db, "usr_admin", "admin-agent", logger)).plaintext,
   };
   creds.otherOrg = { token: await mint("usr_owner", { kind: "org", orgId: ids.otherOrg }) };
+  // The credential the revoke routes act on (SI-439): a member's account-wide token.
+  ids.targetToken = must(
+    await createApiToken(db, logger, { userId: "usr_target", name: "target", scope: "read" }),
+  ).token.id;
 
   project.ownerId = ids.org;
   must(await setProject(kv, project, logger));
@@ -814,6 +821,7 @@ function concrete(route: string): string {
     .replace("/invites/:id", `/invites/${INVITE_ID}`)
     .replace("/teams/:id", `/teams/${ids.spareTeam}`)
     .replace("/members/:uid", "/members/usr_target")
+    .replace("/credentials/:kind/:id", `/credentials/api_token/${ids.targetToken}`)
     .replace("/by-username/:username", "/by-username/target")
     .replace(":namespace/:slug", "@acme/app")
     .replace(/^\/api\/projects\/:name\//, "/api/projects/app/")

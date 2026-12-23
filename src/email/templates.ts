@@ -981,7 +981,22 @@ export type SecurityNoticeEvent =
    * the only place a break-glass sign-in is seen. Its one link is the org's
    * activity page.
    */
-  | { kind: "sso_break_glass_admin"; orgSlug: string; ownerUsername: string };
+  | { kind: "sso_break_glass_admin"; orgSlug: string; ownerUsername: string }
+  /**
+   * An org admin revoked one of the account's credentials for that org
+   * (SI-439): deleted it when it was limited to the org or one of its
+   * projects, or refused it on the org's projects only when it reaches more.
+   * Sent every time, outside the per-kind rate limit: each one is an admin's
+   * deliberate act on the account's credential.
+   */
+  | {
+      kind: "org_credential_revoked";
+      orgSlug: string;
+      credentialKind: "api_token" | "agent" | "oauth_grant";
+      /** The token's or agent's name, or the OAuth client's self-registered name. */
+      credentialName: string;
+      outcome: "revoked" | "refused_for_org";
+    };
 
 export type SecurityNoticeKind = SecurityNoticeEvent["kind"];
 
@@ -1139,6 +1154,45 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
           why: "Stratum sends this email to every admin of an organization that requires single sign-on whenever its owner signs in without it. It cannot be turned off.",
         },
       };
+    case "org_credential_revoked": {
+      const what =
+        event.credentialKind === "api_token"
+          ? "API token"
+          : event.credentialKind === "agent"
+            ? "agent"
+            : "connected application";
+      const lead =
+        event.outcome === "revoked"
+          ? "An admin of an organization you belong to on Stratum revoked one of your credentials. It was limited to that organization, so it no longer works anywhere."
+          : `An admin of an organization you belong to on Stratum stopped one of your credentials from reaching that organization's projects. It still works everywhere else, such as your personal projects and other organizations.`;
+      return {
+        subject:
+          event.outcome === "revoked"
+            ? "An organization admin revoked one of your Stratum credentials"
+            : "An organization admin stopped one of your Stratum credentials",
+        lead,
+        facts: [
+          ["Organization", oneLine(event.orgSlug, 64)],
+          [what.charAt(0).toUpperCase() + what.slice(1), oneLine(event.credentialName, 100)],
+          [
+            "What changed",
+            event.outcome === "revoked" ? "Revoked" : "Refused on the organization's projects",
+          ],
+        ],
+        action:
+          event.credentialKind === "oauth_grant"
+            ? "Review connected applications"
+            : event.credentialKind === "agent"
+              ? "Review your agents"
+              : "Review your API tokens",
+        more: (n) => plural(n, "credential was revoked", "credentials were revoked"),
+        aboutOrg: {
+          ifUnexpected:
+            "If you need this access, create a new credential and ask the organization's admins. If you think the credential was taken from you, revoke it in your settings and review your account's sessions, passkeys and tokens.",
+          why: "Stratum sends this email whenever an organization admin revokes one of your credentials. It cannot be turned off.",
+        },
+      };
+    }
     case "recovery_codes":
       return {
         subject: "New recovery codes were generated for your Stratum account",

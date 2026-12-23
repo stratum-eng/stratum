@@ -1,6 +1,6 @@
 import type { FC } from "hono/jsx";
 import { POLICY_DOCS_URL, STARTER_POLICY } from "../../evaluation/policy-notice";
-import { AbsoluteTime } from "../components/timestamp";
+import { AbsoluteTime, Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 /** The org's default policy as the page shows it to an admin. */
@@ -27,9 +27,32 @@ export interface OrgSsoRequiredView {
   connection: "none" | "unverified" | "disabled" | "active";
 }
 
+/** One credential that can reach the org's projects (SI-439), as the page lists it. */
+export interface OrgCredentialView {
+  kind: "api_token" | "agent" | "oauth_grant";
+  id: string;
+  ownerUsername: string;
+  name: string;
+  scope: "read" | "read_write";
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  /** "org": limited to the org, revoking deletes it; "wider": revoking refuses it here only. */
+  reach: "org" | "wider";
+  /** The org already refuses it on its projects. */
+  refusedForOrg: boolean;
+  /** An OAuth connection that acts as one of its owner's agents: the agent's name. */
+  actsAsAgent?: string;
+}
+
+/** The credentials list, or "unavailable" when it can't be read. */
+export type OrgCredentialsListView =
+  { credentials: OrgCredentialView[]; truncated?: true } | "unavailable";
+
 /** What a save or a removal did, as the redirect's closed vocabulary names it. */
 export type OrgSettingsNotice =
   | { kind: "saved"; change: "set" | "changed" | "unchanged" | "removed" }
+  | { kind: "credential"; outcome: "revoked" | "refused_for_org" | "unchanged" }
   | { kind: "lifetime"; change: "changed" | "unchanged" }
   | { kind: "sso"; change: "on" | "off" | "unchanged" }
   | { kind: "error"; message: string };
@@ -47,6 +70,25 @@ const SSO_CONNECTION_TEXT: Record<OrgSsoRequiredView["connection"], string> = {
   disabled: "The single sign-on connection is disabled. Enable it before requiring it.",
   active: "",
 };
+
+const CREDENTIAL_KIND_TEXT: Record<OrgCredentialView["kind"], string> = {
+  api_token: "API token",
+  agent: "Agent",
+  oauth_grant: "Connected app",
+};
+
+function credentialNoticeText(
+  outcome: "revoked" | "refused_for_org" | "unchanged",
+  orgName: string,
+): string {
+  if (outcome === "revoked") {
+    return "Credential revoked. It was limited to this organization, so it no longer works anywhere. Its owner has been emailed.";
+  }
+  if (outcome === "refused_for_org") {
+    return `Credential refused on ${orgName}'s projects. It is not deleted: it keeps working on its owner's personal projects and other organizations. Its owner has been emailed.`;
+  }
+  return `Nothing to change: ${orgName} already refuses that credential.`;
+}
 
 const LIFETIME_SAVED_TEXT: Record<"changed" | "unchanged", string> = {
   changed: "Maximum API token lifetime saved. It applies to every request from now on.",
@@ -74,6 +116,8 @@ interface OrgSettingsPageProps {
   tokenLifetime?: OrgTokenLifetimeView | "unavailable";
   /** Require SSO (SI-411), or "unavailable" when it can't be read. Absent: not shown. */
   ssoRequired?: OrgSsoRequiredView | "unavailable";
+  /** The credentials that reach the org (SI-439). Absent: not shown. */
+  credentials?: OrgCredentialsListView;
   notice?: OrgSettingsNotice;
   /** What the admin typed, kept when a save was refused. */
   draft?: string;
@@ -89,7 +133,8 @@ const SAVED_TEXT: Record<"set" | "changed" | "unchanged" | "removed", string> = 
 /**
  * `GET /orgs/:slug/settings` — an org admin's settings for the org: whether
  * it requires single sign-on for its verified domains (SI-411), its maximum
- * API token lifetime (SI-403), and its default policy (SI-388), the
+ * API token lifetime (SI-403), the credentials that reach its projects with a
+ * button to revoke each (SI-439), and its default policy (SI-388), the
  * policy every project of the org runs when its repository has no policy file
  * of its own. Server-rendered with no script; the policy text is rendered as
  * text, never as markup.
@@ -100,6 +145,7 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
   defaultPolicy,
   tokenLifetime,
   ssoRequired,
+  credentials,
   notice,
   draft,
 }) => {
@@ -127,11 +173,13 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
           <p class="settings-help settings-notice">
             {notice.kind === "error"
               ? notice.message
-              : notice.kind === "lifetime"
-                ? LIFETIME_SAVED_TEXT[notice.change]
-                : notice.kind === "sso"
-                  ? SSO_SAVED_TEXT[notice.change]
-                  : SAVED_TEXT[notice.change]}
+              : notice.kind === "credential"
+                ? credentialNoticeText(notice.outcome, org.name)
+                : notice.kind === "lifetime"
+                  ? LIFETIME_SAVED_TEXT[notice.change]
+                  : notice.kind === "sso"
+                    ? SSO_SAVED_TEXT[notice.change]
+                    : SAVED_TEXT[notice.change]}
           </p>
         </div>
       )}
@@ -267,6 +315,108 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {credentials !== undefined && (
+        <div class="card" id="credentials">
+          <h2>Credentials that reach {org.name}</h2>
+          <p class="settings-help">
+            The API tokens, agents and connected apps (MCP clients and CLI sign-ins) of {org.name}'s
+            members that can reach its projects right now. Use this when a laptop is lost or someone
+            leaves a project. Revoking a credential limited to {org.name} or one of its projects
+            deletes it. A credential that also reaches its owner's personal projects or other
+            organizations is refused on {org.name}'s projects only: it is not deleted and keeps
+            working elsewhere. Refusing an agent also refuses the connected apps that act as it.
+            Each revocation is recorded in the audit log and emailed to the credential's owner.
+            Browser sessions are not listed: to take away a person's access, remove them from the
+            organization.
+          </p>
+          {credentials === "unavailable" ? (
+            <p class="settings-help settings-notice" role="alert">
+              The credentials could not be listed just now. Try again in a moment.
+            </p>
+          ) : credentials.credentials.length === 0 ? (
+            <p class="settings-help">No member holds a credential that reaches {org.name}.</p>
+          ) : (
+            <div class="table-scroll">
+              {credentials.truncated === true && (
+                <p class="settings-help settings-notice">
+                  There are more credentials than this page can list. Only the newest are shown.
+                </p>
+              )}
+              <table class="table table-stack org-credentials">
+                <thead>
+                  <tr>
+                    <th scope="col">Credential</th>
+                    <th scope="col">Owner</th>
+                    <th scope="col">Access</th>
+                    <th scope="col">Created</th>
+                    <th scope="col">Last used</th>
+                    <th scope="col">Expires</th>
+                    <th scope="col">
+                      <span class="visually-hidden">Revoke</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {credentials.credentials.map((credential) => (
+                    <tr key={`${credential.kind}:${credential.id}`}>
+                      <td class="cell-primary">
+                        {credential.name}{" "}
+                        <span class="text-muted">
+                          {CREDENTIAL_KIND_TEXT[credential.kind]}
+                          {credential.actsAsAgent !== undefined
+                            ? `, acts as ${credential.actsAsAgent}`
+                            : ""}
+                          {credential.reach === "org"
+                            ? `, limited to ${org.name}`
+                            : credential.kind === "api_token"
+                              ? ", account-wide"
+                              : ""}
+                        </span>
+                      </td>
+                      <td data-label="Owner">@{credential.ownerUsername}</td>
+                      <td data-label="Access">
+                        {credential.scope === "read_write" ? "Read and write" : "Read only"}
+                      </td>
+                      <td data-label="Created">
+                        <Timestamp iso={credential.createdAt} />
+                      </td>
+                      <td data-label="Last used">
+                        {credential.lastUsedAt === null ? (
+                          "Not recorded"
+                        ) : (
+                          <Timestamp iso={credential.lastUsedAt} />
+                        )}
+                      </td>
+                      <td data-label="Expires">
+                        {credential.expiresAt === null ? (
+                          "Never"
+                        ) : (
+                          <AbsoluteTime iso={credential.expiresAt} />
+                        )}
+                      </td>
+                      <td data-label="Revoke">
+                        {credential.refusedForOrg ? (
+                          <span>Refused on {org.name}</span>
+                        ) : (
+                          <form
+                            method="post"
+                            action={`/orgs/${org.slug}/settings/credentials/${credential.kind}/${encodeURIComponent(credential.id)}/revoke`}
+                          >
+                            <button type="submit" class="btn btn-small btn-danger">
+                              {credential.reach === "org" ? "Revoke" : `Refuse on ${org.name}`}
+                            </button>
+                          </form>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

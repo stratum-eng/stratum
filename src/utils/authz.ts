@@ -1,3 +1,4 @@
+import { orgRefusesCredentialForCurrentRequest } from "../services/org-credential-refusal";
 import { orgIpAllowsCurrentRequest } from "../services/org-ip-allowlist";
 import { orgBlockedBySecondFactor } from "../services/org-second-factor";
 import { orgRefusesTokenLifetimeForCurrentRequest } from "../services/org-token-lifetime";
@@ -192,7 +193,10 @@ function ownsDirectly(project: ProjectEntry, userId?: string, agentOwnerId?: str
  *   token or OAuth grant all resolve to an actor and land here;
  * - the maximum API token lifetime (SI-403): a scoped API token with no
  *   expiry, or one further from its creation than the org allows, gets none
- *   of it. Read from KV only for such a token, once per org per request.
+ *   of it. Read from KV only for such a token, once per org per request;
+ * - a credential an org admin refused on the org (SI-439): an API token,
+ *   agent or OAuth grant the org refuses gets none of it either. Read from KV
+ *   only for a request made with one of those, once per org per request.
  *
  * Only this org's resources are affected. The allowlist rides on the same row
  * as the membership lookup (`getOrgAccess`), so it costs no extra round-trip,
@@ -214,6 +218,7 @@ export async function effectiveOrgAccessLevel(
   if (access.level === "none") return "none";
   if (!orgIpAllowsCurrentRequest(orgId, access.ipAllowlist, record)) return "none";
   if (await orgRefusesTokenLifetimeForCurrentRequest(orgId, record)) return "none";
+  if (await orgRefusesCredentialForCurrentRequest(orgId, record)) return "none";
   return access.level;
 }
 
