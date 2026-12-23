@@ -65,7 +65,15 @@ Every user token carries exactly one scope, chosen when it is created:
 | Scope | What it can do |
 |---|---|
 | `read` (default) | `GET` and `HEAD` requests, and `git clone` / `git fetch` over HTTPS. Nothing else. |
-| `read_write` | Everything its owner can do through the API and git. |
+| `read_write` | Everything its owner can do through the API and git, except deleting the account. |
+
+Deleting the account (`DELETE /api/users/me`) needs more than `read_write`: a
+browser session, or a token created in the browser with permission to delete
+the account (`"canDeleteAccount": true` when you create it, or the "Can delete
+your account" box on the settings page). That permission is never given by
+default, only an account-wide `read_write` token can carry it, and the legacy
+key, agent tokens and OAuth grants never have it. Any other credential gets
+`403 ACCOUNT_DELETE_NEEDS_SESSION`.
 
 A `read` token is refused on **every** request that is not a `GET` or a `HEAD`,
 with `403` and the code `TOKEN_SCOPE_INSUFFICIENT`. The check runs before

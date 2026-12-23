@@ -21,6 +21,7 @@ import {
 } from "../services/token-binding";
 import { getAgent } from "../storage/agents";
 import {
+  apiTokenCanDeleteAccount,
   createApiToken,
   listApiTokens,
   MAX_TOKEN_EXPIRY_DAYS,
@@ -353,6 +354,7 @@ app.post("/me/tokens", async (c) => {
     expiresInDays?: unknown;
     project?: unknown;
     org?: unknown;
+    canDeleteAccount?: unknown;
   };
   const parsed = await readJsonWithLimit<TokenBody>(c, MAX_TOKEN_BODY_BYTES, logger);
   if (parsed instanceof Response) return parsed;
@@ -360,12 +362,25 @@ app.post("/me/tokens", async (c) => {
     return badRequest("Request body must be a JSON object");
   }
 
-  const { name, scope, expiresInDays, project, org } = parsed;
+  const { name, scope, expiresInDays, project, org, canDeleteAccount } = parsed;
   if (typeof name !== "string" || name.trim().length === 0 || name.length > 100) {
     return badRequest("name must be a non-empty string of at most 100 characters");
   }
   if (scope !== undefined && scope !== "read" && scope !== "read_write") {
     return badRequest("scope must be 'read' or 'read_write'");
+  }
+  // SI-435: never granted by default, only asked for here, from a browser
+  // session (requireSession above), on an account-wide read_write token.
+  if (canDeleteAccount !== undefined && typeof canDeleteAccount !== "boolean") {
+    return badRequest("canDeleteAccount must be true or false");
+  }
+  if (canDeleteAccount === true) {
+    if (scope !== "read_write") {
+      return badRequest("canDeleteAccount needs scope 'read_write'");
+    }
+    if (project !== undefined || org !== undefined) {
+      return badRequest("canDeleteAccount can't be combined with a project or org binding");
+    }
   }
   if (
     expiresInDays !== undefined &&
@@ -447,6 +462,7 @@ app.post("/me/tokens", async (c) => {
     ...(expiresInDays !== undefined ? { expiresInDays } : {}),
     ...(resolvedBinding.data !== null ? { binding: resolvedBinding.data.binding } : {}),
     mintFactors: mintFactorsOf(c),
+    ...(canDeleteAccount === true ? { canDeleteAccount: true } : {}),
   });
   if (!result.success) {
     // A rejected name or expiry is a 400; only the active-token cap is a 409.
@@ -471,6 +487,7 @@ app.post("/me/tokens", async (c) => {
     detail: {
       scope: result.data.token.scope,
       ...(result.data.token.binding !== undefined ? { binding: result.data.token.binding } : {}),
+      ...(result.data.token.canDeleteAccount === true ? { canDeleteAccount: true } : {}),
     },
   });
 
@@ -569,6 +586,11 @@ app.post("/me/legacy-token/disable", async (c) => {
  * while the cascade runs now via the job. A bounded soft window before the
  * irreversible purge (PRD "Grace window") is a future refinement — kept minimal
  * and correct here rather than over-built.
+ *
+ * Only a browser session, or a scoped token minted from one with
+ * `canDeleteAccount` (SI-435), may delete the account. A plain read_write
+ * token, the legacy key, an agent token, an OAuth grant and a SCIM token get a
+ * 403 and nothing changes.
  */
 async function handleAccountDelete(c: Context<{ Bindings: Env }>): Promise<Response> {
   const logger = createLogger({
@@ -578,8 +600,37 @@ async function handleAccountDelete(c: Context<{ Bindings: Env }>): Promise<Respo
     userId: c.get("userId"),
   });
 
+  const refused = () =>
+    c.json(
+      {
+        error:
+          "Deleting your account needs a signed-in browser session, or an API token created " +
+          "in the browser with permission to delete the account",
+        code: ACCOUNT_DELETE_NEEDS_SESSION,
+        confirmUrl: "/settings#danger",
+      },
+      403,
+    );
+  // An agent acts for its owner but is never the owner: refused before the
+  // missing user id would read as signed out.
+  if (c.get("agentId") !== undefined) {
+    logger.warn("Account deletion refused: agent credential", { agentId: c.get("agentId") });
+    return refused();
+  }
+
   const userId = c.get("userId");
   if (!userId) return c.json({ error: "Unauthorized" }, 401);
+
+  const allowed = await mayDeleteAccount(c, userId, logger);
+  if (allowed === "unavailable") {
+    return internalError("Could not check whether this credential may delete the account");
+  }
+  if (!allowed) {
+    logger.warn("Account deletion refused: credential lacks the account-deletion permission", {
+      userId,
+    });
+    return refused();
+  }
 
   const userResult = await getUser(c.env.DB, userId, logger);
   if (!userResult.success) return c.json({ error: "Unauthorized" }, 401);
@@ -655,6 +706,32 @@ async function handleAccountDelete(c: Context<{ Bindings: Env }>): Promise<Respo
     return c.redirect("/", 302);
   }
   return c.json({ status: "deleting", jobId: job.id }, 202);
+}
+
+/** Refusal code for an account deletion asked for with too weak a credential. */
+export const ACCOUNT_DELETE_NEEDS_SESSION = "ACCOUNT_DELETE_NEEDS_SESSION";
+
+/**
+ * Whether the caller's credential may delete the account (SI-435): a browser
+ * session, or a scoped API token of this user that was minted with the
+ * account-deletion permission. Read from the token's own row, so the check
+ * fails closed if it can't be read.
+ */
+async function mayDeleteAccount(
+  c: Context<{ Bindings: Env }>,
+  userId: string,
+  logger: Logger,
+): Promise<boolean | "unavailable"> {
+  if (c.get("authVia") === "session") return true;
+  // OAuth grants and SCIM connections never carry the permission, whatever
+  // user they act for; neither does the legacy key (no token id). Agents are
+  // refused before this is asked.
+  if (c.get("oauthGrantId") !== undefined) return false;
+  if (c.get("scimConnectionId") !== undefined) return false;
+  const tokenId = c.get("apiTokenId");
+  if (tokenId === undefined || c.get("tokenScope") !== "read_write") return false;
+  const allowed = await apiTokenCanDeleteAccount(c.env.DB, logger, { userId, tokenId });
+  return allowed.success ? allowed.data : "unavailable";
 }
 
 app.delete("/me", handleAccountDelete);

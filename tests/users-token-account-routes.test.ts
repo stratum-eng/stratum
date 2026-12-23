@@ -833,6 +833,128 @@ describe("deleting the account", () => {
     });
   });
 
+  describe("who may delete the account (SI-435)", () => {
+    const deleteBody = { confirm: "owner" };
+
+    it("refuses a read_write token without the permission, on both routes, and changes nothing", async () => {
+      const plain = await seedToken("usr_owner", { scope: "read_write" });
+      const res = await call("DELETE", "/api/users/me", bearer(plain.plaintext), deleteBody);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({
+        code: "ACCOUNT_DELETE_NEEDS_SESSION",
+        confirmUrl: "/settings#danger",
+      });
+      const form = await call("POST", "/api/users/me/delete", bearer(plain.plaintext), undefined, {
+        form: deleteBody,
+      });
+      expect(form.status).toBe(403);
+      expect(deletingAt()).toBeNull();
+      expect(jobs()).toEqual([]);
+      // The token, the session and the legacy key all still work.
+      expect(await whoami(bearer(plain.plaintext))).toBe("usr_owner");
+      expect(await whoami(session())).toBe("usr_owner");
+      expect(await whoami(bearer(w.legacy))).toBe("usr_owner");
+    });
+
+    it("refuses the legacy key and an agent token", async () => {
+      const byLegacy = await call("DELETE", "/api/users/me", bearer(w.legacy), deleteBody);
+      expect(byLegacy.status).toBe(403);
+      expect(await byLegacy.json()).toMatchObject({ code: "ACCOUNT_DELETE_NEEDS_SESSION" });
+      const agent = await createAgent(w.env.DB, "usr_owner", "bot", logger);
+      if (!agent.success) throw agent.error;
+      const byAgent = await call(
+        "DELETE",
+        "/api/users/me",
+        bearer(agent.data.plaintext),
+        deleteBody,
+      );
+      expect(byAgent.status).toBe(403);
+      expect(deletingAt()).toBeNull();
+      expect(await whoami(bearer(w.legacy))).toBe("usr_owner");
+    });
+
+    it("lets a token minted in the browser with the permission delete the account", async () => {
+      const minted = await mintOk({
+        name: "offboarding",
+        scope: "read_write",
+        canDeleteAccount: true,
+      });
+      expect(minted.token).toMatchObject({ scope: "read_write", canDeleteAccount: true });
+      const listed = (await (await call("GET", "/api/users/me/tokens", session())).json()) as {
+        tokens: Array<{ id: string; canDeleteAccount?: boolean }>;
+      };
+      expect(listed.tokens.find((t) => t.id === minted.id)?.canDeleteAccount).toBe(true);
+      expect(auditActions("token.created")).toHaveLength(1);
+
+      // The confirmation is still required.
+      const wrong = await call("DELETE", "/api/users/me", bearer(minted.plaintext), {
+        confirm: "nope",
+      });
+      expect(wrong.status).toBe(400);
+      expect(deletingAt()).toBeNull();
+
+      const res = await call("DELETE", "/api/users/me", bearer(minted.plaintext), deleteBody);
+      expect(res.status).toBe(202);
+      expect(deletingAt()).not.toBeNull();
+      expect(await whoami(session())).toBe(401);
+      await settle();
+    });
+
+    it("stops a revoked permission token", async () => {
+      const minted = await mintOk({ name: "gone", scope: "read_write", canDeleteAccount: true });
+      const revoked = await call("DELETE", `/api/users/me/tokens/${minted.id}`, session());
+      expect(revoked.status).toBeLessThan(300);
+      const res = await call("DELETE", "/api/users/me", bearer(minted.plaintext), deleteBody);
+      expect(res.status).toBe(401);
+      expect(deletingAt()).toBeNull();
+    });
+
+    it("never hands the permission out by default", async () => {
+      const plain = await mintOk({ name: "plain", scope: "read_write" });
+      expect(plain.token.canDeleteAccount).toBeUndefined();
+      const row = w.raw
+        .prepare("SELECT can_delete_account FROM api_tokens WHERE id = ?")
+        .get(plain.id) as { can_delete_account: number };
+      expect(row.can_delete_account).toBe(0);
+    });
+
+    it.each([
+      ["a read-only token", { scope: "read", canDeleteAccount: true }],
+      ["the default scope", { canDeleteAccount: true }],
+      [
+        "a token bound to a project",
+        { scope: "read_write", canDeleteAccount: true, project: "@owner/mine" },
+      ],
+      ["a token bound to an org", { scope: "read_write", canDeleteAccount: true, org: "acme" }],
+      ["a value that isn't true or false", { scope: "read_write", canDeleteAccount: "yes" }],
+    ])("refuses to mint the permission on %s", async (_label, body) => {
+      const res = await mint({ name: "nope", ...body });
+      expect(res.status).toBe(400);
+      expect(tokenRows()).toEqual([]);
+    });
+
+    it("can't be minted with an API token, even one that has the permission", async () => {
+      const minted = await mintOk({ name: "first", scope: "read_write", canDeleteAccount: true });
+      const res = await call("POST", "/api/users/me/tokens", bearer(minted.plaintext), {
+        name: "second",
+        scope: "read_write",
+        canDeleteAccount: true,
+      });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "SESSION_REQUIRED" });
+      expect(tokenRows()).toHaveLength(1);
+    });
+
+    it("answers 500 and deletes nothing when the permission can't be read", async () => {
+      const minted = await mintOk({ name: "x", scope: "read_write", canDeleteAccount: true });
+      w.env = { ...w.env, DB: failingStatements(w.env.DB, /SELECT can_delete_account/) };
+      const res = await call("DELETE", "/api/users/me", bearer(minted.plaintext), deleteBody);
+      expect(res.status).toBe(500);
+      expect(deletingAt()).toBeNull();
+      expect(jobs()).toEqual([]);
+    });
+  });
+
   it("accepts the username, answers 202, and every credential stops on the next request", async () => {
     const named = await seedToken("usr_owner", { scope: "read_write" });
     const agent = await createAgent(w.env.DB, "usr_owner", "bot", logger);

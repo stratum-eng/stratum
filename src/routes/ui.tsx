@@ -1201,10 +1201,14 @@ app.post("/settings/username", async (c) => {
 });
 
 /** Same bounds as `POST /api/users/me/tokens`, applied to form fields. */
-function parseTokenForm(
-  form: Record<string, string | File>,
-):
-  | { name: string; scope: ApiTokenScope; expiresInDays?: number; binding: BindingRequest }
+function parseTokenForm(form: Record<string, string | File>):
+  | {
+      name: string;
+      scope: ApiTokenScope;
+      expiresInDays?: number;
+      binding: BindingRequest;
+      canDeleteAccount: boolean;
+    }
   | { error: string; field?: SettingsField } {
   const rawName = typeof form.name === "string" ? form.name.trim() : "";
   if (rawName.length === 0 || rawName.length > 100) {
@@ -1225,8 +1229,17 @@ function parseTokenForm(
   if (!bindingRequest.success) return { error: `${bindingRequest.error.message}.` };
   const binding = bindingRequest.data;
 
+  // SI-435: only an account-wide read & write token may delete the account.
+  const canDeleteAccount = form.canDeleteAccount === "1";
+  if (canDeleteAccount && (rawScope !== "read_write" || binding.kind !== "none")) {
+    return {
+      error:
+        "Only a read & write token that isn't limited to a project or organization can delete your account.",
+    };
+  }
+
   const rawExpiry = typeof form.expiresInDays === "string" ? form.expiresInDays.trim() : "";
-  if (rawExpiry.length === 0) return { name: rawName, scope: rawScope, binding };
+  if (rawExpiry.length === 0) return { name: rawName, scope: rawScope, binding, canDeleteAccount };
   // Digits only: `Number("1e3")` and `Number(" 5 ")` are both integers, and
   // neither is what a user typed into a day count.
   const expiresInDays = /^\d+$/.test(rawExpiry) ? Number(rawExpiry) : Number.NaN;
@@ -1240,7 +1253,7 @@ function parseTokenForm(
       field: "tokenExpiry",
     };
   }
-  return { name: rawName, scope: rawScope, expiresInDays, binding };
+  return { name: rawName, scope: rawScope, expiresInDays, binding, canDeleteAccount };
 }
 
 /** The token form's fields as submitted, for refilling it after a refusal. */
@@ -1253,6 +1266,7 @@ function tokenFormValues(form: Record<string, string | File>): SettingsFormValue
     ["tokenProject", text(form.project)],
     ["tokenOrg", text(form.org)],
     ["tokenExpiry", text(form.expiresInDays)],
+    ["tokenCanDeleteAccount", text(form.canDeleteAccount)],
   ];
   return Object.fromEntries(entries.filter(([, value]) => value !== undefined));
 }
@@ -1382,6 +1396,7 @@ app.post("/settings/tokens", async (c) => {
     ...(parsed.expiresInDays !== undefined ? { expiresInDays: parsed.expiresInDays } : {}),
     ...(resolvedBinding.data !== null ? { binding: resolvedBinding.data.binding } : {}),
     mintFactors: mintFactorsOf(c),
+    ...(parsed.canDeleteAccount ? { canDeleteAccount: true } : {}),
   });
   if (!createResult.success) {
     logger.error("Failed to create API token", createResult.error);

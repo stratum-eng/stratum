@@ -396,6 +396,11 @@ Irreversible, GDPR-grade erasure of your account and owned projects, confirmed
 by repeating your username. Your credentials stop working the moment the
 command returns; the deletion itself runs as a background job.
 
+The CLI's token needs permission to delete the account: create it in the
+browser, on the settings page, with "Can delete your account" ticked. With any
+other token the command changes nothing and prints a link to the settings
+page, where you can confirm the deletion in the browser instead.
+
 ## Errors and scripting
 
 Every failure exits non-zero, so the CLI composes with `&&` and `set -e`. API

@@ -42,6 +42,51 @@ describe("StratumClient", () => {
     vi.unstubAllGlobals();
   });
 
+  it("deletes the account with the username as confirmation", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ status: "deleting", jobId: "job_1" }), { status: 202 }),
+    );
+    await expect(client.deleteAccount("alice")).resolves.toEqual({
+      status: "deleting",
+      jobId: "job_1",
+    });
+    const { url, init } = lastCall();
+    expect(url).toBe("https://stratum.example.com/api/users/me");
+    expect(init.method).toBe("DELETE");
+    expect(JSON.parse(String(init.body))).toEqual({ confirm: "alice" });
+  });
+
+  it("points to the browser when the token can't delete the account (SI-435)", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ error: "needs a session", code: "ACCOUNT_DELETE_NEEDS_SESSION" }),
+          { status: 403 },
+        ),
+    );
+    const failure = client.deleteAccount("alice");
+    await expect(failure).rejects.toThrow(
+      "Confirm the deletion in your browser instead: https://stratum.example.com/settings#danger",
+    );
+    await expect(failure).rejects.toMatchObject({
+      status: 403,
+      code: "ACCOUNT_DELETE_NEEDS_SESSION",
+    });
+  });
+
+  it("passes other account deletion errors through", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: "Confirmation must equal your username" }), {
+          status: 400,
+        }),
+    );
+    await expect(client.deleteAccount("bob")).rejects.toThrow(
+      "Confirmation must equal your username",
+    );
+  });
+
   it("sends the bearer token and strips trailing slash from host", async () => {
     await client.listProjects();
     const { url, init } = lastCall();

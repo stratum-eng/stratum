@@ -91,6 +91,10 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   non-writer with `403` — so the binding does not reveal what else exists
 - `TOKEN_LIMIT_REACHED` — `409`; the account already holds 20 active tokens.
   Revoked tokens do not count toward the limit
+- `ACCOUNT_DELETE_NEEDS_SESSION` — `403`; account deletion (`DELETE /api/users/me`)
+  needs a browser session or a token created with `canDeleteAccount`. The body's
+  `confirmUrl` is the settings page where the deletion can be confirmed in the
+  browser. Nothing changes.
 - `SESSION_REQUIRED` — `403`; the endpoint accepts the browser session cookie
   only. Applies to token management (`/api/users/me/tokens`,
   `legacy-token/disable`), to `rotate-token` when called with a scoped token,

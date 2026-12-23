@@ -69,6 +69,8 @@ export interface ApiTokenSummary {
   revokedAt?: string;
   /** The project or org this token is limited to (#323). Absent = account-wide. */
   binding?: BoundCredentialBinding;
+  /** Present only on a token that may delete its owner's account (SI-435). */
+  canDeleteAccount?: true;
 }
 
 interface ApiTokenRow {
@@ -83,6 +85,8 @@ interface ApiTokenRow {
   revoked_at: string | null;
   binding_kind: string | null;
   binding_id: string | null;
+  /** Absent on a stub row in a test; every real read selects it (NOT NULL). */
+  can_delete_account?: number;
 }
 
 /**
@@ -139,6 +143,7 @@ function rowToSummary(row: ApiTokenRow): ApiTokenSummary {
   const binding = narrowTokenBinding(row.binding_kind, row.binding_id);
   if (binding === null) summary.binding = { kind: "project", projectId: "" };
   else if (binding.kind !== "unbound") summary.binding = binding;
+  if (row.can_delete_account === 1) summary.canDeleteAccount = true;
   return summary;
 }
 
@@ -193,9 +198,24 @@ export async function createApiToken(
     /** How the minting request had authenticated (#441). Omitted = nothing
      * recorded, so the token satisfies no org's second-factor policy. */
     mintFactors?: MintFactors;
+    /** Let the token delete its owner's account (SI-435). Only an unbound
+     * read_write token may carry it; the caller must be a browser session. */
+    canDeleteAccount?: boolean;
   },
 ): Promise<Result<CreatedApiToken, AppError>> {
   const { userId, name, scope, expiresInDays, binding } = opts;
+  const canDeleteAccount = opts.canDeleteAccount === true;
+  // Re-checked here as well as at the route: deleting an account is a write to
+  // the whole account, so a read-only or bound token never carries it.
+  if (canDeleteAccount && (scope !== "read_write" || binding !== undefined)) {
+    return err(
+      new AppError(
+        "Only an account-wide read_write token can be allowed to delete the account",
+        "VALIDATION_ERROR",
+        400,
+      ),
+    );
+  }
 
   if (
     expiresInDays !== undefined &&
@@ -250,8 +270,9 @@ export async function createApiToken(
       .prepare(
         `INSERT INTO api_tokens
            (id, user_id, name, token_hash, token_prefix, scope, expires_at, created_at,
-            binding_kind, binding_id, minted_second_factor, minted_sso_org_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            binding_kind, binding_id, minted_second_factor, minted_sso_org_id,
+            can_delete_account)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -265,10 +286,18 @@ export async function createApiToken(
         bindingKind,
         bindingId,
         ...mintFactorColumns(opts.mintFactors),
+        canDeleteAccount ? 1 : 0,
       )
       .run();
 
-    logger.info("API token created", { userId, tokenId: id, scope, bindingKind, bindingId });
+    logger.info("API token created", {
+      userId,
+      tokenId: id,
+      scope,
+      bindingKind,
+      bindingId,
+      canDeleteAccount,
+    });
     const token: ApiTokenSummary = {
       id,
       name,
@@ -278,6 +307,7 @@ export async function createApiToken(
     };
     if (expiresAt !== null) token.expiresAt = expiresAt;
     if (binding !== undefined) token.binding = binding;
+    if (canDeleteAccount) token.canDeleteAccount = true;
     return ok({ token, plaintext });
   } catch (error) {
     const appError = toAppError(error, "createApiToken", { userId });
@@ -302,7 +332,7 @@ export async function listApiTokens(
     const rows = await db
       .prepare(
         `SELECT id, user_id, name, token_prefix, scope, expires_at, last_used_at, created_at, revoked_at,
-                binding_kind, binding_id
+                binding_kind, binding_id, can_delete_account
          FROM api_tokens WHERE user_id = ? AND purpose = 'api' ORDER BY created_at DESC`,
       )
       .bind(userId)
@@ -566,4 +596,32 @@ export async function resolveApiToken(
   }
   if (row.token_last_used_at !== null) resolved.lastUsedAt = row.token_last_used_at;
   return ok(resolved);
+}
+
+/**
+ * Whether a live scoped token of this user may delete the user's account
+ * (SI-435). Read only when an account deletion is asked for, so the
+ * authentication path stays one statement. False for a revoked, expired or
+ * missing token, another user's token, and a workspace git credential.
+ */
+export async function apiTokenCanDeleteAccount(
+  db: D1Database,
+  logger: Logger,
+  opts: { userId: string; tokenId: string },
+): Promise<Result<boolean, AppError>> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT can_delete_account, expires_at FROM api_tokens
+          WHERE id = ? AND user_id = ? AND purpose = 'api' AND revoked_at IS NULL`,
+      )
+      .bind(opts.tokenId, opts.userId)
+      .first<{ can_delete_account: number; expires_at: string | null }>();
+    if (!row || isExpired(row.expires_at)) return ok(false);
+    return ok(row.can_delete_account === 1);
+  } catch (error) {
+    const appError = toAppError(error, "apiTokenCanDeleteAccount", opts);
+    logger.error("Failed to read a token's account-deletion permission", appError, opts);
+    return err(appError);
+  }
 }

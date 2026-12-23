@@ -152,6 +152,14 @@ describe("GET /settings — the token listing", () => {
     expect(html).toContain("Read &amp; write");
   });
 
+  it("says which tokens can delete the account, and offers the option unticked (SI-435)", async () => {
+    listReturns([{ ...ACTIVE_TOKEN, scope: "read_write", canDeleteAccount: true }]);
+    const html = await (await get("/settings")).text();
+    expect(html).toContain("Read &amp; write, can delete your account");
+    expect(html).toMatch(/name="canDeleteAccount"/);
+    expect(html).not.toMatch(/name="canDeleteAccount"[^>]*checked/);
+  });
+
   it("never renders a token hash, even if one reaches the view model", async () => {
     const hash = "deadbeef".repeat(8);
     listReturns([{ ...ACTIVE_TOKEN, tokenHash: hash } as unknown as ApiTokenSummary]);
@@ -260,6 +268,34 @@ describe("POST /settings/tokens — creating a token", () => {
       expiresInDays: 90,
       mintFactors: {},
     });
+  });
+
+  it("passes the account-deletion permission through for an account-wide read_write token (SI-435)", async () => {
+    await post("/settings/tokens", {
+      name: "offboard",
+      scope: "read_write",
+      canDeleteAccount: "1",
+    });
+    expect(createApiToken).toHaveBeenCalledWith(env.DB, expect.anything(), {
+      userId: "usr_1",
+      name: "offboard",
+      scope: "read_write",
+      mintFactors: {},
+      canDeleteAccount: true,
+    });
+  });
+
+  it.each([
+    ["a read-only token", { scope: "read" }],
+    ["a token limited to a project", { scope: "read_write", project: "@alice/web" }],
+    ["a token limited to an org", { scope: "read_write", org: "acme" }],
+  ])("refuses the account-deletion permission on %s, refilled (SI-435)", async (_label, form) => {
+    const res = await post("/settings/tokens", { name: "nope", canDeleteAccount: "1", ...form });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("can delete your account");
+    expect(html).toMatch(/name="canDeleteAccount"[^>]*checked/);
+    expect(createApiToken).not.toHaveBeenCalled();
   });
 
   it("audits the creation", async () => {

@@ -100,6 +100,12 @@ of:
 { "name": "acme-ci", "scope": "read", "org": "acme" }
 ```
 
+To let the token delete your account (see [Delete Account](#delete-account)),
+add `"canDeleteAccount": true`. It is off unless you ask for it, and only an
+account-wide `read_write` token can carry it: with any other scope, or with
+`project` or `org`, the request is a `400`. A token that has it lists
+`"canDeleteAccount": true`.
+
 You must be able to read the project, or be a member of the organization;
 otherwise `404`, exactly as for one that does not exist. Both at once is a
 `400`. A bound token is refused (`403 TOKEN_BINDING_EXCLUDES_ROUTE`) on every
@@ -196,6 +202,14 @@ Audit log entries are kept, with the account's id and email replaced by
 `deleted-user` where they are the actor, the subject, or a complete string value
 in the entry's detail. An id or email inside longer free text is not rewritten,
 and neither are usernames.
+Only a browser session, or a named API token created with
+`"canDeleteAccount": true` (see [Create Token](#create-token)), may delete the
+account. Any other credential gets `403` with the code
+`ACCOUNT_DELETE_NEEDS_SESSION` and a `confirmUrl` (`/settings#danger`) where you
+can confirm the deletion in the browser, and nothing changes. That includes a
+`read_write` token without the permission, the legacy key, an agent token, an
+OAuth grant and a SCIM token.
+
 Requires confirmation with the caller's own username:
 
 ```json
