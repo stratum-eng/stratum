@@ -44,7 +44,19 @@ and the dry run itself). For the deploy box, the run that counts is production's
 the dry run.
 
 `npm run cutover:check -- preflight` reads what it can of this list for you.
-See [The check script](#the-check-script).
+See [The check script](#the-check-script). Run it with the planned window, the
+time step 0 starts as an ISO time with its zone and the hours you expect the
+cutover to take, so it lists every scheduled job that would push, merge or
+release during the cutover (SI-447):
+
+```bash
+npm run cutover:check -- preflight --project "$PROJECT" --repo "$REPO" \
+  --stratum-url "$STRATUM_URL" --token-file "$STRATUM_AUTH" --window 2027-01-05T15:00:00Z/4
+```
+
+Pick a window with no `warn` line, or turn off what it names first. Step 1
+turns off `RELEASE_AUTOPILOT` and `WORKSHOP`, but a window that starts before
+step 1 has the jobs they stop still on.
 
 - [ ] Jordan has given the Phase 2 go-ahead.
 - [ ] Stratum runs on its own Cloudflare account (SI-170).
@@ -187,9 +199,9 @@ For production add `--production`. For step 7 add `--change <change id>`.
   under your own `gh` sign-in, always on github.com: it sets `GH_HOST` to
   `github.com` for `gh`, so a shell set up for GitHub Enterprise reads the
   right host.
-- It prints one line per check: `pass`, `fail`, `to do` or `by hand`, what it
-  checked, and the section of this runbook it comes from. It exits 1 if any
-  check fails, and 2 if it refuses the arguments.
+- It prints one line per check: `pass`, `fail`, `warn`, `to do` or `by hand`,
+  what it checked, and the section of this runbook it comes from. It exits 1
+  if any check fails, and 2 if it refuses the arguments. A `warn` alone exits 0.
 - `preflight` also reads every workflow in `.github/workflows/` that runs on
   `pull_request` or `pull_request_target`. Each secret one of them reads, other
   than `GITHUB_TOKEN`, must sit under an `if` that keeps it off drafts or off
@@ -246,6 +258,25 @@ For production add `--production`. For step 7 add `--change <change id>`.
 - Step 7 with `--change` also checks that the `stratum/checks/<change id>`
   branch is gone: GitHub answers 404 for it while it can read `main`. A
   branch still there fails.
+- `preflight --window <start>/<hours>` lists the scheduled jobs that fire
+  inside the planned window (SI-447). `<start>` is an ISO time with its zone
+  (`2027-01-05T15:00:00Z`, `2027-01-05T09:00-06:00`) or `now`; without
+  `--window` it is `now/4`. It reads every `schedule:` cron in this checkout's
+  `.github/workflows/`, the Worker's cron triggers for the target's
+  environment in `wrangler.toml` (`[env.production.triggers]` or
+  `[env.staging.triggers]`), and Dependabot's schedule in
+  `.github/dependabot.yml`. For each job that fires in the window it prints
+  the first time in UTC and in your own time zone, how many times it fires,
+  what it can do (merge, push, release, file issues, or nothing that touches
+  `main`, from a table in the script) and its off switch: `RELEASE_AUTOPILOT`,
+  `WORKSHOP`, or the mirror's **Import dependency updates automatically**
+  setting. A job that can merge, push or release with its switch on, or not
+  readable, is `warn`; so is a scheduled workflow the table doesn't know
+  (`unknown effect`): add it to the table once you know what it does. The
+  Monday run of Release Autopilot, which cuts the weekly release, gets a line
+  of its own. A `warn` doesn't fail the check: it is for you to weigh before
+  step 0. In a dry run, Release Autopilot's jobs skip outside
+  `stratum-eng/stratum` and staging starts no Workshop, so those lines pass.
 - `rolled-back` checks that [Rolling back the whole cutover](#rolling-back-the-whole-cutover)
   is complete (SI-446). It reads step 1's `protect-main-before.json` and
   `repo-variables-before.txt` from the directory you started `npm run` in, or

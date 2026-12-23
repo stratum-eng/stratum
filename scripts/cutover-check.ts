@@ -88,7 +88,10 @@ export function needsToken(point: Point): boolean {
   return POINTS_USING_STRATUM.has(point);
 }
 
-export const USAGE = `usage: npm run cutover:check -- <preflight|step-0..step-7|rolled-back> --project @namespace/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH]
+export const USAGE = `usage: npm run cutover:check -- <preflight|step-0..step-7|rolled-back> --project @namespace/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH] [--window START/HOURS]
+
+preflight lists the scheduled jobs that fire in --window START/HOURS (an ISO
+time with its zone, or now; default now/4).
 
 rolled-back reads step 1's protect-main-before.json and repo-variables-before.txt
 from --saved-dir, or else the directory npm run was started in.
@@ -111,6 +114,8 @@ export interface Options {
   changeId?: string;
   /** Where step 1's saved files are, for `rolled-back` (SI-446). */
   savedDir?: string;
+  /** `--window <start>/<hours>` as typed, for `preflight` (SI-447); `parseWindow` reads it. */
+  window?: string;
 }
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; message: string };
@@ -122,6 +127,7 @@ const VALUE_OPTIONS = new Set([
   "token-file",
   "change",
   "saved-dir",
+  "window",
 ]);
 /** Options that would put a token on the command line: refused by name. */
 export const TOKEN_OPTIONS: ReadonlySet<string> = new Set([
@@ -215,11 +221,18 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
   if (savedDir !== undefined && point !== "rolled-back") {
     return { ok: false, message: "--saved-dir is only for rolled-back" };
   }
+  const window = values.get("window");
+  if (window !== undefined) {
+    if (point !== "preflight") return { ok: false, message: "--window is only for preflight" };
+    const read = parseWindow(window, 0);
+    if (!read.ok) return read;
+  }
   const options: Options = { point: point as Point, project, repo, stratumUrl, production };
   const tokenFile = values.get("token-file");
   if (tokenFile !== undefined) options.tokenFile = tokenFile;
   if (changeId !== undefined) options.changeId = changeId;
   if (savedDir !== undefined) options.savedDir = savedDir;
+  if (window !== undefined) options.window = window;
   return { ok: true, value: options };
 }
 
@@ -423,7 +436,8 @@ export function readToken(
 // Results
 // ---------------------------------------------------------------------------
 
-export type Status = "pass" | "fail" | "to do" | "by hand";
+/** `warn` is for a person to weigh before going on (SI-447); only `fail` exits 1. */
+export type Status = "pass" | "fail" | "to do" | "by hand" | "warn";
 
 export interface CheckResult {
   status: Status;
@@ -466,9 +480,10 @@ export function formatReport(
     );
   }
   const count = (status: Status) => report.results.filter((r) => r.status === status).length;
+  const warned = count("warn");
   lines.push(
     "",
-    `${count("pass")} pass, ${count("fail")} fail, ${count("to do")} to do, ${count("by hand")} by hand`,
+    `${count("pass")} pass, ${count("fail")} fail, ${count("to do")} to do, ${count("by hand")} by hand${warned > 0 ? `, ${warned} warn` : ""}`,
   );
   for (const note of report.notes) lines.push("", note);
   return redact(lines.join("\n"), token);
@@ -502,6 +517,10 @@ export interface CheckDeps {
   readSavedFile?: (name: SavedFile) => string | undefined;
   /** Where `readSavedFile` looks, for the messages. */
   savedDir?: string;
+  /** The planned cutover window, for `preflight` (SI-447); now and 4 hours when absent. */
+  window?: CutoverWindow;
+  /** The operator's IANA time zone, for local times; the system's when absent. */
+  timeZone?: string;
 }
 
 /** Step 1, item 3's saved Protect Main ruleset: GitHub's whole answer. */
@@ -1908,6 +1927,7 @@ async function preflight(ctx: Context): Promise<void> {
   await checkDeploysStillRun(ctx);
   await checkFreeze(ctx, false, BEFORE);
   await checkLayerMode(ctx);
+  await checkCutoverWindow(ctx);
   ctx.emit(
     ctx.target.production ? "by hand" : "to do",
     "End-to-end checks pull request",
@@ -2604,6 +2624,616 @@ async function step7(ctx: Context): Promise<void> {
       status ?? "not on the change",
       "Step 7, item 3",
     );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The cutover window: scheduled jobs that would push, merge or release (SI-447)
+// ---------------------------------------------------------------------------
+
+/** The planned cutover window: when it starts, in ms since the epoch, and how long it lasts. */
+export interface CutoverWindow {
+  start: number;
+  hours: number;
+}
+
+export const DEFAULT_WINDOW_HOURS = 4;
+/** The longest window `--window` takes: a week, so every weekly job shows. */
+export const MAX_WINDOW_HOURS = 168;
+const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+/** An ISO time with its zone: `Z` or an offset. Without one, the zone would be a guess. */
+const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * `--window <start>/<hours>`: an ISO time with its zone (`Z` or `-06:00`), or
+ * `now`, then the window's length in hours, more than 0 and at most a week.
+ */
+export function parseWindow(text: string, now: number): Parsed<CutoverWindow> {
+  const usage =
+    "--window must be <start>/<hours>: an ISO time with its zone, like 2026-12-28T14:00:00Z or 2026-12-28T08:00-06:00, or now, then the hours, like now/4";
+  const slash = text.lastIndexOf("/");
+  if (slash === -1) return { ok: false, message: usage };
+  const startText = text.slice(0, slash);
+  const hoursText = text.slice(slash + 1);
+  let start: number;
+  if (startText === "now") start = now;
+  else {
+    if (!ISO_TIME_RE.test(startText)) return { ok: false, message: usage };
+    start = Date.parse(startText);
+    // Date.parse rolls some impossible dates over; the text must round-trip its date.
+    if (Number.isNaN(start)) return { ok: false, message: usage };
+    const [y, mo, d, h, mi] = startText.split(/[-T:]/).map(Number) as number[];
+    if (
+      (mo as number) < 1 ||
+      (mo as number) > 12 ||
+      (d as number) < 1 ||
+      (d as number) > 31 ||
+      (h as number) > 23 ||
+      (mi as number) > 59 ||
+      (y as number) < 2000
+    ) {
+      return { ok: false, message: usage };
+    }
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(hoursText)) return { ok: false, message: usage };
+  const hours = Number(hoursText);
+  if (!(hours > 0) || hours > MAX_WINDOW_HOURS) {
+    return {
+      ok: false,
+      message: `--window's hours must be more than 0 and at most ${MAX_WINDOW_HOURS}`,
+    };
+  }
+  return { ok: true, value: { start, hours } };
+}
+
+/** The window this run checks: `--window`, or now and `DEFAULT_WINDOW_HOURS`. */
+function windowOf(ctx: Context): CutoverWindow {
+  return ctx.deps.window ?? { start: (ctx.deps.now ?? Date.now)(), hours: DEFAULT_WINDOW_HOURS };
+}
+
+/** A parsed five-field cron: the values each field allows. */
+export interface CronSpec {
+  minutes: ReadonlySet<number>;
+  hours: ReadonlySet<number>;
+  days: ReadonlySet<number>;
+  months: ReadonlySet<number>;
+  weekdays: ReadonlySet<number>;
+  /** Whether the day-of-month and day-of-week fields were `*`, for POSIX's either-day rule. */
+  anyDay: boolean;
+  anyWeekday: boolean;
+}
+
+/** One cron field: `*`, numbers, `a-b` ranges and `/n` steps, comma-separated. */
+function cronField(text: string, min: number, max: number): Set<number> | undefined {
+  const values = new Set<number>();
+  for (const part of text.split(",")) {
+    const match = /^(\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/.exec(part);
+    if (!match) return undefined;
+    const step = match[4] === undefined ? 1 : Number(match[4]);
+    if (step < 1) return undefined;
+    let low = min;
+    let high = max;
+    if (match[1] !== "*") {
+      low = Number(match[2]);
+      // `5/15` runs from 5 to the field's end; a bare `5` is just 5.
+      high = match[3] !== undefined ? Number(match[3]) : match[4] !== undefined ? max : low;
+    }
+    if (low < min || high > max || low > high) return undefined;
+    for (let value = low; value <= high; value += step) values.add(value);
+  }
+  return values;
+}
+
+/**
+ * A five-field cron (minute, hour, day of month, month, day of week), as
+ * GitHub's `schedule:` and Cloudflare's cron triggers write them: `*`,
+ * numbers, lists, ranges and steps. Day of week 7 is Sunday, as 0 is.
+ */
+export function parseCron(expression: string): Parsed<CronSpec> {
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length !== 5) {
+    return { ok: false, message: `"${clip(expression, 60)}" is not five cron fields` };
+  }
+  const [m, h, dom, mon, dow] = fields as [string, string, string, string, string];
+  const minutes = cronField(m, 0, 59);
+  const hours = cronField(h, 0, 23);
+  const days = cronField(dom, 1, 31);
+  const months = cronField(mon, 1, 12);
+  const weekdaysRaw = cronField(dow, 0, 7);
+  if (!minutes || !hours || !days || !months || !weekdaysRaw) {
+    return { ok: false, message: `"${clip(expression, 60)}" has a field this check can't read` };
+  }
+  const weekdays = new Set([...weekdaysRaw].map((day) => day % 7));
+  return {
+    ok: true,
+    value: {
+      minutes,
+      hours,
+      days,
+      months,
+      weekdays,
+      anyDay: dom === "*",
+      anyWeekday: dow === "*",
+    },
+  };
+}
+
+/** Whether a cron fires at this minute, read in UTC as GitHub and Cloudflare do. */
+export function cronMatches(spec: CronSpec, date: Date): boolean {
+  if (!spec.minutes.has(date.getUTCMinutes())) return false;
+  if (!spec.hours.has(date.getUTCHours())) return false;
+  if (!spec.months.has(date.getUTCMonth() + 1)) return false;
+  const day = spec.days.has(date.getUTCDate());
+  const weekday = spec.weekdays.has(date.getUTCDay());
+  // POSIX: with both day fields restricted, either may match; otherwise both must.
+  if (!spec.anyDay && !spec.anyWeekday) return day || weekday;
+  return day && weekday;
+}
+
+/** Each whole minute in [start, end) that matches `matches`, in ms since the epoch. */
+function minutesIn(start: number, end: number, matches: (date: Date) => boolean): number[] {
+  const times: number[] = [];
+  for (let t = Math.ceil(start / MINUTE_MS) * MINUTE_MS; t < end; t += MINUTE_MS) {
+    if (matches(new Date(t))) times.push(t);
+  }
+  return times;
+}
+
+/** When a cron fires in [start, end), each whole minute, in ms since the epoch. */
+export function cronTimesIn(spec: CronSpec, start: number, end: number): number[] {
+  return minutesIn(start, end, (date) => cronMatches(spec, date));
+}
+
+/**
+ * The Worker's cron triggers for one environment in `wrangler.toml`: its
+ * `[env.<name>.triggers]` table's `crons`, or the top-level `[triggers]`
+ * table's when the environment has none. Read with a few line rules, not a
+ * TOML parser: table headers, and one `crons = [ "..." ]` array of strings.
+ */
+export function workerCrons(toml: string, environment: "production" | "staging"): Parsed<string[]> {
+  const found = new Map<string, string[]>();
+  let table = "";
+  let collecting: string[] | undefined;
+  let buffer = "";
+  for (const raw of toml.split(/\r?\n/)) {
+    const line = raw.replace(/\s+#.*$/, "").replace(/^#.*$/, "");
+    if (collecting) {
+      buffer += line;
+      if (line.includes("]")) {
+        for (const match of buffer.matchAll(/"([^"]*)"/g)) collecting.push(match[1] as string);
+        collecting = undefined;
+        buffer = "";
+      }
+      continue;
+    }
+    const header = /^\s*(\[\[?)\s*([A-Za-z0-9_.-]+)\s*\]\]?\s*$/.exec(line);
+    if (header) {
+      // An array of tables (`[[...]]`) is never the triggers table itself.
+      table = header[1] === "[[" ? `${header[2]}[]` : (header[2] as string);
+      continue;
+    }
+    const crons = /^\s*crons\s*=\s*\[(.*)$/.exec(line);
+    if (crons && (table === "triggers" || table === `env.${environment}.triggers`)) {
+      const list: string[] = [];
+      found.set(table, list);
+      buffer = crons[1] as string;
+      if (buffer.includes("]")) {
+        for (const match of buffer.matchAll(/"([^"]*)"/g)) list.push(match[1] as string);
+        buffer = "";
+      } else collecting = list;
+    }
+  }
+  const crons = found.get(`env.${environment}.triggers`) ?? found.get("triggers");
+  if (!crons) {
+    return {
+      ok: false,
+      message: `wrangler.toml has no crons in [env.${environment}.triggers] or [triggers]`,
+    };
+  }
+  return { ok: true, value: crons };
+}
+
+type JobEffectKind = "merge" | "push" | "release" | "file issues" | "nothing that touches main";
+type JobSwitch = "RELEASE_AUTOPILOT" | "WORKSHOP" | "auto-import";
+
+/** What a scheduled job can do, and the switch that stops it. */
+interface JobEffect {
+  effect: JobEffectKind;
+  what: string;
+  switch?: JobSwitch;
+  /** Its jobs run only in production's repository, so a dry run's copy does nothing. */
+  productionRepoOnly?: boolean;
+}
+
+/** Each scheduled workflow this repository has, by file. A new one is "unknown effect" until listed. */
+const WORKFLOW_EFFECTS: Readonly<Record<string, JobEffect>> = {
+  ".github/workflows/release-autopilot.yml": {
+    effect: "release",
+    what: "cuts, merges and publishes a release (weekly from Monday, other days only for a Security entry)",
+    switch: "RELEASE_AUTOPILOT",
+    productionRepoOnly: true,
+  },
+  ".github/workflows/cve-scan.yml": {
+    effect: "file issues",
+    what: "files and closes CVE issues (its own switch is CVE_SCAN)",
+  },
+  ".github/workflows/codeql.yml": {
+    effect: "nothing that touches main",
+    what: "the weekly code scan",
+  },
+  ".github/workflows/security.yml": {
+    effect: "nothing that touches main",
+    what: "the weekly dependency audit and secret scan",
+  },
+  ".github/workflows/pr-preview.yml": {
+    effect: "nothing that touches main",
+    what: "deletes previews of closed pull requests",
+  },
+};
+
+/** The Worker's crons (src/scheduled.ts, `jobsForCron`), by environment. */
+const WORKER_CRON_EFFECTS: Readonly<Record<string, { production: JobEffect; staging: JobEffect }>> =
+  {
+    "*/5 * * * *": {
+      production: {
+        effect: "nothing that touches main",
+        what: "the sweeps; the mirror sweep pushes only an enabled push mirror, which step 5 turns on",
+      },
+      staging: {
+        effect: "nothing that touches main",
+        what: "the sweeps; the mirror sweep pushes only an enabled push mirror, which step 5 turns on",
+      },
+    },
+    "30 * * * *": {
+      production: {
+        effect: "merge",
+        what: "starts the Workshop (8 AM to 8 PM Central), which merges pull requests",
+        switch: "WORKSHOP",
+      },
+      staging: {
+        effect: "nothing that touches main",
+        what: "the hourly checks; staging starts no Workshop (workshop-dispatch is off there)",
+      },
+    },
+    "0 4 * * *": {
+      production: { effect: "nothing that touches main", what: "the daily backup" },
+      staging: {
+        effect: "nothing that touches main",
+        what: "the daily backup, with the restore drill on Mondays",
+      },
+    },
+    "0 6 * * *": {
+      production: {
+        effect: "nothing that touches main",
+        what: "housekeeping; its auto-sync brings GitHub's main into Stratum, which step 1's lock keeps still",
+      },
+      staging: {
+        effect: "nothing that touches main",
+        what: "housekeeping; its auto-sync brings GitHub's main into Stratum, which step 1's lock keeps still",
+      },
+    },
+  };
+
+const DEPENDABOT_EFFECT: JobEffect = {
+  effect: "nothing that touches main",
+  what: "opens update pull requests on GitHub; with the mirror's auto-import setting on, they come into Stratum as changes",
+  switch: "auto-import",
+};
+
+const WINDOW_SOURCE = `${BEFORE}, the cutover window`;
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** `2026-12-28 14:17 UTC`. */
+function utcTime(t: number): string {
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** The parts of a time in a zone: its date, hour, minute, weekday and the zone's short name. */
+function zoneParts(t: number, timeZone: string): Record<string, string> {
+  let format = ZONE_FORMATS.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "long",
+      hourCycle: "h23",
+      timeZoneName: "short",
+    });
+    ZONE_FORMATS.set(timeZone, format);
+  }
+  return Object.fromEntries(
+    format.formatToParts(new Date(t)).map((part) => [part.type, part.value]),
+  );
+}
+/** One formatter per zone: building one is far slower than using it. */
+const ZONE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+
+/** `2026-12-28 08:17 CST`, in the operator's zone. */
+function localTime(t: number, timeZone: string): string {
+  const p = zoneParts(t, timeZone);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${p.timeZoneName}`;
+}
+
+function operatorZone(ctx: Context): string {
+  const zone = ctx.deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return zone;
+  } catch {
+    return "UTC";
+  }
+}
+
+/** A scheduled job found in this checkout. */
+interface ScheduledJob {
+  check: string;
+  times: number[];
+  effect: JobEffect | undefined;
+  /** Why its times couldn't be read, when they couldn't. */
+  unread?: string;
+}
+
+/** The `schedule:` crons of every workflow in this checkout, by file. */
+function workflowSchedules(ctx: Context): Array<{ path: string; name: string; crons: string[] }> {
+  const found: Array<{ path: string; name: string; crons: string[] }> = [];
+  for (const path of ctx.deps.listWorkflowFiles()) {
+    const text = ctx.deps.readWorkingFile(path);
+    // Only a file with a `schedule` key can have one; parsing YAML is the slow part.
+    if (text === undefined || !/^\s*["']?schedule["']?\s*:/m.test(text)) continue;
+    let doc: Record<string, unknown> | undefined;
+    try {
+      doc = asObject(parseYaml(text));
+    } catch {
+      continue; // The workflow secrets check already fails a file that doesn't parse.
+    }
+    const schedule = asArray(field(asObject(doc?.on), "schedule"));
+    const crons = schedule
+      .map((entry) => asString(field(entry, "cron")))
+      .filter((cron): cron is string => cron !== undefined);
+    if (crons.length === 0) continue;
+    found.push({ path, name: asString(doc?.name) ?? path.split("/").pop() ?? path, crons });
+  }
+  return found;
+}
+
+/**
+ * Dependabot's runs from `.github/dependabot.yml`: each update's `interval`
+ * (daily on weekdays, weekly on its `day`, monthly on the 1st) at its `time`
+ * in its `timezone`. An update without a time runs when GitHub picks, so it
+ * is listed with no times.
+ */
+function dependabotJobs(ctx: Context, start: number, end: number): ScheduledJob[] {
+  const text = ctx.deps.readWorkingFile(".github/dependabot.yml");
+  if (text === undefined) return [];
+  let doc: Record<string, unknown> | undefined;
+  try {
+    doc = asObject(parseYaml(text));
+  } catch {
+    return [];
+  }
+  const jobs: ScheduledJob[] = [];
+  for (const update of asArray(doc?.updates)) {
+    const ecosystem = asString(field(update, "package-ecosystem")) ?? "?";
+    const schedule = asObject(field(update, "schedule")) ?? {};
+    const interval = asString(schedule.interval);
+    const time = asString(schedule.time);
+    const zone = asString(schedule.timezone) ?? "UTC";
+    const day = (asString(schedule.day) ?? "monday").toLowerCase();
+    const check = `Scheduled: Dependabot ${ecosystem} updates`;
+    const hm = time === undefined ? undefined : /^(\d{2}):(\d{2})$/.exec(time);
+    let valid = true;
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    } catch {
+      valid = false;
+    }
+    if (!hm || !valid || !interval || !["daily", "weekly", "monthly"].includes(interval)) {
+      jobs.push({
+        check,
+        times: [],
+        effect: DEPENDABOT_EFFECT,
+        unread: `its schedule (${clip(JSON.stringify(schedule), 80)}) gives no time this check can read`,
+      });
+      continue;
+    }
+    const times = minutesIn(start, end, (date) => {
+      const p = zoneParts(date.getTime(), zone);
+      if (`${p.hour}:${p.minute}` !== `${hm[1]}:${hm[2]}`) return false;
+      const weekday = (p.weekday ?? "").toLowerCase();
+      if (interval === "daily") return weekday !== "saturday" && weekday !== "sunday";
+      if (interval === "weekly") return weekday === day;
+      return p.day === "01";
+    });
+    jobs.push({ check, times, effect: DEPENDABOT_EFFECT });
+  }
+  return jobs;
+}
+
+/** The off switches, read once: `on`, `off` or why it couldn't be read. */
+async function readSwitch(ctx: Context, name: JobSwitch): Promise<{ on?: boolean; text: string }> {
+  if (name === "auto-import") {
+    const { mirror, error } = await readMirror(ctx);
+    if (mirror === undefined) return { text: `auto-import unknown: ${error ?? "unreadable"}` };
+    if (mirror === null) return { on: false, text: "auto-import: no mirror" };
+    const on = mirror.autoImportDependencyUpdates === true;
+    return { on, text: `auto-import is ${on ? "on" : "off"}` };
+  }
+  const reply = await ctx.read.gh(ctx.read.repoPath(`/actions/variables/${name}`));
+  if (reply.status === 404) return { on: true, text: `${name} is not set, so it is on` };
+  const value = asString(field(reply.body, "value"));
+  if (reply.status !== 200 || value === undefined) {
+    return { text: `${name} unknown: ${describeFailure(reply, name)}` };
+  }
+  return value === "off"
+    ? { on: false, text: `${name} is off` }
+    : { on: true, text: `${name} is ${value === "on" ? "on" : JSON.stringify(value)}` };
+}
+
+/**
+ * The cutover window (SI-447): every scheduled job that fires inside it, from
+ * this checkout's workflows, the Worker's crons for the target's environment
+ * in `wrangler.toml` and Dependabot's schedule, each with its first time in
+ * UTC and the operator's zone, what it can do (`WORKFLOW_EFFECTS`,
+ * `WORKER_CRON_EFFECTS`) and its off switch. A job that can merge, push or
+ * release with its switch on (or unread), or one this script doesn't know,
+ * is a warn. Release Autopilot's Monday run, which cuts the weekly release,
+ * gets a line of its own.
+ */
+async function checkCutoverWindow(ctx: Context): Promise<void> {
+  const window = windowOf(ctx);
+  const start = window.start;
+  const end = start + window.hours * HOUR_MS;
+  const zone = operatorZone(ctx);
+  const hours = `${window.hours} ${window.hours === 1 ? "hour" : "hours"}`;
+  const jobs: ScheduledJob[] = [];
+  const workflows = workflowSchedules(ctx);
+
+  for (const workflow of workflows) {
+    const file = workflow.path.split("/").pop() ?? workflow.path;
+    const check = `Scheduled: ${clip(workflow.name, 60)} (${file})`;
+    const times = new Set<number>();
+    const unread: string[] = [];
+    for (const cron of workflow.crons) {
+      const spec = parseCron(cron);
+      if (!spec.ok) unread.push(spec.message);
+      else for (const t of cronTimesIn(spec.value, start, end)) times.add(t);
+    }
+    jobs.push({
+      check,
+      times: [...times].sort((a, b) => a - b),
+      effect: WORKFLOW_EFFECTS[workflow.path],
+      ...(unread.length > 0 ? { unread: unread.join("; ") } : {}),
+    });
+  }
+
+  const environment = ctx.target.production ? "production" : "staging";
+  const toml = ctx.deps.readWorkingFile("wrangler.toml");
+  const crons = toml === undefined ? undefined : workerCrons(toml, environment);
+  if (!crons?.ok) {
+    ctx.emit(
+      "by hand",
+      "Worker crons",
+      `${crons ? crons.message : "this checkout has no wrangler.toml"}: check the ${environment} Worker's cron triggers for the window by hand`,
+      WINDOW_SOURCE,
+    );
+  } else {
+    for (const cron of crons.value) {
+      const spec = parseCron(cron);
+      const effect = WORKER_CRON_EFFECTS[cron]?.[environment];
+      jobs.push({
+        check: `Scheduled: Worker cron ${cron}`,
+        times: spec.ok ? cronTimesIn(spec.value, start, end) : [],
+        effect,
+        ...(spec.ok ? {} : { unread: spec.message }),
+      });
+    }
+  }
+  jobs.push(...dependabotJobs(ctx, start, end));
+
+  const listed = jobs.filter((job) => job.times.length > 0 || job.unread !== undefined);
+  ctx.emit(
+    "pass",
+    "Cutover window",
+    `${utcTime(start)} to ${utcTime(end)} (${hours}; ${localTime(start, zone)} to ${localTime(end, zone)} for you, ${zone}); ${listed.length} scheduled ${listed.length === 1 ? "job fires" : "jobs fire"} in it`,
+    WINDOW_SOURCE,
+  );
+
+  const switches = new Map<JobSwitch, { on?: boolean; text: string }>();
+  const switchState = async (name: JobSwitch) => {
+    let state = switches.get(name);
+    if (!state) {
+      state = await readSwitch(ctx, name);
+      switches.set(name, state);
+    }
+    return state;
+  };
+
+  for (const job of listed) {
+    const first = job.times[0];
+    const when =
+      first === undefined
+        ? (job.unread ?? "no time")
+        : `${utcTime(first)} (${localTime(first, zone)}), ${job.times.length === 1 ? "once" : `${job.times.length} times`} in the window`;
+    const effect = job.effect;
+    if (!effect) {
+      ctx.emit(
+        "warn",
+        job.check,
+        `${when}: unknown effect: this script's table doesn't say what it does. Read it, and turn it off for the window if it can push, merge or release`,
+        WINDOW_SOURCE,
+      );
+      continue;
+    }
+    const touchesMain = ["merge", "push", "release"].includes(effect.effect);
+    const parts = [`${when}: ${effect.effect}: ${effect.what}`];
+    let status: Status = "pass";
+    if (effect.productionRepoOnly && !ctx.target.production) {
+      parts.push(
+        `its jobs run only in ${PRODUCTION_REPO}, so the scratch repository's copy does nothing`,
+      );
+    } else if (effect.switch) {
+      const state = await switchState(effect.switch);
+      parts.push(state.text);
+      if (touchesMain && state.on !== false) {
+        status = "warn";
+        parts.push(
+          effect.switch === "auto-import"
+            ? "turn it off for the window"
+            : "set it to off for the window (step 1 does)",
+        );
+      }
+    } else if (touchesMain) {
+      status = "warn";
+      parts.push("it has no off switch: plan the window around it");
+    }
+    if (job.unread && first !== undefined) parts.push(job.unread);
+    ctx.emit(status, job.check, parts.join("; "), WINDOW_SOURCE);
+  }
+
+  // The weekly release: Release Autopilot's first run of the week, on Monday.
+  const autopilot = workflows.find(
+    (workflow) => workflow.path === ".github/workflows/release-autopilot.yml",
+  );
+  if (autopilot) {
+    const specs = autopilot.crons
+      .map((cron) => parseCron(cron))
+      .filter((spec): spec is { ok: true; value: CronSpec } => spec.ok)
+      .map((spec) => spec.value);
+    const runs = (from: number, to: number) =>
+      minutesIn(from, to, (date) => specs.some((spec) => cronMatches(spec, date)));
+    const monday = runs(start, end).find((t) => new Date(t).getUTCDay() === 1);
+    if (monday === undefined) {
+      const next = runs(end, end + 8 * 24 * HOUR_MS).find((t) => new Date(t).getUTCDay() === 1);
+      ctx.emit(
+        "pass",
+        "Weekly release day",
+        `no Monday run of Release Autopilot in the window${next === undefined ? "" : `; the next is ${utcTime(next)} (${localTime(next, zone)})`}`,
+        WINDOW_SOURCE,
+      );
+    } else {
+      const when = `${WEEKDAYS[new Date(monday).getUTCDay()]} ${utcTime(monday)} (${localTime(monday, zone)})`;
+      if (!ctx.target.production) {
+        ctx.emit(
+          "pass",
+          "Weekly release day",
+          `${when} is in the window, the run that cuts the weekly release; it runs only in ${PRODUCTION_REPO}`,
+          WINDOW_SOURCE,
+        );
+      } else {
+        const state = await switchState("RELEASE_AUTOPILOT");
+        ctx.emit(
+          state.on === false ? "pass" : "warn",
+          "Weekly release day",
+          `${when} is in the window, the run that cuts the weekly release; ${state.text}${state.on === false ? "" : ": set it to off for the window (step 1 does), or move the window"}`,
+          WINDOW_SOURCE,
+        );
+      }
+    }
   }
 }
 

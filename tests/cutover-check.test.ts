@@ -6,6 +6,8 @@ import {
   blocksForcePushes,
   type CheckDeps,
   type CheckReport,
+  cronMatches,
+  cronTimesIn,
   cutoverLogRows,
   exitCodeFor,
   FORCE_PUSH_RULESET,
@@ -25,8 +27,10 @@ import {
   PRODUCTION_URL,
   PROTECT_MAIN_BEFORE,
   parseArgs,
+  parseCron,
   parseGhInclude,
   parseVariableList,
+  parseWindow,
   REPO_VARIABLES_BEFORE,
   readToken,
   refPatternMatchesMain,
@@ -41,6 +45,7 @@ import {
   scratchPolicyEntries,
   type Target,
   updateRulesetIds,
+  workerCrons,
 } from "../scripts/cutover-check";
 import { fakeCredential } from "./helpers/fake-credential";
 
@@ -315,6 +320,12 @@ function world(target: Target): World {
         },
       ],
       [`${repo}/commits/main`]: [200, { sha: MAIN }],
+      // The off switches the cutover window reads (SI-447): on until step 1.
+      [`${repo}/actions/variables/RELEASE_AUTOPILOT`]: [
+        200,
+        { name: "RELEASE_AUTOPILOT", value: "on" },
+      ],
+      [`${repo}/actions/variables/WORKSHOP`]: [200, { name: "WORKSHOP", value: "on" }],
       // In a dry run, production's own CI - Main Branch run (the deploy box's).
       ...(target.production
         ? {}
@@ -368,6 +379,9 @@ function world(target: Target): World {
       [RUNBOOK_PATH]: RUNBOOK_FIXTURE,
       [BREAK_GLASS_PATH]: breakGlassRunbook({ status: false, rows: [BREAK_GLASS_ROW] }),
       ...Object.fromEntries(WORKFLOW_FILES.map((path) => [path, workingFile(path)])),
+      // The Worker's crons and Dependabot's schedule (SI-447), read only.
+      "wrangler.toml": workingFile("wrangler.toml"),
+      ".github/dependabot.yml": workingFile(".github/dependabot.yml"),
     },
     workflowFiles: [...WORKFLOW_FILES],
   };
@@ -2757,5 +2771,316 @@ describe("rulesetDifferences and parseVariableList (SI-446)", () => {
     });
     expect(parseVariableList("").variables.size).toBe(0);
     expect(parseVariableList("NAME  VALUE\nOK\t1\n").unreadable).toEqual([1]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// preflight --window: scheduled jobs that fire during the cutover (SI-447)
+// ---------------------------------------------------------------------------
+
+describe("cron expressions (SI-447)", () => {
+  const at = (iso: string) => new Date(iso);
+  const spec = (expr: string) => {
+    const parsed = parseCron(expr);
+    if (!parsed.ok) throw new Error(parsed.message);
+    return parsed.value;
+  };
+
+  it("matches *, numbers, lists, ranges and steps, in UTC", () => {
+    expect(cronMatches(spec("17 14 * * *"), at("2026-12-28T14:17:00Z"))).toBe(true);
+    expect(cronMatches(spec("17 14 * * *"), at("2026-12-28T14:18:00Z"))).toBe(false);
+    expect(cronMatches(spec("*/5 * * * *"), at("2026-12-28T14:25:00Z"))).toBe(true);
+    expect(cronMatches(spec("*/5 * * * *"), at("2026-12-28T14:26:00Z"))).toBe(false);
+    expect(cronMatches(spec("0,30 9-17 * * *"), at("2026-12-28T17:30:00Z"))).toBe(true);
+    expect(cronMatches(spec("0,30 9-17 * * *"), at("2026-12-28T18:00:00Z"))).toBe(false);
+    expect(cronMatches(spec("10-50/20 * * * *"), at("2026-12-28T03:30:00Z"))).toBe(true);
+    expect(cronMatches(spec("10-50/20 * * * *"), at("2026-12-28T03:40:00Z"))).toBe(false);
+    expect(cronMatches(spec("5/15 * * * *"), at("2026-12-28T03:50:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 1 1 *"), at("2027-01-01T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 1 1 *"), at("2027-02-01T00:00:00Z"))).toBe(false);
+  });
+
+  it("reads day of week 0 and 7 as Sunday, and takes either day field when both are set", () => {
+    // Dec 27, 2026 is a Sunday; Dec 28 a Monday.
+    expect(cronMatches(spec("0 0 * * 0"), at("2026-12-27T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 * * 7"), at("2026-12-27T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("41 9 * * 1"), at("2026-12-28T09:41:00Z"))).toBe(true);
+    expect(cronMatches(spec("41 9 * * 1-5"), at("2026-12-27T09:41:00Z"))).toBe(false);
+    // POSIX: with both day fields restricted, either one matching is enough.
+    expect(cronMatches(spec("0 0 15 * 1"), at("2026-12-15T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 15 * 1"), at("2026-12-28T00:00:00Z"))).toBe(true);
+    expect(cronMatches(spec("0 0 15 * 1"), at("2026-12-29T00:00:00Z"))).toBe(false);
+    // With one of them *, the other decides alone.
+    expect(cronMatches(spec("0 0 15 * *"), at("2026-12-28T00:00:00Z"))).toBe(false);
+  });
+
+  it("refuses what is not a five-field cron, without throwing", () => {
+    for (const bad of [
+      "",
+      "* * * *",
+      "* * * * * *",
+      "60 * * * *",
+      "* 24 * * *",
+      "*/0 * * * *",
+      "5-1 * * * *",
+      "a * * * *",
+      "* * 0 * *",
+      "* * * 13 *",
+      "* * * * 8",
+    ]) {
+      expect(parseCron(bad).ok, bad).toBe(false);
+    }
+  });
+
+  it("lists a cron's times in a window, start included, end left out", () => {
+    const start = Date.parse("2026-12-28T13:00:00Z");
+    const times = cronTimesIn(spec("30 * * * *"), start, start + 2 * 60 * 60 * 1000);
+    expect(times.map((t) => new Date(t).toISOString())).toEqual([
+      "2026-12-28T13:30:00.000Z",
+      "2026-12-28T14:30:00.000Z",
+    ]);
+    expect(cronTimesIn(spec("0 13 * * *"), start, start + 1).length).toBe(1);
+  });
+});
+
+describe("parseWindow (SI-447)", () => {
+  it("reads <start>/<hours>, with now as a start, and refuses the rest", () => {
+    expect(parseWindow("2026-12-28T13:00:00Z/4", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2026-12-28T13:00:00Z"), hours: 4 },
+    });
+    expect(parseWindow("2026-12-28T07:00-06:00/2.5", NOW)).toEqual({
+      ok: true,
+      value: { start: Date.parse("2026-12-28T13:00:00Z"), hours: 2.5 },
+    });
+    expect(parseWindow("now/6", NOW)).toEqual({ ok: true, value: { start: NOW, hours: 6 } });
+    for (const bad of [
+      "2026-12-28T13:00:00Z",
+      "2026-12-28T13:00:00/4",
+      "tomorrow/4",
+      "2026-12-28T13:00:00Z/0",
+      "2026-12-28T13:00:00Z/200",
+      "2026-12-28T13:00:00Z/x",
+      "2026-13-45T99:00:00Z/4",
+    ]) {
+      expect(parseWindow(bad, NOW).ok, bad).toBe(false);
+    }
+  });
+
+  it("is a preflight option only", () => {
+    const base = [
+      "--project",
+      "@scratch/stratum-dry-run",
+      "--repo",
+      "acme-scratch/stratum-copy",
+      "--stratum-url",
+      STAGING_URL,
+    ];
+    expect(parseArgs(["preflight", ...base, "--window", "now/4"])).toEqual({
+      ok: true,
+      value: expect.objectContaining({ window: "now/4" }),
+    });
+    const refused = parseArgs(["step-2", ...base, "--window", "now/4"]);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.message).toMatch(/--window is only for preflight/);
+    const malformed = parseArgs(["preflight", ...base, "--window", "soon"]);
+    expect(malformed.ok).toBe(false);
+  });
+});
+
+describe("workerCrons (SI-447)", () => {
+  it("reads each environment's own [triggers] crons, falling back to the top level", () => {
+    const toml = [
+      "[triggers]",
+      'crons = ["0 4 * * *"] # top level',
+      "",
+      "[env.production.triggers]",
+      "crons = [",
+      '  "0 4 * * *",',
+      '  "30 * * * *",',
+      "]",
+      "[[env.production.triggers.events]]",
+      'type = "x"',
+      "[env.staging]",
+      'name = "s"',
+    ].join("\n");
+    expect(workerCrons(toml, "production")).toEqual({
+      ok: true,
+      value: ["0 4 * * *", "30 * * * *"],
+    });
+    expect(workerCrons(toml, "staging")).toEqual({ ok: true, value: ["0 4 * * *"] });
+    expect(workerCrons("name = 'x'\n", "staging").ok).toBe(false);
+  });
+
+  it("reads this checkout's wrangler.toml", () => {
+    const toml = workingFile("wrangler.toml") as string;
+    for (const environment of ["production", "staging"] as const) {
+      const crons = workerCrons(toml, environment);
+      expect(crons.ok).toBe(true);
+      if (crons.ok) expect(crons.value).toContain("30 * * * *");
+    }
+  });
+});
+
+describe("preflight: scheduled jobs in the cutover window (SI-447)", () => {
+  /** A Monday whose 14:17 UTC is Release Autopilot's daily run. */
+  const MONDAY_WINDOW = "2026-12-28T13:00:00Z/4";
+
+  function windowWorld(target: Target, switches: { release?: string; workshop?: string } = {}) {
+    const w = world(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/actions/variables/RELEASE_AUTOPILOT`] = [
+      200,
+      { name: "RELEASE_AUTOPILOT", value: switches.release ?? "on" },
+    ];
+    w.github[`${repo}/actions/variables/WORKSHOP`] = [
+      200,
+      { name: "WORKSHOP", value: switches.workshop ?? "on" },
+    ];
+    return w;
+  }
+
+  async function scheduled(
+    target: Target,
+    w: World,
+    text: string,
+  ): Promise<{ lines: CheckReport["results"]; all: CheckReport; out: string }> {
+    const window = parseWindow(text, NOW);
+    if (!window.ok) throw new Error(window.message);
+    const {
+      report,
+      text: out,
+      calls,
+    } = await run("preflight", target, w, {
+      window: window.value,
+      timeZone: "America/Chicago",
+    });
+    expect(calls.unknown).toEqual([]);
+    return {
+      lines: report.results.filter((r) => r.source === "Before you start, the cutover window"),
+      all: report,
+      out,
+    };
+  }
+
+  it("warns for a Monday release run while RELEASE_AUTOPILOT is on, and passes when it is off", async () => {
+    const target = productionTarget();
+    const on = await scheduled(target, windowWorld(target), MONDAY_WINDOW);
+    const release = on.lines.find((r) => r.check.startsWith("Scheduled: Release Autopilot"));
+    expect(release).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(
+        /^2026-12-28 14:17 UTC \(2026-12-28 08:17 CST\), once in the window: release: .*; RELEASE_AUTOPILOT is on/,
+      ),
+    });
+    expect(on.lines.find((r) => r.check === "Weekly release day")).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(/Monday 2026-12-28 14:17 UTC.*RELEASE_AUTOPILOT is on/),
+    });
+    expect(on.out).toMatch(/^\[warn\] {4}Scheduled: Release Autopilot/m);
+    // A warning is for the operator to weigh: it never fails the preflight.
+    expect(exitCodeFor(on.lines)).toBe(0);
+    expect(on.out).toMatch(/\d+ pass, \d+ fail, \d+ to do, \d+ by hand, \d+ warn/);
+
+    const off = await scheduled(target, windowWorld(target, { release: "off" }), MONDAY_WINDOW);
+    expect(off.lines.find((r) => r.check.startsWith("Scheduled: Release Autopilot"))?.status).toBe(
+      "pass",
+    );
+    expect(off.lines.find((r) => r.check === "Weekly release day")).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/RELEASE_AUTOPILOT is off/),
+    });
+  });
+
+  it("lists the Workshop's :30 cron in any window an hour long or more, passing with WORKSHOP off", async () => {
+    const target = productionTarget();
+    for (const start of ["12:00", "12:31", "12:59", "13:30"]) {
+      for (const workshop of ["on", "off"]) {
+        const { lines } = await scheduled(
+          target,
+          windowWorld(target, { workshop, release: "off" }),
+          `2026-12-23T${start}:00Z/1`,
+        );
+        const line = lines.find((r) => r.check === "Scheduled: Worker cron 30 * * * *");
+        expect(line, `${start} ${workshop}`).toMatchObject({
+          status: workshop === "on" ? "warn" : "pass",
+          detail: expect.stringMatching(/merge: .*Workshop/),
+        });
+        expect(line?.detail).toMatch(`WORKSHOP is ${workshop}`);
+      }
+    }
+  });
+
+  it("on staging, the Worker's :30 cron starts no Workshop and Release Autopilot skips the scratch repository", async () => {
+    const target = stagingTarget();
+    const { lines } = await scheduled(target, windowWorld(target), MONDAY_WINDOW);
+    expect(lines.filter((r) => r.status === "warn")).toEqual([]);
+    expect(lines.find((r) => r.check === "Scheduled: Worker cron 30 * * * *")?.detail).toMatch(
+      /nothing that touches main/,
+    );
+    expect(lines.find((r) => r.check.startsWith("Scheduled: Release Autopilot"))?.detail).toMatch(
+      /run only in stratum-eng\/stratum/,
+    );
+  });
+
+  it("does not list a cron outside the window", async () => {
+    const target = productionTarget();
+    // 12:00 to 16:00 UTC on a Wednesday: CVE scan (10:41), CodeQL and Security
+    // (Mondays) and the 04:00 and 06:00 Worker crons all fire outside it.
+    const { lines } = await scheduled(target, windowWorld(target), "2026-12-23T12:00:00Z/4");
+    const names = lines.map((r) => r.check);
+    for (const outside of [
+      "CVE scan",
+      "CodeQL",
+      "Security",
+      "0 4 * * *",
+      "0 6 * * *",
+      "Dependabot",
+    ]) {
+      expect(
+        names.some((name) => name.includes(outside)),
+        outside,
+      ).toBe(false);
+    }
+    expect(names).toContain("Scheduled: Worker cron */5 * * * *");
+  });
+
+  it("lists an unknown scheduled workflow as unknown effect, and warns", async () => {
+    const target = productionTarget();
+    const w = windowWorld(target, { release: "off", workshop: "off" });
+    const path = ".github/workflows/nightly-push.yml";
+    w.files[path] = 'name: Nightly push\non:\n  schedule:\n    - cron: "0 15 * * *"\n';
+    w.workflowFiles = [...w.workflowFiles, path];
+    const { lines } = await scheduled(target, w, "2026-12-23T12:00:00Z/4");
+    expect(
+      lines.find((r) => r.check === "Scheduled: Nightly push (nightly-push.yml)"),
+    ).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(/^2026-12-23 15:00 UTC .*unknown effect/),
+    });
+  });
+
+  it("lists Dependabot's weekly run with the auto-import setting, never a warning", async () => {
+    const target = productionTarget();
+    const { lines } = await scheduled(
+      target,
+      windowWorld(target, { release: "off", workshop: "off" }),
+      MONDAY_WINDOW,
+    );
+    // Mondays at 08:00 in America/Chicago, 14:00 UTC in December.
+    expect(lines.find((r) => r.check.startsWith("Scheduled: Dependabot"))).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/^2026-12-28 14:00 UTC .*auto-import: no mirror/),
+    });
+  });
+
+  it("defaults to now and four hours, and says so", async () => {
+    const target = productionTarget();
+    const { report } = await run("preflight", target, windowWorld(target), {
+      timeZone: "UTC",
+    });
+    expect(report.results.find((r) => r.check === "Cutover window")).toMatchObject({
+      detail: expect.stringMatching(/^2026-12-23 12:00 UTC to 2026-12-23 16:00 UTC \(4 hours/),
+    });
   });
 });

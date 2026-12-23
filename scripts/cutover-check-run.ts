@@ -1,5 +1,5 @@
 /**
- * `npm run cutover:check -- <preflight|step-N|rolled-back> --project @ns/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH]`
+ * `npm run cutover:check -- <preflight|step-N|rolled-back> --project @ns/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH] [--window START/HOURS]`
  *
  * Runs the read-only checks the forge mode cutover runbook lists for that
  * point (docs/developer/forge-mode-cutover.md), staging first. Rules live in
@@ -22,6 +22,7 @@ import {
   formatReport,
   needsToken,
   parseArgs,
+  parseWindow,
   readToken,
   redact,
   resolveTarget,
@@ -84,6 +85,11 @@ const deps: CheckDeps = {
 };
 if (token !== undefined) deps.token = token;
 if (options.changeId !== undefined) deps.changeId = options.changeId;
+if (options.window !== undefined) {
+  const window = parseWindow(options.window, Date.now());
+  if (!window.ok) refuse(window.message);
+  deps.window = window.value;
+}
 if (options.point === "rolled-back") {
   // `npm run` runs in the package root; INIT_CWD is where it was started, the
   // shell step 1's commands ran in.
