@@ -624,6 +624,20 @@ says who has a passkey: a member who can see the project gets `403`, anyone
 else `404`, and an agent or a caller with no credential `401`. The
 organization's second-factor policy and IP allowlist apply to you too.
 
+### Dismissing the setup card
+`POST /api/projects/{namespace}/{slug}/setup/dismiss`
+
+The project page shows the project's admins a "Set up this project" card until
+every item on it is done: the GitHub App reaches the repository, a policy
+applies, someone pays for AI review, a change has a verdict, and someone other
+than you can see the project (or an invite is open). This route hides the card
+for every admin of the project, for good. It takes no body and answers
+`{ "dismissed": true }`; the page's form is sent back to the project page.
+
+Project admins only, people only: a writer who isn't an admin gets `403`,
+anyone else `404`, and an agent or a caller with no credential `401`. A browser
+form needs a same-origin `Origin`, as every write from a session does.
+
 ### Browsing a branch
 
 `GET .../files`, `.../content`, and `.../log` accept `?ref=<branch>`, defaulting

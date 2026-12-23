@@ -228,6 +228,27 @@ export async function findOpenOrgInviteForOrg(
 }
 
 /**
+ * How many invites to one org are open: unused, unwithdrawn, unexpired, and
+ * sent by someone still in the org. A count only, for the project setup card
+ * (SI-449), which names nobody. Throws on a failed read.
+ */
+export async function countOpenOrgInvites(
+  db: D1Database,
+  orgId: string,
+  now: Date = new Date(),
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS open FROM org_invites
+        WHERE org_id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
+          AND expires_at > ? AND ${SENDER_STILL_IN_ORG}`,
+    )
+    .bind(orgId, now.toISOString())
+    .first<{ open: number }>();
+  return Number(row?.open ?? 0);
+}
+
+/**
  * The open invites addressed to one email, across orgs, oldest first: what the
  * signed-in person can join or decline (SI-246). The email must be the
  * account's own, never a value from the request.

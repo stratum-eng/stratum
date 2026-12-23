@@ -65,7 +65,9 @@ That calls `stratum_create_org`. Over the API it is `POST /api/orgs` with
 1. On the dashboard, choose **New project**, then **Import from GitHub**. Under
    **Owner**, pick your organization. Paste the repository URL and choose
    **Import project**. The import runs in the background and the project page
-   shows its progress, with **Organization** beside its name. A private
+   shows its progress, with **Organization** beside its name. Once it's in, the
+   project page shows you a **Set up this project** card with what the project
+   still needs: the steps below, a first verdict and a teammate. A private
    repository can't be imported until the App is installed and linked, so for
    one, do steps 2 and 3 first
    ([Troubleshooting](troubleshooting.md#invited-teams)).

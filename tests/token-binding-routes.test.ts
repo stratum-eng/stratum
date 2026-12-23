@@ -972,6 +972,8 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // a token bound elsewhere gets the missing project's 404
   // (tests/project-approvers.test.ts).
   "GET /api/projects/:namespace/:slug/approvers",
+  // Dismissing the setup card (SI-449): mirror.ts `requireAdmin` again.
+  "POST /api/projects/:namespace/:slug/setup/dismiss",
 ];
 
 describe("the route table", () => {
