@@ -197,9 +197,11 @@ function randomHex(bytes: number): string {
 }
 
 function randomId(): string {
-  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  // 32 symbols, picked with the low 5 bits of each byte, so every symbol is
+  // equally likely.
+  const alphabet = "0123456789abcdefghijklmnopqrstuv";
   return [...crypto.getRandomValues(new Uint8Array(16))]
-    .map((byte) => alphabet[byte % alphabet.length])
+    .map((byte) => alphabet[byte & 31])
     .join("");
 }
 
