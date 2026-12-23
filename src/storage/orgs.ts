@@ -641,8 +641,10 @@ export async function getOrgAccess(
 
     if (!row) return { level: "none", ipAllowlist: [] };
     const ipAllowlist = parseStoredIpAllowlist(row.ip_allowlist);
-    // The owner holds every admin power whatever their member row says (SI-433).
-    if (row.is_owner === 1 || row.org_role === "owner" || row.org_role === "admin")
+    // The owner holds every admin power whatever their member row says; anyone
+    // else needs role 'admin' (SI-433). A row that says 'owner' grants nothing
+    // extra: only `orgs.owner_id` makes someone the owner.
+    if (row.is_owner === 1 || row.org_role === "admin")
       return { level: "admin", ipAllowlist };
     if ((row.team_level ?? 0) >= 2) return { level: "write", ipAllowlist };
     return { level: "read", ipAllowlist };

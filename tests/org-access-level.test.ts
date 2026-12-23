@@ -32,7 +32,7 @@ describe("getOrgAccessLevel", () => {
   it("returns admin for org owners and admins", async () => {
     expect(
       await getOrgAccessLevel(
-        makeDb({ org_role: "owner", team_level: null }),
+        makeDb({ org_role: "member", is_owner: 1, team_level: null }),
         mockLogger,
         "o",
         "u",
@@ -41,6 +41,15 @@ describe("getOrgAccessLevel", () => {
     expect(
       await getOrgAccessLevel(makeDb({ org_role: "admin", team_level: 0 }), mockLogger, "o", "u"),
     ).toBe("admin");
+  });
+
+  it("gives a member row that says owner no admin power unless the caller owns the org (SI-433)", async () => {
+    expect(
+      await getOrgAccessLevel(makeDb({ org_role: "owner", team_level: null }), mockLogger, "o", "u"),
+    ).toBe("read");
+    expect(
+      await getOrgAccessLevel(makeDb({ org_role: "owner", team_level: 2 }), mockLogger, "o", "u"),
+    ).toBe("write");
   });
 
   it("returns admin for the org's owner whatever their member row says (SI-433)", async () => {
