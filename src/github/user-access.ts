@@ -539,6 +539,38 @@ export async function checkInstallationAccess(
   return ok("not_manager");
 }
 
+/** Headers for a call made as the app itself, with its OAuth credentials. */
+function appCredentialHeaders(config: GitHubAppOAuthConfig): Record<string, string> {
+  return {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "stratum",
+    "Content-Type": "application/json",
+    Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
+  };
+}
+
+/**
+ * One DELETE to GitHub's app-credential endpoints, naming a user token in the
+ * body. The host is fixed and the client id is ours, so nothing a caller passes
+ * can point it anywhere else. Throws on a transport failure.
+ */
+function deleteAsApp(
+  config: GitHubAppOAuthConfig,
+  endpoint: "token" | "grant",
+  token: string,
+): Promise<Response> {
+  return fetch(
+    `${GITHUB_API_BASE}/applications/${encodeURIComponent(config.clientId)}/${endpoint}`,
+    {
+      method: "DELETE",
+      headers: appCredentialHeaders(config),
+      body: JSON.stringify({ access_token: token }),
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    },
+  );
+}
+
 /**
  * Asks GitHub to invalidate a user token Stratum no longer holds: one whose
  * check is done, so it is as short-lived on GitHub's side as it is on ours, or
@@ -546,6 +578,15 @@ export async function checkInstallationAccess(
  * leaves a token nobody holds, which expires on GitHub's own schedule. A 404
  * or 422 is GitHub saying the token is already invalid (revoked, expired, or
  * never its), which is what was asked for, so it counts as done.
+ *
+ * This is GitHub's "Delete an app token" (`DELETE
+ * /applications/{client_id}/token`, Basic auth with the client id and secret,
+ * body `{ access_token }`): "OAuth or GitHub application owners can revoke a
+ * single token for an OAuth application or a GitHub application with an OAuth
+ * authorization." It names one access token; a refresh token issued beside it
+ * is not said to end with it. See {@link revokeGitHubAppUserGrant} for the
+ * whole authorization.
+ * https://docs.github.com/en/rest/apps/oauth-applications#delete-an-app-token
  *
  * @param config - The app's OAuth credentials
  * @param token - The user-to-server token to revoke
@@ -557,21 +598,7 @@ export async function revokeGitHubAppUserToken(
   logger: Logger,
 ): Promise<void> {
   try {
-    const response = await fetch(
-      `${GITHUB_API_BASE}/applications/${encodeURIComponent(config.clientId)}/token`,
-      {
-        method: "DELETE",
-        headers: {
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "stratum",
-          "Content-Type": "application/json",
-          Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
-        },
-        body: JSON.stringify({ access_token: token }),
-        signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
-      },
-    );
+    const response = await deleteAsApp(config, "token", token);
     if (response.status === 404 || response.status === 422) {
       logger.info("GitHub reports a user token already invalid", { status: response.status });
       return;
@@ -584,4 +611,83 @@ export async function revokeGitHubAppUserToken(
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/** How a grant revocation ended: done, nothing left to do, or not done. */
+export type GrantRevocation = "revoked" | "already_invalid" | "failed";
+
+/**
+ * Asks GitHub to end the app's whole authorization ("grant") for the GitHub
+ * user who owns `token`: every token of this app for that user, the refresh
+ * token included, stops working (SI-443).
+ *
+ * This is GitHub's "Delete an app authorization" (`DELETE
+ * /applications/{client_id}/grant`, Basic auth with the client id and secret,
+ * body `{ access_token }`): "OAuth and GitHub application owners can revoke a
+ * grant for their application and a specific user. [...] Deleting an
+ * application's grant will also delete all OAuth tokens associated with the
+ * application for the user." The token only names the authorization, and must
+ * be one GitHub still honours. GitHub documents 204 and 422; a 404, like a
+ * 422, is GitHub not knowing the token, so the authorization is already gone
+ * or cannot be named by it, and either way there is nothing more to ask.
+ * https://docs.github.com/en/rest/apps/oauth-applications#delete-an-app-authorization
+ *
+ * Because it ends tokens Stratum may still hold elsewhere, callers use it only
+ * once no stored connection holds a token for that GitHub user. It never
+ * throws, and logs only a status or a transport error's message, never the
+ * token or the app's secret.
+ *
+ * @param config - The app's OAuth credentials
+ * @param token - An access token of the authorization to end
+ * @param logger - Request logger
+ * @returns How it ended
+ */
+export async function revokeGitHubAppUserGrant(
+  config: GitHubAppOAuthConfig,
+  token: string,
+  logger: Logger,
+): Promise<GrantRevocation> {
+  try {
+    const response = await deleteAsApp(config, "grant", token);
+    if (response.status === 404 || response.status === 422) {
+      logger.info("GitHub reports a user authorization already gone", { status: response.status });
+      return "already_invalid";
+    }
+    if (!response.ok) {
+      logger.warn("GitHub did not revoke a user authorization", { status: response.status });
+      return "failed";
+    }
+    return "revoked";
+  } catch (error) {
+    logger.warn("Could not ask GitHub to revoke a user authorization", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return "failed";
+  }
+}
+
+/**
+ * Revokes a user token Stratum no longer holds, as far as is safe: with
+ * `"grant"` the whole authorization, falling back to the access token alone
+ * when GitHub will not or cannot be asked (a 404 or 422 means it is already
+ * gone, so nothing follows it); with `"token"` the access token alone. Best
+ * effort, and never throws.
+ *
+ * @param config - The app's OAuth credentials
+ * @param token - The user-to-server access token
+ * @param logger - Request logger
+ * @param scope - `"grant"` only when no stored connection holds a token for
+ *   the same GitHub user; `"token"` otherwise
+ */
+export async function revokeGitHubAppUserAuthorization(
+  config: GitHubAppOAuthConfig,
+  token: string,
+  logger: Logger,
+  scope: "grant" | "token",
+): Promise<void> {
+  if (scope === "grant") {
+    const grant = await revokeGitHubAppUserGrant(config, token, logger);
+    if (grant !== "failed") return;
+  }
+  await revokeGitHubAppUserToken(config, token, logger);
 }

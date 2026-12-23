@@ -5,10 +5,12 @@
  *   GET    /api/orgs/:slug/credentials             list them
  *   DELETE /api/orgs/:slug/credentials/:kind/:id   revoke one
  *
- * `kind` is `api_token`, `agent` or `oauth_grant`. Org admins and the owner
- * only, as people, through `requireOrgAdmin`: a non-member gets the
- * missing-org 404, a member who is not an admin a 403, and an agent
+ * `kind` is `api_token`, `agent`, `oauth_grant` or `legacy_key`. Org admins
+ * and the owner only, as people, through `requireOrgAdmin`: a non-member gets
+ * the missing-org 404, a member who is not an admin a 403, and an agent
  * credential (an agent token, or an OAuth connection bound to an agent) a 401.
+ * The owner's own credentials are the owner's alone to revoke (SI-443): an
+ * admin who is not the owner gets a 403 `OWNER_CREDENTIAL` for them.
  * The MCP tools `stratum_list_org_credentials` and
  * `stratum_revoke_org_credential` call these same routes.
  *
@@ -20,6 +22,7 @@ import {
   credentialBody,
   credentialsBody,
   listOrgCredentialsFor,
+  OWNER_CREDENTIAL_MESSAGE,
   revokeOrgCredential,
 } from "../services/org-credentials";
 import { asOrgCredentialKind, ORG_CREDENTIAL_KINDS } from "../storage/org-credential-refusals";
@@ -35,7 +38,7 @@ const CREDENTIAL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 app.get("/:slug/credentials", async (c) => {
   const ctx = await requireOrgAdmin(c, "Only an org admin can see the org's credentials");
   if (ctx instanceof Response) return ctx;
-  const view = await listOrgCredentialsFor(c.env, ctx.org, ctx.logger);
+  const view = await listOrgCredentialsFor(c.env, ctx.org, ctx.logger, ctx.userId);
   if (view === undefined) return internalError("Could not list the org's credentials");
   return ok({ org: ctx.org.slug, ...credentialsBody(view) });
 });
@@ -60,14 +63,16 @@ app.delete("/:slug/credentials/:kind/:id", async (c) => {
       return notFound("Credential", id);
     case "failed":
       return internalError(result.message);
+    case "owner_only":
+      return c.json({ error: OWNER_CREDENTIAL_MESSAGE, code: "OWNER_CREDENTIAL" }, 403);
     default:
       return ok({
         outcome: result.outcome,
         changed: result.outcome !== "unchanged",
         credential: credentialBody(
           result.outcome === "revoked"
-            ? result.credential
-            : { ...result.credential, refusedForOrgAt: "" },
+            ? { ...result.credential, revocable: true }
+            : { ...result.credential, refusedForOrgAt: "", revocable: true },
         ),
       });
   }

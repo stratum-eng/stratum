@@ -41,7 +41,11 @@
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isGithubLogin, normalizeGithubLogin, resolveGithubLogin } from "../services/github-login";
-import { listOrgCredentialsFor, revokeOrgCredential } from "../services/org-credentials";
+import {
+  listOrgCredentialsFor,
+  OWNER_CREDENTIAL_MESSAGE,
+  revokeOrgCredential,
+} from "../services/org-credentials";
 import {
   ORG_DEFAULT_POLICY_MAX_BYTES,
   writeOrgDefaultPolicy,
@@ -744,7 +748,7 @@ async function tokenLifetimeView(
 /** The org's "Require SSO for verified domains" (SI-411) as the settings page shows it. */
 async function ssoRequiredView(
   c: AppContext,
-  org: { id: string; slug: string },
+  org: Pick<Org, "id" | "slug" | "ownerId">,
   logger: Logger,
 ): Promise<OrgSsoRequiredView | "unavailable"> {
   const [inForce, connection, ownerHasSecondFactor, impact] = await Promise.all([
@@ -768,21 +772,27 @@ async function ssoRequiredView(
 function ssoCredentialsOutcome(
   revocation: Extract<SsoCredentialRevocation, { outcome: "done" }>,
 ): SsoCredentialsOutcome {
-  const left = totalCredentials(revocation.remaining) > 0 || revocation.remaining.truncated;
+  // The owner's own credentials (SI-443) are left for the owner: "try again"
+  // would not move them.
+  const ownerOnly = revocation.ownerOnly !== undefined ? totalCredentials(revocation.ownerOnly) : 0;
+  const left =
+    totalCredentials(revocation.remaining) - ownerOnly > 0 || revocation.remaining.truncated;
   if (left || revocation.failed !== undefined) return "partial";
+  if (ownerOnly > 0) return "owner_only";
   return totalCredentials(revocation.revoked) > 0 ? "revoked" : "none";
 }
 
 /** The closed vocabulary a batch revocation redirects with (SI-440). */
-const SSO_CREDENTIALS_REVOKED = ["revoked", "partial", "none"] as const;
+const SSO_CREDENTIALS_REVOKED = ["revoked", "partial", "owner_only", "none"] as const;
 
 /** The credentials that reach the org (SI-439), as the settings page lists them. */
 async function credentialsView(
   c: AppContext,
-  org: { id: string; slug: string },
+  org: Pick<Org, "id" | "slug" | "ownerId">,
+  actorId: string,
   logger: Logger,
 ): Promise<OrgCredentialsListView> {
-  const view = await listOrgCredentialsFor(c.env, org, logger);
+  const view = await listOrgCredentialsFor(c.env, org, logger, actorId);
   if (view === undefined) return "unavailable";
   return {
     credentials: view.credentials.map((credential) => ({
@@ -796,6 +806,7 @@ async function credentialsView(
       expiresAt: credential.expiresAt,
       reach: credential.reach,
       refusedForOrg: credential.refusedForOrgAt !== undefined,
+      revocable: credential.revocable,
       ...(credential.actsAsAgent !== undefined ? { actsAsAgent: credential.actsAsAgent.name } : {}),
     })),
     ...(view.truncated ? { truncated: true as const } : {}),
@@ -808,13 +819,13 @@ async function renderSettings(
   opts: {
     notice?: OrgSettingsNotice;
     draft?: string;
-    status?: 200 | 400 | 404 | 409 | 500;
+    status?: 200 | 400 | 403 | 404 | 409 | 500;
   } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
   const tokenLifetime = await tokenLifetimeView(c, org, logger);
   const ssoRequired = await ssoRequiredView(c, org, logger);
-  const credentials = await credentialsView(c, org, logger);
+  const credentials = await credentialsView(c, org, user.id, logger);
   const stored = await getOrgDefaultPolicy(c.env.STATE, org.id, logger);
   let defaultPolicy: OrgDefaultPolicyView | null | "unavailable" = "unavailable";
   if (stored.success) {
@@ -904,6 +915,12 @@ app.post("/:slug/settings/credentials/:kind/:id/revoke", async (c) => {
     via: "page",
   });
   if (result.outcome === "not_found") return renderSettings(c, access, notFoundNotice);
+  if (result.outcome === "owner_only") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: OWNER_CREDENTIAL_MESSAGE },
+      status: 403,
+    });
+  }
   if (result.outcome === "failed") {
     return renderSettings(c, access, {
       notice: { kind: "error", message: `${result.message}. Try again in a moment.` },

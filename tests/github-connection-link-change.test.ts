@@ -41,22 +41,34 @@ const ENV = {
   GITHUB_USER_TOKEN_SECRET: SECRET,
 } as Pick<Env, "GITHUB_APP_CLIENT_ID" | "GITHUB_APP_CLIENT_SECRET" | "GITHUB_USER_TOKEN_SECRET">;
 
-/** GitHub's token-revocation endpoint, scripted. */
+/** GitHub's token- and grant-revocation endpoints, scripted. */
 const github = {
   /** The access token named by each revocation GitHub was asked for, in order. */
   revoked: [] as string[],
+  /** Each revocation GitHub was asked for: which endpoint, and the token it named. */
+  calls: [] as Array<{ endpoint: "grant" | "token"; token: string }>,
   /** How GitHub answers: an HTTP status, or "network" for a transport failure. */
   answer: 204 as number | "network",
+  /** How the grant endpoint answers, when it differs from `answer`. */
+  grantAnswer: undefined as number | "network" | undefined,
 };
 
 const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
   github.revoked = [];
+  github.calls = [];
   github.answer = 204;
+  github.grantAnswer = undefined;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    if (init?.method !== "DELETE" || url.pathname !== `/applications/${CLIENT_ID}/token`) {
+    const endpoint =
+      url.pathname === `/applications/${CLIENT_ID}/token`
+        ? "token"
+        : url.pathname === `/applications/${CLIENT_ID}/grant`
+          ? "grant"
+          : null;
+    if (init?.method !== "DELETE" || url.origin !== "https://api.github.com" || !endpoint) {
       throw new Error(`unexpected request ${init?.method ?? "GET"} ${url.href}`);
     }
     expect(new Headers(init.headers).get("Authorization")).toBe(
@@ -64,9 +76,12 @@ beforeEach(() => {
     );
     const body = JSON.parse(String(init.body)) as { access_token: string };
     github.revoked.push(body.access_token);
-    if (github.answer === "network") throw new TypeError("network down");
-    return new Response(github.answer === 204 ? null : JSON.stringify({ message: "x" }), {
-      status: github.answer,
+    github.calls.push({ endpoint, token: body.access_token });
+    const answer =
+      endpoint === "grant" && github.grantAnswer !== undefined ? github.grantAnswer : github.answer;
+    if (answer === "network") throw new TypeError("network down");
+    return new Response(answer === 204 ? null : JSON.stringify({ message: "x" }), {
+      status: answer,
     });
   }) as typeof fetch;
 });
@@ -77,8 +92,9 @@ afterEach(() => {
 });
 
 /** The handler production passes: revoke at (the scripted) GitHub, awaited. */
-const revoke: DroppedConnectionsHandler = (dropped) =>
-  revokeDroppedConnections(ENV, logger)(dropped);
+function revokeIn(db: D1Database): DroppedConnectionsHandler {
+  return (dropped) => revokeDroppedConnections({ ...ENV, DB: db }, logger)(dropped);
+}
 
 /** Every log line written, to look for tokens in. */
 function everyLogLine(): string {
@@ -115,7 +131,7 @@ async function connect(db: D1Database, userId: string, githubUserId: string, rou
       accessExpiresAt: 2_000_000_000,
     },
     logger,
-    revoke,
+    revokeIn(db),
   );
 }
 
@@ -135,7 +151,7 @@ describe("changing the GitHub account an account is linked to", () => {
     seedUser(raw, "usr_a", "1001");
     expect((await connect(db, "usr_a", "1001")).success).toBe(true);
 
-    const linked = await linkGitHub(db, "usr_a", "2002", "user2002", logger, revoke);
+    const linked = await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db));
     expect(linked.success).toBe(true);
 
     expect(connections(raw)).toEqual([]);
@@ -150,9 +166,9 @@ describe("changing the GitHub account an account is linked to", () => {
     seedUser(raw, "usr_a", "1001");
     expect((await connect(db, "usr_a", "1001")).success).toBe(true);
 
-    expect((await linkGitHub(db, "usr_a", "1001", "renamed-login", logger, revoke)).success).toBe(
-      true,
-    );
+    expect(
+      (await linkGitHub(db, "usr_a", "1001", "renamed-login", logger, revokeIn(db))).success,
+    ).toBe(true);
 
     expect(connections(raw)).toEqual([{ user_id: "usr_a", github_user_id: "1001" }]);
     expect(github.revoked).toEqual([]);
@@ -165,7 +181,7 @@ describe("changing the GitHub account an account is linked to", () => {
     expect((await connect(db, "usr_a", "1001")).success).toBe(true);
 
     // users.github_id is unique: 2002 is already usr_b's.
-    const linked = await linkGitHub(db, "usr_a", "2002", "user2002", logger, revoke);
+    const linked = await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db));
     expect(linked.success).toBe(false);
 
     expect(connections(raw)).toEqual([{ user_id: "usr_a", github_user_id: "1001" }]);
@@ -186,7 +202,7 @@ describe("changing the GitHub account an account is linked to", () => {
       db,
       { githubId: "2002", email: "usr_a@example.com", username: "user2002" },
       logger,
-      revoke,
+      revokeIn(db),
     );
     expect(signedIn.success && signedIn.data?.githubId).toBe("2002");
 
@@ -207,7 +223,7 @@ describe("changing the GitHub account an account is linked to", () => {
       "user2002",
       SECRET,
       logger,
-      revoke,
+      revokeIn(db),
     );
     expect(stored).toBe(true);
 
@@ -229,7 +245,7 @@ describe("changing the GitHub account an account is linked to", () => {
         "u",
         SECRET,
         logger,
-        revoke,
+        revokeIn(db),
       ),
     ).toBe(true);
 
@@ -321,7 +337,7 @@ describe("saveConnection", () => {
         accessToken: "ghu_second",
       },
       logger,
-      revoke,
+      revokeIn(db),
     );
     expect(again.success).toBe(true);
 
@@ -350,6 +366,9 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
 
     expect(connections(raw)).toEqual([{ user_id: "usr_b", github_user_id: "2002" }]);
     expect(github.revoked).toEqual(["ghu_token_for_usr_a_2002"]);
+    // usr_b now holds a connection for the same GitHub account: revoking the
+    // whole authorization would end it too, so only the access token goes.
+    expect(github.calls).toEqual([{ endpoint: "token", token: "ghu_token_for_usr_a_2002" }]);
   });
 
   it("saveConnection still revokes a stale row it removes when it refuses the connect itself", async () => {
@@ -363,6 +382,8 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
 
     expect(connections(raw)).toEqual([]);
     expect(github.revoked).toEqual(["ghu_token_for_usr_a_2002"]);
+    // Nobody holds 2002 any more, so its whole authorization goes.
+    expect(github.calls).toEqual([{ endpoint: "grant", token: "ghu_token_for_usr_a_2002" }]);
   });
 
   it("revokes once per removed connection, each with its own token", async () => {
@@ -371,10 +392,13 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
     seedUser(raw, "usr_b", "2002");
     expect((await connect(db, "usr_b", "2002")).success).toBe(true);
     github.revoked = [];
+    github.calls = [];
 
     // usr_b connects again: its own earlier pair is replaced.
     expect((await connect(db, "usr_b", "2002", "_second")).success).toBe(true);
     expect(github.revoked).toEqual(["ghu_token_for_usr_b_2002"]);
+    // The new pair is the same GitHub account's authorization: never the grant.
+    expect(github.calls).toEqual([{ endpoint: "token", token: "ghu_token_for_usr_b_2002" }]);
   });
 
   it("does not revoke a replaced connection when GitHub hands back the same access token", async () => {
@@ -396,13 +420,21 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
       github.answer = answer;
       vi.mocked(logger.warn).mockClear();
 
-      const linked = await linkGitHub(db, "usr_a", "2002", "user2002", logger, revoke);
+      const linked = await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db));
 
       expect(linked.success).toBe(true);
       expect(connections(raw)).toEqual([]);
-      expect(github.revoked.at(-1)).toBe("ghu_token_for_usr_a_1001");
-      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(github.calls.slice(-2)).toEqual([
+        { endpoint: "grant", token: "ghu_token_for_usr_a_1001" },
+        { endpoint: "token", token: "ghu_token_for_usr_a_1001" },
+      ]);
+      // The grant revoke failed, and so did the access-token revoke after it.
+      expect(logger.warn).toHaveBeenCalledTimes(2);
     }
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Could not ask GitHub to revoke a user authorization",
+      { error: "network down" },
+    );
     expect(logger.warn).toHaveBeenCalledWith("Could not ask GitHub to revoke a user token", {
       error: "network down",
     });
@@ -417,14 +449,18 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
       expect((await connect(db, "usr_a", "1001")).success).toBe(true);
       github.answer = answer;
 
-      expect((await linkGitHub(db, "usr_a", "2002", "user2002", logger, revoke)).success).toBe(
-        true,
-      );
-      expect(logger.info).toHaveBeenCalledWith("GitHub reports a user token already invalid", {
+      expect(
+        (await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db))).success,
+      ).toBe(true);
+      expect(logger.info).toHaveBeenCalledWith("GitHub reports a user authorization already gone", {
         status: answer,
       });
     }
-    expect(github.revoked).toEqual(["ghu_token_for_usr_a_1001", "ghu_token_for_usr_a_1001"]);
+    // One grant revoke each, and no access-token revoke after an answer of "gone".
+    expect(github.calls).toEqual([
+      { endpoint: "grant", token: "ghu_token_for_usr_a_1001" },
+      { endpoint: "grant", token: "ghu_token_for_usr_a_1001" },
+    ]);
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
@@ -452,7 +488,7 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
     seedUser(raw, "usr_a", "1001");
     expect((await connect(db, "usr_a", "1001")).success).toBe(true);
     const unconfigured = revokeDroppedConnections(
-      { GITHUB_USER_TOKEN_SECRET: SECRET } as typeof ENV,
+      { GITHUB_USER_TOKEN_SECRET: SECRET, DB: db } as unknown as typeof ENV & { DB: D1Database },
       logger,
     );
 
@@ -479,7 +515,7 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
       "2002",
       "user2002",
       logger,
-      revokeDroppedConnections(ENV, logger, (promise) => background.push(promise)),
+      revokeDroppedConnections({ ...ENV, DB: db }, logger, (promise) => background.push(promise)),
     );
 
     expect(linked.success).toBe(true);
@@ -508,5 +544,93 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
     ).toBe(true);
     expect(handler).not.toHaveBeenCalled();
     expect(github.revoked).toEqual([]);
+  });
+});
+
+describe("revoking a removed connection's whole authorization (SI-443)", () => {
+  it("revokes the grant, not just the access token, when nobody holds that GitHub account", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, "usr_a", "1001");
+    expect((await connect(db, "usr_a", "1001")).success).toBe(true);
+
+    expect((await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db))).success).toBe(
+      true,
+    );
+    expect(github.calls).toEqual([{ endpoint: "grant", token: "ghu_token_for_usr_a_1001" }]);
+  });
+
+  it("revokes only the access token while another connection holds the same GitHub account", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, "usr_a", "1001");
+    seedUser(raw, "usr_b", "3003");
+    expect((await connect(db, "usr_a", "1001")).success).toBe(true);
+    // A row an old path left: usr_b's, made as 1001.
+    insertRawConnection(raw, "usr_b", "1001");
+
+    expect((await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db))).success).toBe(
+      true,
+    );
+    expect(connections(raw)).toEqual([{ user_id: "usr_b", github_user_id: "1001" }]);
+    expect(github.calls).toEqual([{ endpoint: "token", token: "ghu_token_for_usr_a_1001" }]);
+  });
+
+  it("falls back to the access token when GitHub will not revoke the grant", async () => {
+    for (const failure of [500, 401, "network"] as const) {
+      const { db, raw } = makeSqliteD1();
+      seedUser(raw, "usr_a", "1001");
+      expect((await connect(db, "usr_a", "1001")).success).toBe(true);
+      github.calls = [];
+      github.grantAnswer = failure;
+
+      expect(
+        (await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(db))).success,
+      ).toBe(true);
+      expect(github.calls).toEqual([
+        { endpoint: "grant", token: "ghu_token_for_usr_a_1001" },
+        { endpoint: "token", token: "ghu_token_for_usr_a_1001" },
+      ]);
+    }
+    expect(everyLogLine()).not.toContain("ghu_");
+    expect(everyLogLine()).not.toContain(CLIENT_SECRET);
+  });
+
+  it("revokes only access tokens when it cannot tell whether another connection holds the account", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, "usr_a", "1001");
+    expect((await connect(db, "usr_a", "1001")).success).toBe(true);
+    const failingCheck = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          if (sql.includes("SELECT DISTINCT github_user_id")) throw new Error("D1 unavailable");
+          return target.prepare(sql);
+        };
+      },
+    }) as D1Database;
+
+    expect(
+      (await linkGitHub(db, "usr_a", "2002", "user2002", logger, revokeIn(failingCheck))).success,
+    ).toBe(true);
+    expect(github.calls).toEqual([{ endpoint: "token", token: "ghu_token_for_usr_a_1001" }]);
+    expect(logger.error).toHaveBeenCalledWith(
+      "Failed to check for other GitHub connections of the same GitHub accounts",
+      undefined,
+      { error: "D1 unavailable" },
+    );
+  });
+
+  it("revokes only access tokens when GitHub sign-in uses the same GitHub App", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, "usr_a", "1001");
+    expect((await connect(db, "usr_a", "1001")).success).toBe(true);
+    const sharedApp = revokeDroppedConnections(
+      { ...ENV, DB: db, GITHUB_CLIENT_ID: ` ${CLIENT_ID} ` },
+      logger,
+    );
+
+    expect((await linkGitHub(db, "usr_a", "2002", "user2002", logger, sharedApp)).success).toBe(
+      true,
+    );
+    expect(github.calls).toEqual([{ endpoint: "token", token: "ghu_token_for_usr_a_1001" }]);
   });
 });

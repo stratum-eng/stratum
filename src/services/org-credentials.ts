@@ -6,7 +6,17 @@
  *
  * `readOrgCredentials` (storage/org-credentials.ts): the live API tokens,
  * agents and OAuth grants of the org's live members (its owner included) that
- * can reach the org's projects. Never a token value, hash or prefix.
+ * can reach the org's projects, and each member's legacy account key (SI-443).
+ * Never a token value, hash or prefix.
+ *
+ * ## The owner's credentials (SI-443)
+ *
+ * Only the org's owner (`orgs.owner_id`) may revoke or refuse the owner's own
+ * credentials on the org: an admin could otherwise cut the owner off the
+ * org's projects, and the owner is the one person an admin can't remove. The
+ * listing marks those `revocable: false` for anyone else, and revoking one
+ * answers `owner_only` without reading or writing anything more. The owner
+ * may revoke anyone's, their own included.
  *
  * ## What revoking does
  *
@@ -20,7 +30,7 @@
  *   longer a member, and also covers project-bound tokens nowhere.
  * - Anything wider is refused on the org's projects only, not deleted: an
  *   account-wide API token (it also reaches its owner's personal projects and
- *   other orgs), an agent, and an OAuth grant. Agents and grants carry no
+ *   other orgs), an agent, an OAuth grant, and the legacy account key. Agents and grants carry no
  *   binding at all (they act wherever their owner can), so none of them is
  *   ever "limited to the org" and deleting one would take away access the org
  *   has no say over. The refusal is a KV record per (org, credential)
@@ -62,6 +72,26 @@ type AppContext = Context<{ Bindings: Env }>;
 export interface ListedOrgCredential extends OrgCredential {
   /** Set when the org refuses this credential on its projects (it still works elsewhere). */
   refusedForOrgAt?: string;
+  /** Whether the person listing may revoke it: false for the owner's own
+   * credentials when they are not the owner (SI-443). */
+  revocable: boolean;
+}
+
+/** What anyone but the owner is told about the owner's own credential (SI-443). */
+export const OWNER_CREDENTIAL_MESSAGE =
+  "Only the organization's owner can revoke or refuse the owner's own credentials.";
+
+/**
+ * Whether `actorId` may revoke or refuse `credential` on the org (SI-443):
+ * anyone's but the owner's, and the owner's only when the actor is the owner.
+ * The caller has checked that the actor is an org admin or the owner.
+ */
+export function mayRevokeOrgCredential(
+  org: Pick<Org, "ownerId">,
+  actorId: string | undefined,
+  credential: Pick<OrgCredential, "owner">,
+): boolean {
+  return credential.owner.id !== org.ownerId || actorId === org.ownerId;
 }
 
 export interface OrgCredentialsView {
@@ -86,12 +116,15 @@ async function orgProjectIds(
 
 /**
  * The credentials that can reach the org's projects, for an org admin, each
- * marked when the org already refuses it. Undefined when they can't be read.
+ * marked when the org already refuses it and whether `actorId` may revoke it
+ * (without an actor, as for anyone but the owner). Undefined when they can't
+ * be read.
  */
 export async function listOrgCredentialsFor(
   env: Pick<Env, "STATE" | "DB">,
-  org: { id: string; slug: string },
+  org: Pick<Org, "id" | "slug" | "ownerId">,
   logger: Logger,
+  actorId?: string,
 ): Promise<OrgCredentialsView | undefined> {
   const projectIds = await orgProjectIds(env, org, logger);
   if (projectIds === null) return undefined;
@@ -109,9 +142,10 @@ export async function listOrgCredentialsFor(
           ? refusals.data.get(credentialRefKey({ kind: "agent", id: credential.actsAsAgent.id }))
           : undefined;
       const refused = refusal ?? viaAgent;
+      const revocable = mayRevokeOrgCredential(org, actorId, credential);
       return refused !== undefined && credential.reach === "wider"
-        ? { ...credential, refusedForOrgAt: refused.refusedAt }
-        : credential;
+        ? { ...credential, refusedForOrgAt: refused.refusedAt, revocable }
+        : { ...credential, revocable };
     }),
     ...(listing.data.truncated ? { truncated: true as const } : {}),
   };
@@ -127,6 +161,9 @@ export type OrgCredentialRevocation =
   | { outcome: "unchanged"; credential: OrgCredential }
   /** No such credential reaches the org (whoever's it is). */
   | { outcome: "not_found" }
+  /** The org owner's own credential, and the actor is not the owner (SI-443):
+   * nothing changed, nothing written. */
+  | { outcome: "owner_only" }
   | { outcome: "failed"; message: string };
 
 /**
@@ -134,13 +171,14 @@ export type OrgCredentialRevocation =
  * that does), audit it and email its owner. The caller has checked that the
  * actor is an org admin. A credential that does not reach this org is
  * `not_found`, so an admin of one org can't touch another org's credentials or
- * a member's purely personal ones.
+ * a member's purely personal ones; the owner's, for anyone but the owner, is
+ * `owner_only`.
  */
 export async function revokeOrgCredential(
   c: AppContext,
   logger: Logger,
   args: {
-    org: Pick<Org, "id" | "slug">;
+    org: Pick<Org, "id" | "slug" | "ownerId">;
     actorId: string;
     credential: { kind: OrgCredentialKind; id: string };
     via: "api" | "page";
@@ -168,13 +206,14 @@ export async function revokeOrgCredential(
  * the read is `not_found` or `unchanged`, never wrongly revoked.
  *
  * `notifyOwner: false` leaves the owner's email to the caller, which sends one
- * per owner for a batch; `reason` is recorded in the audit entry.
+ * per owner for a batch; `reason` is recorded in the audit entry. The org
+ * owner's own credential is `owner_only` unless the actor is the owner.
  */
 export async function revokeListedOrgCredential(
   c: AppContext,
   logger: Logger,
   args: {
-    org: Pick<Org, "id" | "slug">;
+    org: Pick<Org, "id" | "slug" | "ownerId">;
     actorId: string;
     credential: OrgCredential;
     via: "api" | "page";
@@ -185,6 +224,7 @@ export async function revokeListedOrgCredential(
 ): Promise<OrgCredentialRevocation> {
   const { org, actorId, credential, via } = args;
   const now = args.now ?? new Date();
+  if (!mayRevokeOrgCredential(org, actorId, credential)) return { outcome: "owner_only" };
   let outcome: "revoked" | "refused_for_org";
   if (credential.reach === "org" && credential.limitedTo !== undefined) {
     let revoked: boolean;
@@ -290,6 +330,7 @@ export function credentialBody(credential: ListedOrgCredential): Record<string, 
     ...(credential.limitedTo !== undefined ? { limitedTo: credential.limitedTo } : {}),
     ...(credential.actsAsAgent !== undefined ? { actsAsAgent: credential.actsAsAgent } : {}),
     refusedForOrg: credential.refusedForOrgAt !== undefined,
+    revocable: credential.revocable,
     ...(credential.refusedForOrgAt !== undefined && credential.refusedForOrgAt !== ""
       ? { refusedForOrgAt: credential.refusedForOrgAt }
       : {}),

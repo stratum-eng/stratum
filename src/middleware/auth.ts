@@ -14,6 +14,7 @@ import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken, touchApiTokenLastUsed } from "../storage/api-tokens";
 import type { CredentialPolicy, MintFactors } from "../storage/credential-factors";
 import { resolveOAuthAccessToken, SCOPE_WRITE, touchOAuthTokenLastUsed } from "../storage/oauth";
+import { legacyKeyCredentialId } from "../storage/org-credential-refusals";
 import {
   deleteSession,
   getSession,
@@ -65,6 +66,10 @@ declare module "hono" {
      * themselves. Anything that must treat a delegated credential differently
      * keys on this. */
     oauthGrantId?: string;
+    /** The org-credentials id of the legacy account key the request
+     * authenticated with (SI-443, `legacyKeyCredentialId`). Present for the
+     * legacy key ONLY; an org admin's refusal of it is enforced by this. */
+    legacyKeyId?: string;
     /** The OAuth client the grant was issued to (#349). Carried for logging and
      * audit attribution: "which editor did this" is not answerable from the
      * user id alone. */
@@ -311,6 +316,7 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
       let binding: CredentialBinding | null = null;
       let policy: CredentialPolicy | undefined;
       let lifetime: ApiTokenLifetime | undefined;
+      let legacyKeyId: string | undefined;
 
       if (scopedToken.success) {
         policy = scopedToken.data.policy;
@@ -367,6 +373,9 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
         // power it always had. Time-boxed: it can be disabled explicitly.
         scope = "read_write";
         tokenId = null;
+        // What an org admin refuses the legacy key by (SI-443): derived from
+        // the key the account holds now, so a rotated key is a new credential.
+        legacyKeyId = await legacyKeyCredentialId(keyHolder.id, keyHolder.tokenHash);
       }
 
       // See `scopeRuleApplies`: refused before ROUTING everywhere the method
@@ -416,6 +425,7 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
       c.set("authVia", "token");
       c.set("tokenScope", scope);
       if (tokenId !== null) c.set("apiTokenId", tokenId);
+      if (legacyKeyId !== undefined) c.set("legacyKeyId", legacyKeyId);
       if (binding !== null) c.set("credentialBinding", binding);
       // Org second-factor policy (#441): recorded here, enforced only where
       // the request reaches one of those orgs' resources, exactly as for a

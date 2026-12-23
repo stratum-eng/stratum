@@ -39,13 +39,14 @@ export interface OrgSsoRequiredView {
     apiTokens: number;
     agents: number;
     oauthGrants: number;
+    legacyKeys: number;
     truncated?: true;
   };
 }
 
 /** One credential that can reach the org's projects (SI-439), as the page lists it. */
 export interface OrgCredentialView {
-  kind: "api_token" | "agent" | "oauth_grant";
+  kind: "api_token" | "agent" | "oauth_grant" | "legacy_key";
   id: string;
   ownerUsername: string;
   name: string;
@@ -57,6 +58,8 @@ export interface OrgCredentialView {
   reach: "org" | "wider";
   /** The org already refuses it on its projects. */
   refusedForOrg: boolean;
+  /** Whether the viewer may revoke it: not the owner's own, unless they are the owner (SI-443). */
+  revocable: boolean;
   /** An OAuth connection that acts as one of its owner's agents: the agent's name. */
   actsAsAgent?: string;
 }
@@ -74,21 +77,26 @@ export type OrgSettingsNotice =
   | { kind: "sso_credentials"; outcome: SsoCredentialsOutcome }
   | { kind: "error"; message: string };
 
-/** What revoking the covered members' credentials did (SI-440): all of them, or some left. */
-export type SsoCredentialsOutcome = "revoked" | "partial" | "none";
+/**
+ * What revoking the covered members' credentials did (SI-440): all of them,
+ * some left, or all but the owner's own, which only the owner may revoke (SI-443).
+ */
+export type SsoCredentialsOutcome = "revoked" | "partial" | "owner_only" | "none";
 
 const SSO_CREDENTIALS_TEXT: Record<SsoCredentialsOutcome, string> = {
   revoked:
     "The credentials that members on the verified domains made before were revoked, and each owner was emailed once. Org-limited API tokens no longer work anywhere; the others no longer reach this organization's projects.",
   partial:
     "Some of the credentials that members on the verified domains made before were revoked, and their owners emailed; the rest are counted below. Revoke them again to finish.",
+  owner_only:
+    "The credentials that members on the verified domains made before were revoked, and each owner was emailed once, except the organization owner's own: only the owner can revoke those, and they are still counted below.",
   none: "There were no credentials to revoke.",
 };
 
 function ssoCredentialsCountText(
   impact: NonNullable<OrgSsoRequiredView["credentialImpact"]>,
 ): string {
-  return `${plural(impact.apiTokens, "API token", "API tokens")}, ${plural(impact.agents, "agent", "agents")} and ${plural(impact.oauthGrants, "connected app", "connected apps")}${impact.truncated ? " (at least)" : ""}`;
+  return `${plural(impact.apiTokens, "API token", "API tokens")}, ${plural(impact.agents, "agent", "agents")}, ${plural(impact.oauthGrants, "connected app", "connected apps")} and ${plural(impact.legacyKeys, "legacy API key", "legacy API keys")}${impact.truncated ? " (at least)" : ""}`;
 }
 
 const SSO_SAVED_TEXT: Record<"on" | "off" | "unchanged", string> = {
@@ -109,6 +117,7 @@ const CREDENTIAL_KIND_TEXT: Record<OrgCredentialView["kind"], string> = {
   api_token: "API token",
   agent: "Agent",
   oauth_grant: "Connected app",
+  legacy_key: "Legacy key",
 };
 
 function credentialNoticeText(
@@ -137,8 +146,13 @@ const LIFETIME_OPTIONS: ReadonlyArray<{ value: string; label: string; days: numb
   { value: "365", label: "365 days", days: 365 },
 ];
 
-function totalOf(counts: { apiTokens: number; agents: number; oauthGrants: number }): number {
-  return counts.apiTokens + counts.agents + counts.oauthGrants;
+function totalOf(counts: {
+  apiTokens: number;
+  agents: number;
+  oauthGrants: number;
+  legacyKeys: number;
+}): number {
+  return counts.apiTokens + counts.agents + counts.oauthGrants + counts.legacyKeys;
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -267,8 +281,9 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
                   {ssoCredentialsCountText(ssoRequired.credentialImpact)} that reach {org.name}'s
                   projects, made before single sign-on was required. Revoking them revokes API
                   tokens limited to {org.name} everywhere, stops the others (account-wide tokens,
-                  agents, connected apps) reaching {org.name}'s projects only, records each in the
-                  audit log and emails each owner once.
+                  agents, connected apps, legacy API keys) reaching {org.name}'s projects only,
+                  records each in the audit log and emails each owner once. Only the owner can
+                  revoke the owner's own.
                 </p>
               )}
             </>
@@ -410,9 +425,12 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
             deletes it. A credential that also reaches its owner's personal projects or other
             organizations is refused on {org.name}'s projects only: it is not deleted and keeps
             working elsewhere. Refusing an agent also refuses the connected apps that act as it.
-            Each revocation is recorded in the audit log and emailed to the credential's owner.
-            Browser sessions are not listed: to take away a person's access, remove them from the
-            organization.
+            Each revocation is recorded in the audit log and emailed to the credential's owner, and
+            can't be undone: its owner makes a new credential instead. Only the owner of {org.name}{" "}
+            can revoke the owner's own credentials. Every member's legacy API key (the unnamed
+            account key from before API tokens) is listed, because Stratum can't tell whether one is
+            in use. Browser sessions are not listed: to take away a person's access, remove them
+            from the organization.
           </p>
           {credentials === "unavailable" ? (
             <p class="settings-help settings-notice" role="alert">
@@ -453,7 +471,7 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
                             : ""}
                           {credential.reach === "org"
                             ? `, limited to ${org.name}`
-                            : credential.kind === "api_token"
+                            : credential.kind === "api_token" || credential.kind === "legacy_key"
                               ? ", account-wide"
                               : ""}
                         </span>
@@ -482,6 +500,8 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
                       <td data-label="Revoke">
                         {credential.refusedForOrg ? (
                           <span>Refused on {org.name}</span>
+                        ) : !credential.revocable ? (
+                          <span class="text-muted">Only the owner can revoke</span>
                         ) : (
                           <form
                             method="post"

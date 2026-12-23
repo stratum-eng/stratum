@@ -1000,8 +1000,9 @@ export type SecurityNoticeEvent =
   | {
       kind: "org_credential_revoked";
       orgSlug: string;
-      credentialKind: "api_token" | "agent" | "oauth_grant";
-      /** The token's or agent's name, or the OAuth client's self-registered name. */
+      credentialKind: "api_token" | "agent" | "oauth_grant" | "legacy_key";
+      /** The token's or agent's name, the OAuth client's self-registered name,
+       * or "Legacy API key". */
       credentialName: string;
       outcome: "revoked" | "refused_for_org";
     }
@@ -1017,6 +1018,8 @@ export type SecurityNoticeEvent =
       apiTokens: number;
       agents: number;
       oauthGrants: number;
+      /** The legacy account key (SI-443): 0 or 1. */
+      legacyKeys: number;
     };
 
 export type SecurityNoticeKind = SecurityNoticeEvent["kind"];
@@ -1217,7 +1220,9 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
           ? "API token"
           : event.credentialKind === "agent"
             ? "agent"
-            : "connected application";
+            : event.credentialKind === "legacy_key"
+              ? "legacy API key"
+              : "connected application";
       const lead =
         event.outcome === "revoked"
           ? "An admin of an organization you belong to on Stratum revoked one of your credentials. It was limited to that organization, so it no longer works anywhere."
@@ -1241,7 +1246,9 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
             ? "Review connected applications"
             : event.credentialKind === "agent"
               ? "Review your agents"
-              : "Review your API tokens",
+              : event.credentialKind === "legacy_key"
+                ? "Review your legacy API key"
+                : "Review your API tokens",
         more: (n) => plural(n, "credential was revoked", "credentials were revoked"),
         aboutOrg: {
           ifUnexpected:
@@ -1253,12 +1260,15 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
     case "org_sso_credentials_revoked":
       return {
         subject: "An organization now requires single sign-on and stopped your Stratum credentials",
-        lead: "An admin of an organization you belong to on Stratum required single sign-on for your email address, and revoked the credentials you had made for it outside its identity provider. Those limited to that organization no longer work anywhere; the others (account-wide API tokens, agents, connected applications) no longer reach its projects but still work everywhere else, such as your personal projects and other organizations.",
+        lead: "An admin of an organization you belong to on Stratum required single sign-on for your email address, and revoked the credentials you had made for it outside its identity provider. Those limited to that organization no longer work anywhere; the others (account-wide API tokens, agents, connected applications, your legacy API key) no longer reach its projects but still work everywhere else, such as your personal projects and other organizations.",
         facts: [
           ["Organization", oneLine(event.orgSlug, 64)],
           ["API tokens", String(event.apiTokens)],
           ["Agents", String(event.agents)],
           ["Connected applications", String(event.oauthGrants)],
+          ...(event.legacyKeys > 0
+            ? [["Legacy API key", "Refused on the organization's projects"] as [string, string]]
+            : []),
         ],
         action: "Review your API tokens",
         more: (n) =>

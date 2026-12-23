@@ -108,8 +108,9 @@ settings → Require single sign-on). Then magic link, GitHub and Google sign-in
 are refused for those addresses, and their existing browser sessions end on
 next use; accounts on other domains, API tokens, agent tokens and connected apps
 are not affected. When turning it on, the admin can choose **Revoke them** to
-revoke the tokens, agents and connected apps that people on those domains made
-before (each owner is emailed once); the same button stays on the settings page
+revoke the tokens, agents, connected apps and legacy API keys that people on
+those domains made before (each owner is emailed once; only the owner can
+revoke the owner's own); the same button stays on the settings page
 afterwards. The organization's owner can still sign in by magic link if the
 identity provider is down, but only with their passkey too: each such sign-in,
 or refused attempt, is audited and emailed to the owner and the other admins, and

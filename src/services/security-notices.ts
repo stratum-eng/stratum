@@ -211,6 +211,7 @@ function reviewPathFor(event: SecurityNoticeEvent): string {
   if (event.kind === "org_credential_revoked") {
     if (event.credentialKind === "oauth_grant") return "/settings#connections";
     if (event.credentialKind === "agent") return "/settings#agents";
+    if (event.credentialKind === "legacy_key") return "/settings#legacy-key";
     return "/settings#tokens";
   }
   return reviewPath(event.kind);

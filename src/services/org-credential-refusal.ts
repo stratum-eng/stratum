@@ -12,12 +12,13 @@
  * without authz, are guarded by `orgCredentialRefusalMiddleware`.
  *
  * The request's credentials are its API token (`apiTokenId`), its agent
- * (`agentId`, also set for a grant bound to an agent) and its OAuth grant
- * (`oauthGrantId`), all set by `authMiddleware`. Git smart-HTTP, which owns
- * its auth, records them itself, including, for a workspace git credential,
- * the credential that minted it: a refused credential's workspace remote is
- * refused with it. Browser sessions and the legacy account key are never
- * refused: removing the person is the tool for those.
+ * (`agentId`, also set for a grant bound to an agent), its OAuth grant
+ * (`oauthGrantId`) and its legacy account key (`legacyKeyId`, SI-443), all set
+ * by `authMiddleware`. Git smart-HTTP, which owns its auth, records them
+ * itself, including, for a workspace git credential, the credential that
+ * minted it: a refused credential's workspace remote is refused with it.
+ * Browser sessions are never refused: removing the person is the tool for
+ * those.
  *
  * Fails CLOSED, as the maximum token lifetime check (SI-403) does: when the
  * refusals can't be read, a credential that could be refused gets none of the
@@ -73,6 +74,8 @@ export function requestRefusableCredentials(c: { get: AppContext["get"] }): Cred
   if (agentId !== undefined) credentials.push({ kind: "agent", id: agentId });
   const grantId = c.get("oauthGrantId");
   if (grantId !== undefined) credentials.push({ kind: "oauth_grant", id: grantId });
+  const legacyKeyId = c.get("legacyKeyId");
+  if (legacyKeyId !== undefined) credentials.push({ kind: "legacy_key", id: legacyKeyId });
   return credentials;
 }
 
@@ -112,8 +115,8 @@ async function cachedRefusal(
 
 /**
  * Does org `orgId` refuse the credential this request authenticated with?
- * False, without a read, for a request with no API token, agent or OAuth
- * grant (a browser session, an anonymous caller, the legacy key).
+ * False, without a read, for a request with no API token, agent, OAuth grant
+ * or legacy key (a browser session, an anonymous caller).
  *
  * Fails CLOSED: refusals that can't be read refuse the credential. Callers
  * ask only for an org the caller is a member of, so a refusal never tells a

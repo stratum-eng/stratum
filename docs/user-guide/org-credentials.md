@@ -17,6 +17,11 @@ included, that can reach the org's projects:
 - connected apps: MCP connections and CLI sign-ins (OAuth grants). An agent
   created for one MCP connection is listed as that connection, "acts as" the
   agent.
+- each member's **legacy API key**, the unnamed account key from before API
+  tokens existed. It never expires and has full read and write access wherever
+  its owner does. Stratum keeps no record of whether a legacy key is in use, so
+  every member's is listed, with the account's creation time as its creation
+  time.
 
 For each: the owner's username, the kind, the name (for a connected app, the
 name the app registered itself with), its access (read only, or read and
@@ -24,9 +29,9 @@ write), when it was created, when it was last used and when it expires. A
 credential's value, or any part of it, is never shown.
 
 Not listed: a member's tokens limited to one of their personal projects or to
-another org, which can't reach this org; revoked and expired credentials;
-browser sessions; and the legacy account key. To take away everything a person
-can do in the org, remove them from the org.
+another org, which can't reach this org; revoked and expired credentials; and
+browser sessions. To take away everything a person can do in the org, remove
+them from the org.
 
 Through the API the same list is `GET /api/orgs/{slug}/credentials`, and over
 MCP the tool `stratum_list_org_credentials`:
@@ -36,10 +41,11 @@ curl https://app.usestratum.dev/api/orgs/acme/credentials \
   -H "Authorization: Bearer $STRATUM_TOKEN"
 ```
 
-Each credential carries `kind` (`api_token`, `agent` or `oauth_grant`), `id`,
-`owner`, `name`, `scope`, `createdAt`, `lastUsedAt` (`null` when not recorded;
-agents record none), `expiresAt` (`null` for never), `reach` and
-`refusedForOrg`.
+Each credential carries `kind` (`api_token`, `agent`, `oauth_grant` or
+`legacy_key`), `id`, `owner`, `name`, `scope`, `createdAt`, `lastUsedAt`
+(`null` when not recorded; agents and legacy keys record none), `expiresAt`
+(`null` for never), `reach`, `refusedForOrg` and `revocable` (whether you may
+revoke it: `false` for the owner's own credentials unless you are the owner).
 
 ## Revoking one
 
@@ -54,8 +60,8 @@ reaches, which the list shows as `reach`:
   workspace remote credential it created. The answer's `outcome` is
   `"revoked"`.
 - **Wider than the org** (`reach: "wider"`): an account-wide API token, an
-  agent or a connected app also reaches its owner's personal projects and other
-  orgs, which this org has no say over. It is not deleted. It is refused on
+  agent, a connected app or a legacy API key also reaches its owner's personal
+  projects and other orgs, which this org has no say over. It is not deleted. It is refused on
   this org's projects only and keeps working everywhere else. The page then
   shows **Refused on {org}** in its row. The answer's `outcome` is
   `"refused_for_org"`. Refusing an agent also refuses the connected apps that
@@ -64,12 +70,21 @@ reaches, which the list shows as `reach`:
 Revoking a credential the org already refuses changes nothing: `outcome` is
 `"unchanged"` and nothing is written. A credential that does not reach the org
 (another org's, a member's personal one, one already revoked) answers `404`.
-There is no undo for a refusal: the owner creates a new credential.
+
+A revocation or refusal can't be undone: to get access back, the credential's
+owner makes a new credential. For a legacy API key, rotating it in their
+account settings makes a new key, which the org doesn't refuse.
 
 Only the org's admins and its owner can list and revoke credentials, as
 people: a member who is not an admin gets `403`, anyone else the same `404` as
 for an org that does not exist, and an agent token or a connection acting as an
 agent gets `401`.
+
+The owner's own credentials are the owner's alone to revoke or refuse. An
+admin who is not the owner sees them listed with `revocable: false` and no
+button on the page, and revoking one through the API answers `403` with code
+`OWNER_CREDENTIAL`. The owner can revoke anyone's credentials, their own
+included.
 
 ## What a refused credential sees
 
@@ -101,13 +116,15 @@ refused this way.
 When an organization requires single sign-on for its verified domains, the
 credentials that people on those domains made before were made outside the
 identity provider. The **Require single sign-on** section of the Settings page
-counts them (API tokens, agents and connected apps that reach the org and that
-the org doesn't refuse yet, per kind, never by name) and offers **Revoke
-them**: as a checkbox, unchecked, when turning the requirement on, and as a
+counts them (API tokens, agents, connected apps and legacy API keys that reach
+the org and that the org doesn't refuse yet, per kind, never by name) and
+offers **Revoke them**: as a checkbox, unchecked, when turning the requirement on, and as a
 button once it is on. Each is revoked exactly as revoking it from the list
 would, recorded with `reason: "sso_required"`, and each owner gets one email
 for the batch rather than one per credential. Credentials of members on other
-domains are left alone. Through the API:
+domains are left alone. When an admin who is not the owner revokes them, the
+owner's own are left for the owner: they stay counted, and the answer counts
+them again as `ownerOnly`. Through the API:
 `PUT /api/orgs/{slug}/security` with `"revokeExistingCredentials": true`
 beside `"requireSsoForVerifiedDomains": true`, or
 `POST /api/orgs/{slug}/security/sso-credentials/revoke` at any time. See

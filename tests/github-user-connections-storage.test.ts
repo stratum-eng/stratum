@@ -10,9 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   claimRefresh,
   type DroppedConnection,
+  decryptDroppedTokens,
   deleteConnection,
   deleteConnectionsForGitHubUser,
   getConnectionSummary,
+  githubUsersWithConnections,
   REFRESH_LEASE_SECONDS,
   readConnection,
   releaseRefresh,
@@ -345,6 +347,89 @@ describe("disconnecting", () => {
       success: true,
       data: 0,
     });
+  });
+});
+
+describe("what a removal hands over for revocation (SI-443)", () => {
+  it("names the GitHub account, the refresh token and the access token's expiry", async () => {
+    await save(aliceConnection);
+    await deleteConnection(db, ALICE, logger, dropped);
+    const [rows] = dropped.mock.calls[0] as [DroppedConnection[]];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      userId: ALICE,
+      githubUserId: "4242",
+      accessExpiresAt: NOW + 3600,
+    });
+    // Still ciphertext: only decryptDroppedTokens reads a token.
+    expect(rows[0]?.encryptedAccessToken).not.toContain("ghu_");
+    expect(rows[0]?.encryptedRefreshToken).not.toContain("ghr_");
+
+    expect(await decryptDroppedTokens(rows, SECRET, logger)).toEqual([
+      {
+        githubUserId: "4242",
+        accessToken: "ghu_alice_access",
+        refreshToken: "ghr_alice_refresh",
+        accessExpiresAt: NOW + 3600,
+      },
+    ]);
+  });
+
+  it("hands over a connection with no refresh token or expiry without them", async () => {
+    await save({ userId: BOB, githubUserId: "5151", githubLogin: "bob-gh", accessToken: "ghu_b" });
+    await deleteConnection(db, BOB, logger, dropped);
+    const [rows] = dropped.mock.calls[0] as [DroppedConnection[]];
+    expect(await decryptDroppedTokens(rows, SECRET, logger)).toEqual([
+      { githubUserId: "5151", accessToken: "ghu_b" },
+    ]);
+  });
+
+  it("leaves out a connection whose access token no longer decrypts", async () => {
+    await save(aliceConnection);
+    await deleteConnection(db, ALICE, logger, dropped);
+    const [rows] = dropped.mock.calls[0] as [DroppedConnection[]];
+    expect(await decryptDroppedTokens(rows, ROTATED, logger)).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "A removed GitHub connection does not decrypt; its token cannot be revoked",
+      { userId: ALICE },
+    );
+  });
+});
+
+describe("githubUsersWithConnections (SI-443)", () => {
+  it("names the GitHub accounts that still have a stored connection", async () => {
+    await save(aliceConnection);
+    await save({ userId: BOB, githubUserId: "5151", githubLogin: "bob-gh", accessToken: "ghu_b" });
+    const held = await githubUsersWithConnections(db, ["4242", "9999", "4242"], logger);
+    expect(held.success && [...held.data]).toEqual(["4242"]);
+
+    await deleteConnection(db, ALICE, logger, dropped);
+    const after = await githubUsersWithConnections(db, ["4242", "5151"], logger);
+    expect(after.success && [...after.data]).toEqual(["5151"]);
+  });
+
+  it("asks nothing for no accounts, and checks a long list in pieces", async () => {
+    expect(
+      await githubUsersWithConnections(makeThrowingD1(new Error("unused")), [], logger),
+    ).toEqual({ success: true, data: new Set() });
+    await save(aliceConnection);
+    const many = Array.from({ length: 120 }, (_, i) => String(10_000 + i));
+    const held = await githubUsersWithConnections(db, [...many, "4242"], logger);
+    expect(held.success && [...held.data]).toEqual(["4242"]);
+  });
+
+  it("is an error, never an empty answer, when D1 fails", async () => {
+    const held = await githubUsersWithConnections(
+      makeThrowingD1(new Error("D1 down")),
+      ["1"],
+      logger,
+    );
+    expect(held.success).toBe(false);
+    expect(logger.error).toHaveBeenCalledWith(
+      "Failed to check for other GitHub connections of the same GitHub accounts",
+      undefined,
+      { error: "D1 down" },
+    );
   });
 });
 

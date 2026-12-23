@@ -7156,7 +7156,7 @@ paths:
         while a maximum token lifetime is set, `tokenLifetimeImpact`: how many
         of the members' live API tokens break it (counts only). While the org's
         SSO connection is active, also `ssoCredentialImpact`: how many API
-        tokens, agents and OAuth grants that reach the org belong to members
+        tokens, agents, OAuth grants and legacy keys that reach the org belong to members
         its verified domains cover and are not yet refused, by kind (SI-440),
         and `ssoOwnerHasSecondFactor`: whether the owner has a passkey, without
         which SSO can't be required.
@@ -7345,13 +7345,16 @@ paths:
         reach the org's projects right now: API tokens bound to the org or one
         of its projects, account-wide API tokens, agents with their own token,
         and OAuth grants (an agent created for one MCP connection is listed
-        through that grant, with `actsAsAgent`). Not listed: a member's tokens
-        bound to a personal project or another org, revoked or expired
-        credentials, browser sessions and the legacy account key. No response
-        carries a token value, hash or prefix. `reach` says what revoking does:
-        `org` (limited to the org: it is revoked) or `wider` (it is refused on
-        this org's projects only). `refusedForOrg` is true once the org refuses
-        it. Org admins and the owner only, as people: a member who is not an
+        through that grant, with `actsAsAgent`); and every live member's
+        legacy account key (`kind: legacy_key`, SI-443), listed for each member
+        because Stratum can't tell whether one is in use. Not listed: a
+        member's tokens bound to a personal project or another org, revoked or
+        expired credentials, and browser sessions. No response carries a token
+        value, hash or prefix. `reach` says what revoking does: `org` (limited
+        to the org: it is revoked) or `wider` (it is refused on this org's
+        projects only). `refusedForOrg` is true once the org refuses it.
+        `revocable` is false for the org owner's own credentials when the
+        caller is not the owner. Org admins and the owner only, as people: a member who is not an
         admin gets `403`, anyone else the missing-org `404`, and an agent
         credential `401`. Also the MCP tool `stratum_list_org_credentials`.
       responses:
@@ -7375,7 +7378,7 @@ paths:
       - name: kind
         in: path
         required: true
-        schema: { type: string, enum: [api_token, agent, oauth_grant] }
+        schema: { type: string, enum: [api_token, agent, oauth_grant, legacy_key] }
       - name: id
         in: path
         required: true
@@ -7389,8 +7392,8 @@ paths:
         An API token bound to the org or one of its projects is revoked, as its
         owner would revoke it: it stops working everywhere, and so does any
         workspace remote credential it created (`outcome: revoked`). Anything
-        wider (an account-wide API token, an agent, an OAuth grant) is not
-        deleted but refused on this org's projects only (`outcome:
+        wider (an account-wide API token, an agent, an OAuth grant, a legacy
+        account key) is not deleted but refused on this org's projects only (`outcome:
         refused_for_org`): from then on it gets `403 CREDENTIAL_REFUSED_BY_ORG`
         on the org's projects (REST, MCP, git) and `/api/orgs/{slug}/*`
         endpoints, except reading the security policy and leaving the org, and
@@ -7399,9 +7402,12 @@ paths:
         credential the org already refuses answers `outcome: unchanged` and
         writes nothing. Each revocation is audited as `org.credential_revoked`
         and emailed to the credential's owner. A credential that does not
-        reach this org (another org's, a member's personal one, a revoked one)
-        is `404`. Who may call it is as for the list. Also the MCP tool
-        `stratum_revoke_org_credential`.
+        reach this org (another org's, a member's personal one, a revoked one,
+        a legacy key since rotated) is `404`. The org owner's own credential
+        is the owner's alone to revoke (SI-443): anyone else gets
+        `403 OWNER_CREDENTIAL` and nothing is written. A revocation can't be
+        undone: the credential's owner makes a new one. Who may call it is as
+        for the list. Also the MCP tool `stratum_revoke_org_credential`.
       responses:
         "200":
           description: What revoking did
@@ -10787,10 +10793,15 @@ components:
       description: >
         A credential that can reach an org's projects (SI-439). Never a token
         value or any part of one.
-      required: [kind, id, owner, name, scope, createdAt, lastUsedAt, expiresAt, reach, refusedForOrg]
+      required: [kind, id, owner, name, scope, createdAt, lastUsedAt, expiresAt, reach, refusedForOrg, revocable]
       properties:
-        kind: { type: string, enum: [api_token, agent, oauth_grant] }
-        id: { type: string }
+        kind: { type: string, enum: [api_token, agent, oauth_grant, legacy_key] }
+        id:
+          type: string
+          description: >
+            The row id; for a legacy key, an id derived from the key the
+            account holds now, which changes when it is rotated or disabled
+            and holds no part of the key or its hash
         owner:
           type: object
           required: [id, username]
@@ -10799,13 +10810,13 @@ components:
             username: { type: string }
         name:
           type: string
-          description: The token's or agent's name, or the OAuth client's self-registered name
+          description: The token's or agent's name, the OAuth client's self-registered name, or "Legacy API key"
         scope: { type: string, enum: [read, read_write] }
-        createdAt: { type: string }
+        createdAt: { type: string, description: "For a legacy key, when the account was made" }
         lastUsedAt:
           type: string
           nullable: true
-          description: Null when not recorded (agents record none)
+          description: Null when not recorded (agents and legacy keys record none)
         expiresAt: { type: string, nullable: true, description: Null when it never expires }
         reach:
           type: string
@@ -10828,6 +10839,9 @@ components:
             name: { type: string }
         refusedForOrg: { type: boolean }
         refusedForOrgAt: { type: string, description: When the org refused it, when known }
+        revocable:
+          type: boolean
+          description: Whether the caller may revoke it; false for the org owner's own credentials unless the caller is the owner (SI-443)
     OrgCredentialList:
       type: object
       required: [org, credentials]
@@ -10926,15 +10940,17 @@ components:
     OrgSsoCredentialCounts:
       type: object
       description: >
-        Admins and the owner only (SI-440). The live API tokens, agents and
-        OAuth grants that reach the org, belong to members its verified SSO
-        domains cover, and are not yet refused. On `GET` while the connection
-        is active; on `PUT` turning SSO on, what is left. Counts only.
-      required: [apiTokens, agents, oauthGrants]
+        Admins and the owner only (SI-440). The live API tokens, agents,
+        OAuth grants and legacy account keys (one per member, SI-443) that
+        reach the org, belong to members its verified SSO domains cover, and
+        are not yet refused. On `GET` while the connection is active; on `PUT`
+        turning SSO on, what is left. Counts only.
+      required: [apiTokens, agents, oauthGrants, legacyKeys]
       properties:
         apiTokens: { type: integer }
         agents: { type: integer }
         oauthGrants: { type: integer }
+        legacyKeys: { type: integer }
         truncated:
           type: boolean
           description: The credential listing reached its bound; the real numbers are at least these
@@ -10945,16 +10961,29 @@ components:
       properties:
         revoked:
           type: object
-          required: [apiTokens, agents, oauthGrants]
+          required: [apiTokens, agents, oauthGrants, legacyKeys]
           properties:
             apiTokens: { type: integer }
             agents: { type: integer }
             oauthGrants: { type: integer }
+            legacyKeys: { type: integer }
         remaining:
           $ref: "#/components/schemas/OrgSsoCredentialCounts"
+        ownerOnly:
+          type: object
+          description: >
+            The org owner's own covered credentials, left because only the
+            owner may revoke them and the caller is not the owner (SI-443).
+            Also counted in `remaining`. Absent when there are none.
+          required: [apiTokens, agents, oauthGrants, legacyKeys]
+          properties:
+            apiTokens: { type: integer }
+            agents: { type: integer }
+            oauthGrants: { type: integer }
+            legacyKeys: { type: integer }
         complete:
           type: boolean
-          description: Nothing covered is left; false past the batch of 100 or after a failure
+          description: Nothing covered is left; false past the batch of 100, after a failure, or while the owner's own are left
         error:
           type: string
           description: Why the batch stopped early, when it did; the revocations before it stand

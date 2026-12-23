@@ -12,19 +12,31 @@
  *   made for one MCP connection has no token of its own and is listed through
  *   that connection's grant instead;
  * - an OAuth grant (`oauth_tokens`, not revoked, its refresh token or, without
- *   one, its access token not expired): MCP connections and CLI sign-ins.
+ *   one, its access token not expired): MCP connections and CLI sign-ins;
+ * - the legacy account key (`users.token_hash`, SI-443), one per member. It
+ *   has no row, no use time and no record of whether anyone holds it: every
+ *   account gets one at sign-up that is never shown, rotating shows a new
+ *   one, and disabling rotates it to one nobody can know. Nothing tells those
+ *   apart, so every live member's is listed, as account-wide and never
+ *   expiring, which is what it is whenever its holder has it.
  *
  * Expiry is compared in JavaScript, never SQL (see `isExpired`).
  *
- * Nothing here selects a hash or a token prefix: an admin is shown what a
- * credential is, never any part of its secret.
+ * Nothing here selects a token prefix, and the one hash read (the legacy
+ * key's) only derives that key's opaque id (`legacyKeyCredentialId`) and is
+ * never returned: an admin is shown what a credential is, never any part of
+ * its secret.
  */
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
 import { isExpired, narrowTokenScope } from "./api-tokens";
 import { narrowOAuthScope } from "./oauth";
-import type { OrgCredentialKind } from "./org-credential-refusals";
+import {
+  legacyKeyCredentialId,
+  legacyKeyCredentialOwner,
+  type OrgCredentialKind,
+} from "./org-credential-refusals";
 
 /**
  * The later of a grant's two expiries; a missing refresh expiry leaves the
@@ -52,9 +64,11 @@ export interface OrgCredential {
   kind: OrgCredentialKind;
   id: string;
   owner: { id: string; username: string };
-  /** The token's or agent's name, or the OAuth client's self-registered name. */
+  /** The token's or agent's name, the OAuth client's self-registered name, or
+   * "Legacy API key". */
   name: string;
   scope: "read" | "read_write";
+  /** For a legacy key, when the account was made: a rotation is not recorded. */
   createdAt: string;
   lastUsedAt: string | null;
   /** Null when it never expires. */
@@ -107,6 +121,16 @@ interface AgentRow {
   created_at: string;
 }
 
+interface LegacyKeyRow {
+  user_id: string;
+  username: string;
+  token_hash: string;
+  created_at: string;
+}
+
+/** What the listing names every legacy account key. */
+export const LEGACY_KEY_NAME = "Legacy API key";
+
 interface GrantRow {
   id: string;
   user_id: string;
@@ -148,8 +172,11 @@ export async function readOrgCredentials(
   const limit = ORG_CREDENTIALS_ROW_LIMIT;
   const wants = (kind: OrgCredentialKind) => only === undefined || only.kind === kind;
   const id = only?.id;
+  // A legacy key is looked up by the account its id names; the fingerprint is
+  // compared after, against the key the account holds now.
+  const legacyOwner = only?.kind === "legacy_key" ? legacyKeyCredentialOwner(only.id) : undefined;
   try {
-    const [tokens, agents, grants] = await Promise.all([
+    const [tokens, agents, grants, legacyKeys] = await Promise.all([
       wants("api_token")
         ? db
             .prepare(
@@ -193,6 +220,19 @@ export async function readOrgCredentials(
             )
             .bind(...binds(orgId, id, limit + 1))
             .all<GrantRow>()
+        : null,
+      wants("legacy_key") && legacyOwner !== null
+        ? db
+            .prepare(
+              `${MEMBERS_CTE}
+               SELECT u.id AS user_id, members.username, u.token_hash, u.created_at
+                 FROM users u JOIN members ON members.user_id = u.id
+                WHERE 1 = 1${idFilter("u.id", legacyOwner)}
+                ORDER BY u.created_at DESC, u.id
+                LIMIT ?`,
+            )
+            .bind(...binds(orgId, legacyOwner, limit + 1))
+            .all<LegacyKeyRow>()
         : null,
     ]);
 
@@ -271,6 +311,24 @@ export async function readOrgCredentials(
         ...(row.agent_id !== null && row.agent_name !== null
           ? { actsAsAgent: { id: row.agent_id, name: row.agent_name } }
           : {}),
+      });
+    }
+    for (const row of capped(legacyKeys?.results)) {
+      const keyId = await legacyKeyCredentialId(row.user_id, row.token_hash);
+      // Looked up by id: the account's key now, or nothing (a rotated key's
+      // old id is not found).
+      if (id !== undefined && keyId !== id) continue;
+      credentials.push({
+        kind: "legacy_key",
+        id: keyId,
+        owner: { id: row.user_id, username: row.username },
+        name: LEGACY_KEY_NAME,
+        // The legacy key predates scopes and carries the account's full power.
+        scope: "read_write",
+        createdAt: row.created_at,
+        lastUsedAt: null,
+        expiresAt: null,
+        reach: "wider",
       });
     }
     return ok({ credentials, ...(truncated ? { truncated: true as const } : {}) });
