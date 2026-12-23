@@ -98,11 +98,10 @@ type Credential = (typeof CREDENTIALS)[number];
  * it lands.
  */
 const KNOWN_GAPS: Record<string, string> = {
-  "deactivated invite":
-    "an invite sent by a member deactivated over SCIM can still be accepted: fix pending",
-  "removed readmit": "a re-added member's earlier credentials are accepted again: fix pending",
+  "removed readmit":
+    "removal is to end the member's org-scoped API tokens; agents and OAuth grants come back on a deliberate re-add: change pending",
   "deactivated readmit":
-    "a reactivated member's earlier credentials are accepted again, as designed today: decision pending",
+    "reactivation restores the account's credentials by design (docs/api/authentication.md); this check is to be reworded with the removal change",
   "removed members page":
     "the members page does not list webhooks a former member created: not built",
   "deactivated members page":
@@ -517,12 +516,15 @@ describe.each<Exit>(["removed", "deactivated"])("a member who is %s", (exit) => 
     expect((await workspaceNames()).filter((name) => name.startsWith("ws-after-"))).toEqual([]);
   });
 
-  check(exit, "invite", "2. the invite they sent is withdrawn and can't be accepted", async () => {
+  check(exit, "invite", "2. the invite they sent can't be accepted", async () => {
     await leave(exit);
     const row = raw
       .prepare("SELECT withdrawn_at, accepted_at FROM org_invites WHERE id = ?")
       .get(ids.invite) as { withdrawn_at: string | null; accepted_at: string | null };
-    expect(row.withdrawn_at).not.toBeNull();
+    // Removal withdraws it. Deactivation leaves it open but unusable while the
+    // sender's account is disabled, so reactivating them restores it.
+    if (exit === "removed") expect(row.withdrawn_at).not.toBeNull();
+    else expect(row.withdrawn_at).toBeNull();
     expect(row.accepted_at).toBeNull();
     // The invitee, signed in with the invited address, tries to join on it.
     expect((await call("invitee", "POST", "/api/orgs/acme/invites/accept", {})).status).toBe(404);

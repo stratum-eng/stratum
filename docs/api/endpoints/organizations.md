@@ -160,7 +160,8 @@ webhooks](../../user-guide/getting-started.md#project-webhooks)). A member the
 org's identity provider deactivates over SCIM keeps their place in the org, but
 every credential they hold is refused with `401` (see
 [Authentication](../authentication.md)); their workspaces, changes and webhooks
-stay the same way.
+stay the same way, and the invites they sent can't be accepted while their
+account is disabled.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
 `/api/orgs/{slug}/teams` by the org's admins: a member who isn't one gets
