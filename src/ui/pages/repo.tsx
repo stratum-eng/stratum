@@ -4,11 +4,13 @@ import {
   POLICY_DOCS_URL,
   STARTER_POLICY,
 } from "../../evaluation/policy-notice";
+import type { ProjectSetupChecklist } from "../../services/project-setup";
 import type { GitProvider, ImportProgress } from "../../types";
 import { toneBadgeClass } from "../change-status";
 import { FileTree } from "../components/file-tree";
 import { ImportProgressCard } from "../components/import-progress";
 import { ProjectHeader } from "../components/project-header";
+import { ProjectSetupCard } from "../components/project-setup-card";
 import { Timestamp } from "../components/timestamp";
 import { buildFileTree } from "../file-tree";
 import { Layout } from "../layout";
@@ -96,6 +98,13 @@ interface RepoProps {
    * says that in layer mode the file goes on GitHub's default branch.
    */
   importedFromGitHub?: boolean;
+  /**
+   * The "Set up this project" card (SI-449), for project admins on the
+   * default branch while it is open.
+   */
+  setupChecklist?: ProjectSetupChecklist;
+  /** The outcome of dismissing that card, from the redirect back here. */
+  setupNotice?: "dismissed" | "failed";
 }
 
 /** Drops a trailing "<email>" by string search, not a pattern, so no tag-like text survives. */
@@ -142,6 +151,8 @@ export const RepoPage: FC<RepoProps> = ({
   githubAppMissing,
   policyAbsent,
   importedFromGitHub,
+  setupChecklist,
+  setupNotice,
 }) => {
   const hasSource = !!project.sourceUrl;
   const currentRef = refName ?? defaultBranch;
@@ -241,6 +252,25 @@ export const RepoPage: FC<RepoProps> = ({
             </p>
           )}
         </div>
+      )}
+
+      {setupNotice === "dismissed" && (
+        <output class="page-notice">
+          The setup card is dismissed. It won't show on this project again.
+        </output>
+      )}
+      {setupNotice === "failed" && (
+        <output class="page-notice">
+          The setup card couldn't be dismissed just now. Try again.
+        </output>
+      )}
+
+      {setupChecklist && project.namespace && project.slug && (
+        <ProjectSetupCard
+          checklist={setupChecklist}
+          namespace={project.namespace}
+          slug={project.slug}
+        />
       )}
 
       {githubAppMissing && hasSource && project.sourceProvider === "github" && (

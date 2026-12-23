@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { fetchInviteCodes, referralServiceConfigured } from "../beta/gate";
 import { loadUsageBanner, type UsageBannerNotice } from "../billing/usage-banner";
 import { buildUsageReport } from "../billing/usage-report";
-import { policyFileMissing } from "../evaluation/policy-notice";
+import { POLICY_FILE_PATHS, policyFileMissing } from "../evaluation/policy-notice";
 import { appCoverage } from "../github/app-auth";
 import { githubRepoKey } from "../github/issue-import";
 import { toExternalPullRequestView } from "../github/mirror-pulls";
@@ -32,6 +32,11 @@ import {
   checkTokenLifetimeForMint,
   tokenLifetimeMintRefusalMessage,
 } from "../services/org-token-lifetime";
+import {
+  buildProjectSetupChecklist,
+  type ProjectSetupChecklist,
+  readProjectSetupClosed,
+} from "../services/project-setup";
 import { reviewJobBudgetMinutes } from "../services/review-job";
 import { notifySecurityEvent } from "../services/security-notices";
 import {
@@ -2855,6 +2860,39 @@ type RepoPageData = {
  * for projects not imported from GitHub, and whenever coverage can't be
  * told: a page never shows a warning it isn't sure of.
  */
+/**
+ * The "Set up this project" card (SI-449) for a person who administers the
+ * project, viewing its default branch; undefined for anyone else, on any other
+ * branch, or once the card is closed. `policyApplies` is asked only when the
+ * card is open.
+ */
+async function projectSetupFor(
+  c: Context<{ Bindings: Env }>,
+  project: ProjectEntry,
+  onDefaultBranch: boolean,
+  logger: Logger,
+  policyApplies: () => Promise<boolean | undefined>,
+): Promise<ProjectSetupChecklist | undefined> {
+  const userId = c.get("userId");
+  if (!userId || !onDefaultBranch || !project.id) return undefined;
+  if (!(await isProjectAdmin(c.env.DB, project, credentialBindingFrom(c), userId))) {
+    return undefined;
+  }
+  if ((await readProjectSetupClosed(c.env.STATE, project.id, logger)) !== null) return undefined;
+  const checklist = await buildProjectSetupChecklist(
+    c.env,
+    project,
+    { viewerId: userId, policyApplies: await policyApplies() },
+    logger,
+  );
+  return checklist ?? undefined;
+}
+
+/** The setup card's dismissal outcome from `?setup=`, if it is one the page knows. */
+function setupNoticeFrom(value: string | undefined): { setupNotice?: "dismissed" | "failed" } {
+  return value === "dismissed" || value === "failed" ? { setupNotice: value } : {};
+}
+
 async function githubAppMissingFor(
   env: Env,
   project: ProjectEntry,
@@ -4271,6 +4309,21 @@ app.get("/:namespace/:slug", async (c) => {
   }
 
   const githubAppMissing = await githubAppMissingFor(c.env, project, canWrite, logger);
+  const policyFilePresent =
+    !filesUnavailable &&
+    !treeTooLarge &&
+    files.some((path) => (POLICY_FILE_PATHS as readonly string[]).includes(path));
+  const policyMissing = policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite);
+  // Read once, and only where the no-policy card or the setup card asks.
+  let orgPolicyCovers: boolean | undefined;
+  const orgPolicy = async () => {
+    orgPolicyCovers ??= await orgDefaultPolicyCovers(c.env, project, logger);
+    return orgPolicyCovers;
+  };
+  const policyAbsent = policyMissing && !(await orgPolicy());
+  const setupChecklist = await projectSetupFor(c, project, isDefaultBranch, logger, async () =>
+    filesUnavailable || treeTooLarge ? undefined : policyFilePresent || (await orgPolicy()),
+  );
   logger.debug("Rendering project page", {
     namespace,
     slug,
@@ -4319,11 +4372,10 @@ app.get("/:namespace/:slug", async (c) => {
       branchNames={branchNames}
       behindAt={behindAt}
       githubAppMissing={githubAppMissing}
-      policyAbsent={
-        policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite) &&
-        !(await orgDefaultPolicyCovers(c.env, project, logger))
-      }
+      policyAbsent={policyAbsent}
       importedFromGitHub={githubRepoKey(project) !== null}
+      {...(setupChecklist ? { setupChecklist } : {})}
+      {...setupNoticeFrom(c.req.query("setup"))}
     />,
   );
 });
