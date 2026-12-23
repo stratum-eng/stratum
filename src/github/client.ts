@@ -4,6 +4,7 @@
  */
 
 import type { D1Database } from "@cloudflare/workers-types";
+import { staleConnectionDelete } from "../storage/github-user-connections";
 import { decryptToken, encryptToken } from "../utils/crypto";
 import type { Logger } from "../utils/logger";
 
@@ -374,20 +375,24 @@ export async function storeGitHubToken(
     const encryptedRefreshToken = token.refreshToken
       ? await encryptToken(token.refreshToken, encryptionSecret)
       : null;
-    await db
-      .prepare(
-        `UPDATE users SET github_access_token = ?, github_refresh_token = ?,
-         github_token_expires_at = ?, github_id = ?, github_username = ? WHERE id = ?`,
-      )
-      .bind(
-        encryptedToken,
-        encryptedRefreshToken,
-        token.expiresAt ?? null,
-        githubUserId,
-        githubUsername,
-        userId,
-      )
-      .run();
+    // A stored GitHub connection made as another GitHub account ends with the
+    // link to it, in the same batch.
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE users SET github_access_token = ?, github_refresh_token = ?,
+           github_token_expires_at = ?, github_id = ?, github_username = ? WHERE id = ?`,
+        )
+        .bind(
+          encryptedToken,
+          encryptedRefreshToken,
+          token.expiresAt ?? null,
+          githubUserId,
+          githubUsername,
+          userId,
+        ),
+      staleConnectionDelete(db, userId, githubUserId),
+    ]);
     logger.info("GitHub token stored", { userId, githubUsername });
     return true;
   } catch (error) {

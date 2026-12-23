@@ -12,6 +12,7 @@ import {
   mintFactorColumns,
   unmetPolicyOrgsSql,
 } from "./credential-factors";
+import { staleConnectionDelete } from "./github-user-connections";
 
 export interface CreateUserResult {
   user: User;
@@ -625,10 +626,15 @@ export async function linkGitHub(
 ): Promise<Result<void, AppError>> {
   logger.debug("Linking GitHub account", { userId, githubId, username });
   try {
-    await db
-      .prepare("UPDATE users SET github_id = ?, github_username = ? WHERE id = ?")
-      .bind(githubId, username, userId)
-      .run();
+    // A stored GitHub connection made as another GitHub account ends with the
+    // link to it, in the same batch: the account must not keep tokens for a
+    // GitHub account it no longer signs in as.
+    await db.batch([
+      db
+        .prepare("UPDATE users SET github_id = ?, github_username = ? WHERE id = ?")
+        .bind(githubId, username, userId),
+      staleConnectionDelete(db, userId, githubId),
+    ]);
     logger.info("GitHub account linked", { userId, githubId });
     return ok(undefined);
   } catch (error) {

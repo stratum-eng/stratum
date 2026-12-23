@@ -613,6 +613,34 @@ describe("the token a promotion is given", () => {
     expect(author).toMatchObject({ kind: "user", token: stub.tokens[0] });
   });
 
+  it("is the app's when the connection was made as a GitHub account the person is no longer linked to", async () => {
+    await connectAs("alice", ALICE);
+    // A row left from before a link change: the account now signs in as 7777.
+    raw.prepare("UPDATE users SET github_id = '7777' WHERE id = 'usr_alice'").run();
+    const before = stub.callsTo("/login/oauth/access_token").length;
+
+    expect(await resolvePrAuthor(env, "usr_alice", logger, Date.now() + HOUR)).toEqual({
+      kind: "app",
+      reason: "not_connected",
+    });
+    // The stale row is removed and its token revoked, never refreshed or used.
+    expect(rows()).toEqual([]);
+    expect(stub.revoked).toEqual([stub.tokens[0]]);
+    expect(stub.callsTo("/login/oauth/access_token")).toHaveLength(before);
+    for (const secret of issuedSecrets()) expect(recorded.lines.join("\n")).not.toContain(secret);
+  });
+
+  it("is the app's when the account no longer has a GitHub identity at all", async () => {
+    await connectAs("alice", ALICE);
+    raw.prepare("UPDATE users SET github_id = NULL WHERE id = 'usr_alice'").run();
+
+    expect(await resolvePrAuthor(env, "usr_alice", logger)).toEqual({
+      kind: "app",
+      reason: "not_connected",
+    });
+    expect(rows()).toEqual([]);
+  });
+
   it("is the app's for someone who never connected, or for nobody", async () => {
     expect(await resolvePrAuthor(env, "usr_bob", logger)).toEqual({
       kind: "app",

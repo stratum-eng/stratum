@@ -394,8 +394,11 @@ and a change promoted before Stratum recorded this says nothing about it.
 The account you authorize must be the GitHub account you sign in to Stratum
 with. An account that has only ever signed in by email has none yet: sign in
 with GitHub once, using a GitHub account whose verified email is your Stratum
-account's, and the two are linked. The card is absent when the instance's
-operator has not turned the feature on.
+account's, and the two are linked. If the GitHub account linked to your Stratum
+account later changes, the connection ends: connect again as the new account.
+A GitHub account can be connected to only one Stratum account, the one it is
+linked to. The card is absent when the instance's operator has not turned the
+feature on.
 
 ## Follow-up pushes are reviewed as their new commits
 
