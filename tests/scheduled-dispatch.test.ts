@@ -11,7 +11,12 @@
  * production.
  */
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import { jobsForCron, runScheduledJobs, type ScheduledJob } from "../src/scheduled";
+import {
+  type JobRunners,
+  jobsForCron,
+  runScheduledJobs,
+  type ScheduledJob,
+} from "../src/scheduled";
 import type { Env } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 // Loaded via Vite's raw import (not node:fs) so this type-checks under the
@@ -456,31 +461,135 @@ describe("what each job is handed", () => {
 });
 
 describe("one job failing", () => {
-  it("does not stop the other jobs on the same cron", async () => {
+  /** Everything handed to the logger, as one string, for "no address in it" checks. */
+  function everythingLogged(logger: ReturnType<typeof fakeLogger>): string {
+    return JSON.stringify(
+      [logger.info, logger.warn, logger.error].flatMap((fn) => fn.mock.calls),
+      (_key, value: unknown) =>
+        value instanceof Error ? { name: value.name, message: value.message } : value,
+    );
+  }
+
+  it("does not stop the other jobs on the same cron, and logs each failure by name", async () => {
     const failure = new Error("event sweep blew up");
     spies.sweepStaleEvents?.mockRejectedValue(failure);
     spies.checkDeployLag?.mockRejectedValue(new Error("GitHub down"));
+    const logger = fakeLogger();
 
-    const { registered, settled } = await dispatch(
-      "*/5 * * * *",
-      makeEnv("production"),
-      fakeLogger(),
-    );
+    const { registered, settled } = await dispatch("*/5 * * * *", makeEnv("production"), logger);
 
     // Every job still got its own waitUntil and ran.
     expect(registered).toHaveLength(jobsForCron("*/5 * * * *").length);
     expect(calledSpies()).toEqual(expectedSpies("*/5 * * * *"));
-    const rejected = settled.filter((s) => s.status === "rejected");
-    expect(rejected).toHaveLength(2);
-    expect(rejected.map((r) => (r as PromiseRejectedResult).reason)).toContain(failure);
+    // Each failure is logged once, by job, and then settles: the raw error is
+    // not handed on to the runtime's own log.
+    expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
+    const results = await Promise.all(registered);
+    expect(results).toContainEqual({ job: "event-sweep", failed: true });
+    expect(results).toContainEqual({ job: "deploy-lag-check", failed: true });
+    expect(logger.error).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalledWith("Scheduled job failed", undefined, {
+      job: "event-sweep",
+      cron: "*/5 * * * *",
+      errorName: "Error",
+      errorMessage: "event sweep blew up",
+    });
+    expect(logger.error).toHaveBeenCalledWith("Scheduled job failed", undefined, {
+      job: "deploy-lag-check",
+      cron: "*/5 * * * *",
+      errorName: "Error",
+      errorMessage: "GitHub down",
+    });
   });
 
-  it("hands each failure to waitUntil on its own, so the runtime reports it", async () => {
-    spies.runQueueWaitCheck?.mockRejectedValue(new Error("D1 down"));
-    const { settled } = await dispatch("30 * * * *", makeEnv("production"), fakeLogger());
-    const statuses = settled.map((s) => s.status);
-    expect(statuses.filter((s) => s === "rejected")).toHaveLength(1);
-    expect(statuses.filter((s) => s === "fulfilled")).toHaveLength(statuses.length - 1);
+  it("logs a runner that throws before returning a promise, and still starts the rest", async () => {
+    const runners = Object.fromEntries(
+      jobsForCron("30 * * * *").map((job) => [job, vi.fn(async () => ({ job }))]),
+    ) as unknown as JobRunners;
+    const thrown = Object.assign(new TypeError("bad binding"), { code: "E_BINDING" });
+    // The first job on the cron throws synchronously, the second rejects.
+    const [first, second, ...rest] = jobsForCron("30 * * * *");
+    if (first === undefined || second === undefined) throw new Error("cron has too few jobs");
+    runners[first] = vi.fn(() => {
+      throw thrown;
+    });
+    runners[second] = vi.fn(async () => {
+      throw new RangeError("out of range");
+    });
+    const logger = fakeLogger();
+    const registered: Promise<unknown>[] = [];
+
+    expect(() =>
+      runScheduledJobs(
+        "30 * * * *",
+        makeEnv("production"),
+        logger,
+        (p) => registered.push(p),
+        runners,
+      ),
+    ).not.toThrow();
+    const results = await Promise.all(registered);
+
+    expect(registered).toHaveLength(jobsForCron("30 * * * *").length);
+    for (const job of rest) {
+      expect(runners[job]).toHaveBeenCalledTimes(1);
+      expect(results).toContainEqual({ job });
+    }
+    expect(results).toContainEqual({ job: first, failed: true });
+    expect(results).toContainEqual({ job: second, failed: true });
+    expect(logger.error).toHaveBeenCalledWith("Scheduled job failed", undefined, {
+      job: first,
+      cron: "30 * * * *",
+      errorName: "TypeError",
+      errorCode: "E_BINDING",
+      errorMessage: "bad binding",
+    });
+    expect(logger.error).toHaveBeenCalledWith("Scheduled job failed", undefined, {
+      job: second,
+      cron: "30 * * * *",
+      errorName: "RangeError",
+      errorMessage: "out of range",
+    });
+  });
+
+  it("logs a failure without the email address or URL credential in its message", async () => {
+    spies.sweepPromotionReminders?.mockRejectedValue(
+      new Error(
+        "send failed for someone@example.com via https://bot:hunter2@mail.example.net/v1?key=abc",
+      ),
+    );
+    const logger = fakeLogger();
+    await dispatch("*/5 * * * *", makeEnv("production"), logger);
+    expect(logger.error).toHaveBeenCalledWith("Scheduled job failed", undefined, {
+      job: "promotion-reminder-sweep",
+      cron: "*/5 * * * *",
+      errorName: "Error",
+      errorMessage: "send failed for [email] via https://mail.example.net/v1",
+    });
+    const logged = everythingLogged(logger);
+    expect(logged).not.toContain("someone@example.com");
+    expect(logged).not.toContain("hunter2");
+    expect(logged).not.toContain("key=abc");
+  });
+
+  it("logs a non-Error rejection by its type", async () => {
+    spies.runQueueWaitCheck?.mockRejectedValue("D1 down");
+    const logger = fakeLogger();
+    const { settled } = await dispatch("30 * * * *", makeEnv("production"), logger);
+    expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith("Scheduled job failed", undefined, {
+      job: "evaluation-queue-wait",
+      cron: "30 * * * *",
+      errorName: "string",
+      errorMessage: "D1 down",
+    });
+  });
+
+  it("logs nothing when every job succeeds", async () => {
+    const logger = fakeLogger();
+    await dispatch("0 6 * * *", makeEnv("production"), logger);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });
 

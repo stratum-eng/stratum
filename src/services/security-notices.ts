@@ -65,6 +65,7 @@ import {
 } from "../email/templates";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
+import { errorKind } from "../utils/error-fields";
 import { getWaitUntil } from "../utils/execution-ctx";
 import type { Logger } from "../utils/logger";
 import { hasVerifiedEmail } from "./change-notifications";
@@ -301,10 +302,11 @@ export async function sendSecurityNotice(
         html: content.html,
       });
     } catch (error) {
+      // Name and code only: the mail binding's message can quote the address.
       logger.error("Security notice send failed", undefined, {
         userId,
         kind,
-        error: errorText(error),
+        ...errorKind(error),
       });
       if (limiterUsable) {
         // Give the window back and count this one as held, so the next notice

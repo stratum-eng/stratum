@@ -36,6 +36,7 @@ import {
 } from "../storage/signup-invites";
 import type { Env } from "../types";
 import { resolveAdminAuth } from "../utils/admin";
+import { errorKind } from "../utils/error-fields";
 import { createLogger, type Logger } from "../utils/logger";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
 import { validateEmail } from "../utils/validation";
@@ -130,8 +131,10 @@ export async function emailSignupInvite(
     });
     return "sent";
   } catch (error) {
-    logger.error("Could not email a sign-up invite", error instanceof Error ? error : undefined, {
+    // Name and code only: the mail binding's message can quote the address.
+    logger.error("Could not email a sign-up invite", undefined, {
       inviteId: invite.id,
+      ...errorKind(error),
     });
     return "failed";
   }

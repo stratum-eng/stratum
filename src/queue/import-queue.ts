@@ -51,6 +51,7 @@ import type {
   SyncJobMessage,
 } from "../types";
 import { projectDefaultBranch } from "../types";
+import { errorKind } from "../utils/error-fields";
 import { escapeHtml } from "../utils/html";
 import { createLogger, type Logger } from "../utils/logger";
 import { DEFAULT_CLONE_DEPTH, MAX_CLONE_DEPTH } from "../utils/validation";
@@ -1459,11 +1460,13 @@ async function sendFailureNotification(
         slug: params.slug,
       });
     } catch (error) {
-      logger.error(
-        "Failed to send failure notification",
-        error instanceof Error ? error : undefined,
-        { recipientType, namespace: params.namespace, slug: params.slug },
-      );
+      // Name and code only: the mail binding's message can quote the address.
+      logger.error("Failed to send failure notification", undefined, {
+        recipientType,
+        namespace: params.namespace,
+        slug: params.slug,
+        ...errorKind(error),
+      });
     }
   }
 }

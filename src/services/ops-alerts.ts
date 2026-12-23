@@ -29,6 +29,7 @@ import {
 } from "../storage/issues";
 import { getProjectByPath } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
+import { errorKind } from "../utils/error-fields";
 import { escapeHtml } from "../utils/html";
 import type { Logger } from "../utils/logger";
 
@@ -249,11 +250,11 @@ async function sendAlertEmail(
     });
     logger.info("Operational alert email sent", { subject: message.subject });
   } catch (error) {
-    logger.error(
-      "Failed to send operational alert email",
-      error instanceof Error ? error : undefined,
-      { subject: message.subject },
-    );
+    // Name and code only: the mail binding's message can quote the address.
+    logger.error("Failed to send operational alert email", undefined, {
+      subject: message.subject,
+      ...errorKind(error),
+    });
   }
 }
 

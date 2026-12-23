@@ -235,9 +235,11 @@ describe("emailWebhookPaused", () => {
     expect(logger.warn).toHaveBeenCalled();
   });
 
-  it("logs a failed send with its error text, and does not throw", async () => {
+  it("logs a failed send by its name and code, and does not throw", async () => {
     const { env, send } = makeEnv();
-    send.mockRejectedValue(new Error("Email Routing refused the message"));
+    send.mockRejectedValue(
+      Object.assign(new Error("Email Routing refused the message"), { code: "E_REFUSED" }),
+    );
     const logger = fakeLogger();
 
     await expect(
@@ -246,18 +248,42 @@ describe("emailWebhookPaused", () => {
 
     expect(send).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledWith("Webhook pause email failed", undefined, {
-      error: "Email Routing refused the message",
+      errorName: "Error",
+      errorCode: "E_REFUSED",
     });
   });
 
-  it("logs a non-Error failure as text", async () => {
-    prefs.mockRejectedValue("D1 unavailable");
+  it("never logs the address when the send error's message quotes it (SI-423)", async () => {
+    const { env, send } = makeEnv();
+    send.mockRejectedValue(
+      new TypeError(`destination address ${CREATOR.email} is not a verified recipient`),
+    );
+    const logger = fakeLogger();
+
+    await emailWebhookPaused(env, WEBHOOK, PROJECT, 5, logger as unknown as Logger);
+
+    expect(logger.error).toHaveBeenCalledWith("Webhook pause email failed", undefined, {
+      errorName: "TypeError",
+    });
+    // Everything any log call was handed, the child's context included.
+    const logged = JSON.stringify(
+      [logger.child, logger.info, logger.warn, logger.error, logger.debug].flatMap(
+        (fn) => fn.mock.calls,
+      ),
+    );
+    expect(logged).not.toContain(CREATOR.email);
+    expect(logged).not.toContain("example.com");
+    expect(logged).not.toContain("verified recipient");
+  });
+
+  it("logs a non-Error failure by its type only", async () => {
+    prefs.mockRejectedValue("D1 unavailable for creator@example.com");
     const { env, send } = makeEnv();
     const logger = fakeLogger();
     await emailWebhookPaused(env, WEBHOOK, PROJECT, 5, logger as unknown as Logger);
     expect(send).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith("Webhook pause email failed", undefined, {
-      error: "D1 unavailable",
+      errorName: "string",
     });
   });
 

@@ -739,6 +739,19 @@ wrangler tail --env=staging
 wrangler tail --format pretty | grep "ERROR"
 ```
 
+A scheduled job that fails, whether it throws or its promise rejects, logs one
+`Scheduled job failed` error line with the job's name (`job`), the cron that
+started it (`cron`), and the error's `errorName`, `errorCode` (when it has one)
+and `errorMessage`. The message has email addresses, URL credentials and query
+strings, and secret-shaped values taken out, and is cut at 300 characters. The
+other jobs on that cron still run. The job then counts as settled, so the
+runtime's own log does not repeat the raw error.
+
+A failed email send (sign-in links, invites, change and security notices,
+promotion notices, usage and ops alerts, import failure notices, webhook pause
+emails) logs only the error's `errorName` and `errorCode`, never its message,
+since the mail binding's message can quote the recipient's address.
+
 ### Health Checks
 
 Two endpoints, with different jobs:
