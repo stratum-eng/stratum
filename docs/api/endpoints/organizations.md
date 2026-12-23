@@ -217,7 +217,11 @@ after the setting was turned on, turns the requirement off and audits why
   for the org owner's own credentials when the caller is not the owner).
   Never a token value, hash or prefix. A legacy key's `id` is derived from the
   key the account holds now, so it changes when the key is rotated or
-  disabled.
+  disabled. Each kind lists at most 5,000, newest first, counting only live
+  credentials that reach the org: expired tokens and grants, and API tokens
+  bound to other orgs or personal projects, never use up the cap. When a kind
+  has more, or the listing stops reading before it has checked every row of
+  a kind, the answer adds `truncated: true`, and the list may be incomplete.
 - `DELETE /api/orgs/:slug/credentials/:kind/:id` — revoke one. `reach: org`
   (bound to the org or one of its projects): the token is revoked and stops
   working everywhere (`outcome: "revoked"`). `reach: wider` (an account-wide

@@ -149,6 +149,18 @@ describe("the org credentials row cap (SI-442)", () => {
     expect(result.success && result.data.truncated).toBe(true);
   });
 
+  it("does not report truncated when the page limit ends exactly at the last row", async () => {
+    const { db, token } = setup();
+    // Cap 1 reads pages of 2 rows, ten pages at most: exactly 20 expired
+    // tokens fill all ten pages and nothing is left after them.
+    for (let i = 0; i < 20; i++) {
+      token({ createdAt: `2026-12-02T00:00:${String(i).padStart(2, "0")}.000Z`, expiresAt: PAST });
+    }
+    const result = await readOrgCredentials(db, logger, ORG, new Set([PROJECT]), undefined, 1);
+    expect(result.success && tokensOf(result.data.credentials)).toEqual([]);
+    expect(result.success && result.data.truncated).toBeUndefined();
+  });
+
   it("does not report truncated when exactly the cap of reachable credentials exist", async () => {
     const { db, token } = setup();
     for (const d of [1, 2, 3]) token({ createdAt: day(d) });

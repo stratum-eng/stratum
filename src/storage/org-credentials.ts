@@ -199,7 +199,9 @@ async function readLive<R extends { id: string; created_at: string }>(
     if (rows.length <= limit || last === undefined) return { rows: kept, truncated: false };
     after = { createdAt: last.created_at, id: last.id };
   }
-  return { rows: kept, truncated: true };
+  // Stopped at the page limit: truncated only if a row is left unread.
+  const rest = await page(after, 1);
+  return { rows: kept, truncated: rest.length > 0 };
 }
 
 /**
