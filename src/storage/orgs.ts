@@ -8,6 +8,7 @@ import {
   withdrawInvitesSentByStatements,
   withdrawnSentInvites,
 } from "./org-invites";
+import { dropTeamPlacesOfNonMemberStatement } from "./teams";
 
 export interface Org {
   id: string;
@@ -269,12 +270,14 @@ export async function addOrgMember(
 
   try {
     const joinedAt = new Date().toISOString();
-    await db
-      .prepare(
-        "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO UPDATE SET role = excluded.role",
-      )
-      .bind(orgId, userId, role, joinedAt)
-      .run();
+    await db.batch([
+      dropTeamPlacesOfNonMemberStatement(db, orgId, userId),
+      db
+        .prepare(
+          "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO UPDATE SET role = excluded.role",
+        )
+        .bind(orgId, userId, role, joinedAt),
+    ]);
 
     logger.info("Org member added successfully", { orgId, userId, role });
     return ok(undefined);
@@ -305,12 +308,14 @@ export async function ensureOrgMember(
 
   try {
     const joinedAt = new Date().toISOString();
-    await db
-      .prepare(
-        "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO NOTHING",
-      )
-      .bind(orgId, userId, role, joinedAt)
-      .run();
+    await db.batch([
+      dropTeamPlacesOfNonMemberStatement(db, orgId, userId),
+      db
+        .prepare(
+          "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO NOTHING",
+        )
+        .bind(orgId, userId, role, joinedAt),
+    ]);
 
     logger.info("Org member ensured", { orgId, userId, role });
     return ok(undefined);
@@ -335,13 +340,15 @@ export async function addOrgMemberIfAbsent(
   userId: string,
   role: "member" | "admin",
 ): Promise<boolean> {
-  const result = await db
-    .prepare(
-      "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO NOTHING",
-    )
-    .bind(orgId, userId, role, new Date().toISOString())
-    .run();
-  return (result.meta?.changes ?? 0) > 0;
+  const [, result] = await db.batch([
+    dropTeamPlacesOfNonMemberStatement(db, orgId, userId),
+    db
+      .prepare(
+        "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO NOTHING",
+      )
+      .bind(orgId, userId, role, new Date().toISOString()),
+  ]);
+  return (result?.meta?.changes ?? 0) > 0;
 }
 
 /**
@@ -371,7 +378,7 @@ export async function getOrgMemberRole(
 }
 
 /** What `setOrgMemberRole` did. */
-export type RoleChangeOutcome = "changed" | "unchanged" | "not_member" | "last_admin";
+export type RoleChangeOutcome = "changed" | "unchanged" | "not_member" | "last_admin" | "owner";
 
 /**
  * Change an existing member's role (SI-247), never leaving the org without an
@@ -379,19 +386,28 @@ export type RoleChangeOutcome = "changed" | "unchanged" | "not_member" | "last_a
  * the same write, so two admins demoting each other at once can't both win.
  * The write also requires a different role, so of two identical changes at once
  * only one reports (and audits) a change.
+ *
+ * The org's owner can be made a member only by themselves (`actorId`): another
+ * admin's demotion of the owner answers `owner` and changes nothing. Making the
+ * owner an admin is open to any admin.
  */
 export async function setOrgMemberRole(
   db: D1Database,
   orgId: string,
   userId: string,
   role: "member" | "admin",
+  actorId: string,
 ): Promise<RoleChangeOutcome> {
   const prior = await db
-    .prepare("SELECT role FROM org_members WHERE org_id = ? AND user_id = ?")
+    .prepare(
+      `SELECT m.role, o.owner_id FROM org_members m JOIN orgs o ON o.id = m.org_id
+        WHERE m.org_id = ? AND m.user_id = ?`,
+    )
     .bind(orgId, userId)
-    .first<{ role: string }>();
+    .first<{ role: string; owner_id: string }>();
   if (prior === null) return "not_member";
   if (prior.role === role) return "unchanged";
+  if (role === "member" && prior.owner_id === userId && actorId !== userId) return "owner";
   const result = await db
     .prepare(
       `UPDATE org_members SET role = ?
@@ -436,12 +452,31 @@ export async function listOrgMembers(
 }
 
 /**
- * Remove a member from an org, and withdraw the invites they sent for it that
- * are still unused (SI-274), each with its `org_invite.withdrawn` audit row
- * (`withdrawalAudit` says who and why), in one batch: all of it happens or
- * none, so an invite never outlives its sender's place in the org and never
- * goes unaudited. Answers the invites withdrawn. Invites they sent to other
- * orgs, and ones already accepted, are left alone.
+ * What `removeOrgMember` did: `removed` them, found them `absent` (not a
+ * member, so nothing changed), or refused because they are the org's `owner`
+ * or its `last_admin`.
+ */
+export type OrgMemberRemovalOutcome = "removed" | "absent" | "owner" | "last_admin";
+
+/**
+ * Remove a member from an org, in one batch: all of it happens or none.
+ *
+ * - The org's owner is never removed (`owner`): ownership lives on the org row
+ *   and would outlive the membership.
+ * - An admin is removed only while another admin remains (`last_admin`),
+ *   checked in the same write as the delete, like `setOrgMemberRole`'s
+ *   demotion guard, so two admins removing each other at once can't both win.
+ * - Their places on the org's teams go with the membership, so a later re-add
+ *   starts with no team access.
+ * - The invites they sent for the org that are still unused are withdrawn
+ *   (SI-274), each with its `org_invite.withdrawn` audit row
+ *   (`withdrawalAudit` says who and why), so an invite never outlives its
+ *   sender's place in the org and never goes unaudited. Invites they sent to
+ *   other orgs, and ones already accepted, are left alone.
+ *
+ * The team and invite statements run only once the person is out of the org,
+ * so a refused removal changes nothing. Answers the outcome and the invites
+ * withdrawn.
  */
 export async function removeOrgMember(
   db: D1Database,
@@ -450,22 +485,52 @@ export async function removeOrgMember(
   userId: string,
   withdrawalAudit: SentInviteWithdrawalAudit,
   now: Date = new Date(),
-): Promise<Result<{ withdrawnInvites: WithdrawnSentInvite[] }, Error>> {
+): Promise<
+  Result<{ outcome: OrgMemberRemovalOutcome; withdrawnInvites: WithdrawnSentInvite[] }, Error>
+> {
   logger.info("Removing org member", { orgId, userId });
 
   try {
-    const [, withdrawn] = await db.batch([
-      ...withdrawInvitesSentByStatements(db, userId, { orgId }, withdrawalAudit, now),
-      db.prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?").bind(orgId, userId),
+    const [deleted, , , withdrawn] = await db.batch([
+      db
+        .prepare(
+          `DELETE FROM org_members
+            WHERE org_id = ? AND user_id = ?
+              AND NOT EXISTS (SELECT 1 FROM orgs WHERE id = ? AND owner_id = ?)
+              AND (role <> 'admin'
+                   OR (SELECT COUNT(*) FROM org_members WHERE org_id = ? AND role = 'admin') > 1)`,
+        )
+        .bind(orgId, userId, orgId, userId, orgId),
+      dropTeamPlacesOfNonMemberStatement(db, orgId, userId),
+      ...withdrawInvitesSentByStatements(
+        db,
+        userId,
+        { orgId, onlyIfSenderLeft: true },
+        withdrawalAudit,
+        now,
+      ),
     ]);
     const withdrawnInvites = withdrawnSentInvites(withdrawn?.results);
 
-    logger.info("Org member removed successfully", {
+    let outcome: OrgMemberRemovalOutcome = "removed";
+    if ((deleted?.meta?.changes ?? 0) === 0) {
+      const row = await db
+        .prepare(
+          `SELECT o.owner_id FROM org_members m JOIN orgs o ON o.id = m.org_id
+            WHERE m.org_id = ? AND m.user_id = ?`,
+        )
+        .bind(orgId, userId)
+        .first<{ owner_id: string }>();
+      outcome = row === null ? "absent" : row.owner_id === userId ? "owner" : "last_admin";
+    }
+
+    logger.info("Org member removal finished", {
       orgId,
       userId,
+      outcome,
       withdrawnInvites: withdrawnInvites.length,
     });
-    return ok({ withdrawnInvites });
+    return ok({ outcome, withdrawnInvites });
   } catch (error) {
     logger.error("Failed to remove org member", error instanceof Error ? error : undefined, {
       orgId,

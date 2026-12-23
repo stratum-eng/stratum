@@ -73,7 +73,7 @@ import {
 } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
 import {
-  addTeamMember,
+  addOrgTeamMember,
   createTeam,
   deleteTeam,
   getTeam,
@@ -110,7 +110,12 @@ import {
   renewInvite,
   resendInvite,
 } from "./org-invites";
-import { LAST_ADMIN_MESSAGE, NO_SUCH_USERNAME_MESSAGE, normalizeUsernameInput } from "./orgs";
+import {
+  LAST_ADMIN_MESSAGE,
+  NO_SUCH_USERNAME_MESSAGE,
+  normalizeUsernameInput,
+  OWNER_DEMOTION_MESSAGE,
+} from "./orgs";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -951,7 +956,7 @@ app.post("/:slug/members/:uid/role", bodyLimit({ maxSize: 1024 }), async (c) => 
   }
   let outcome: Awaited<ReturnType<typeof setOrgMemberRole>>;
   try {
-    outcome = await setOrgMemberRole(c.env.DB, org.id, uid, role);
+    outcome = await setOrgMemberRole(c.env.DB, org.id, uid, role, user.id);
   } catch (error) {
     logger.error(
       "Could not change an org member's role",
@@ -968,6 +973,12 @@ app.post("/:slug/members/:uid/role", bodyLimit({ maxSize: 1024 }), async (c) => 
   if (outcome === "last_admin") {
     return renderMembers(c, access, {
       notice: { kind: "error", message: LAST_ADMIN_MESSAGE },
+      status: 409,
+    });
+  }
+  if (outcome === "owner") {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: OWNER_DEMOTION_MESSAGE },
       status: 409,
     });
   }
@@ -1114,8 +1125,15 @@ app.post("/:slug/teams/:id/members", bodyLimit({ maxSize: 1024 }), async (c) => 
       status: 404,
     });
   }
-  const added = await addTeamMember(c.env.DB, logger, team.id, member.userId);
+  // Checked again in the write itself, in case they leave the org meanwhile.
+  const added = await addOrgTeamMember(c.env.DB, logger, team.id, member.userId);
   if (!added.success) return serverErrorResponse(c);
+  if (added.data === "not_org_member") {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: "That person is no longer in this organization." },
+      status: 404,
+    });
+  }
   await recordAudit(c.env.DB, logger, {
     action: "team.member.added",
     actorType: "user",
