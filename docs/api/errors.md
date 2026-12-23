@@ -59,8 +59,11 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   left. Back off on `429` and honour `Retry-After` rather than pacing against
   a remaining count
 - `INVALID_BODY` — `400`; an endpoint that takes a JSON body got one that is
-  empty, is not valid JSON, or (where the endpoint reads fields from an object)
-  is `null`, an array, a string, a number or a boolean. The message says which
+  empty or is not valid JSON. Most endpoints that read fields from an object
+  answer the same for a body that is `null`, an array, a string, a number or a
+  boolean; a few (merge freeze, org default policy, the mirror settings, API
+  token creation) answer that case with their own `400`, and the workspace
+  remote credential reads a non-object body as no options. The message says which
   and never repeats what was sent. Authentication and access checks run first,
   so a caller who may not use the endpoint still gets its `401`, `403` or
   `404`. Endpoints whose body is optional, such as creating a workspace or
