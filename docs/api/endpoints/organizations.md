@@ -38,7 +38,8 @@ shapes, and [Authentication](../authentication.md) for the SCIM token class.
   `requireSsoForVerifiedDomains`) may be sent alone.
 
 With `requireSecondFactor` on, a member's browser session reaches this org's
-projects and `/api/orgs/:slug/` endpoints only if it passed a passkey check or
+projects, `/api/orgs/:slug/` endpoints and the org's pages under
+`/orgs/:slug/` only if it passed a passkey check or
 signed in through this org's own SSO. Otherwise those requests return
 `403 SECOND_FACTOR_REQUIRED`. The policy never affects members' personal
 projects, other orgs, or account settings. See

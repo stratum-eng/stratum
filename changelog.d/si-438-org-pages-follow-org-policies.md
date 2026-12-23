@@ -1,0 +1,2 @@
+### Security
+- **An organization's own pages follow its sign-in and network policies.** The members, teams, invites, settings, activity and usage pages under `/orgs/{slug}/`, and the forms on them, now apply the organization's "require a second factor" policy and IP allowlist the same way its `/api/orgs/{slug}/` endpoints do. A member can still read the policy and leave the organization from any session and network.

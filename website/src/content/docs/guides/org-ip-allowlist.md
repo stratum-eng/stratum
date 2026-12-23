@@ -59,6 +59,8 @@ The allowlist applies **only to that organization's own resources**:
   workspaces, and git clone and push
 - its org endpoints under `/api/orgs/{slug}/`: details, members, teams, SSO
   configuration, the security policy, and the audit log
+- the org's own pages under `/orgs/{slug}/` (members, teams, invites, settings,
+  activity and usage) and the forms on them
 - creating a project in the org, or importing one into it
 - linking a GitHub App installation to the org, and unlinking or moving an
   installation the org holds
