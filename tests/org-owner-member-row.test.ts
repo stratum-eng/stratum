@@ -311,6 +311,27 @@ describe("an owner with no member row", () => {
     expect(await res.json()).toMatchObject({ joined: true, org: "acme" });
   });
 
+  it("keeps their org-bound tokens when a removal finds no member row to remove", async () => {
+    const bound = await createApiToken(db, logger, {
+      userId: "usr_owner",
+      name: "t-owner-bound",
+      scope: "read_write",
+      binding: { kind: "org", orgId },
+    });
+    if (!bound.success) throw bound.error;
+    const removed = await removeOrgMember(db, logger, orgId, "usr_owner", {
+      actorType: "user",
+      actorId: "usr_member",
+      detail: { reason: "test" },
+    });
+    if (!removed.success) throw removed.error;
+    expect(removed.data.revokedTokenIds).toEqual([]);
+    const row = raw
+      .prepare("SELECT revoked_at FROM api_tokens WHERE name = 't-owner-bound'")
+      .get() as { revoked_at: string | null };
+    expect(row.revoked_at).toBeNull();
+  });
+
   it("keeps their open invites when a removal finds no member row to remove", async () => {
     raw
       .prepare(

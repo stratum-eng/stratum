@@ -353,6 +353,9 @@ export async function revokeApiToken(
  * nothing. Answers the ids it revoked (`RETURNING id`), read back with
  * {@link revokedTokenIds}.
  *
+ * The org's owner is never taken out of it, so their tokens are never revoked
+ * here, even when they have no member row (SI-436).
+ *
  * Only tokens bound to that org: unbound tokens, tokens bound to another org
  * or to a project, agents and OAuth grants are left alone. Revoked the same
  * way as `revokeApiToken` (a soft revoke: `revoked_at` is set and the row is
@@ -371,9 +374,10 @@ export function revokeOrgBoundTokensOfNonMemberStatement(
         WHERE user_id = ? AND purpose = 'api' AND revoked_at IS NULL
           AND binding_kind = 'org' AND binding_id = ?
           AND NOT EXISTS (SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM orgs WHERE id = ? AND owner_id = ?)
         RETURNING id`,
     )
-    .bind(now.toISOString(), userId, orgId, orgId, userId);
+    .bind(now.toISOString(), userId, orgId, orgId, userId, orgId, userId);
 }
 
 /** The ids {@link revokeOrgBoundTokensOfNonMemberStatement} returned, sorted. */
