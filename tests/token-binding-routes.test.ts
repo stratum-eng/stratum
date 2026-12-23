@@ -968,6 +968,10 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "GET /api/projects/:namespace/:slug/merge-freeze",
   "POST /api/projects/:namespace/:slug/merge-freeze",
   "PUT /api/projects/:namespace/:slug/merge-freeze",
+  // Who could approve (SI-445): isProjectAdmin with the request's binding, so
+  // a token bound elsewhere gets the missing project's 404
+  // (tests/project-approvers.test.ts).
+  "GET /api/projects/:namespace/:slug/approvers",
 ];
 
 describe("the route table", () => {

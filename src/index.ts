@@ -78,6 +78,7 @@ import { passkeysRouter } from "./routes/passkeys";
 import { policyCheckRouter } from "./routes/policy-check";
 import { posthogProxyRouter } from "./routes/posthog-proxy";
 import { prFeedbackRouter } from "./routes/pr-feedback";
+import { projectApproversRouter } from "./routes/project-approvers";
 import { projectsRouter } from "./routes/projects";
 import { restoreRouter } from "./routes/restore";
 import { resyncRouter } from "./routes/resync";
@@ -354,6 +355,8 @@ app.route("/api/projects", workspaceCleanupSettingsRouter);
 // A project's merge freeze (SI-293), ahead of projectsRouter too. Deliberately
 // NOT mounted in the MCP dispatcher: lifting it is a person's act.
 app.route("/api/projects", mergeFreezeRouter);
+// Who could approve a change today (SI-445): admins only.
+app.route("/api/projects", projectApproversRouter);
 app.route("/api/projects", projectsRouter);
 // The CI executor's signed report on a pipeline deployment (#416). Its own
 // prefix, like /api/checks: it is outside the surfaces a project- or org-bound

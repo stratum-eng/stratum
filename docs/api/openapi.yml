@@ -1635,6 +1635,46 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/projects/{namespace}/{slug}/approvers:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    get:
+      operationId: getProjectApprovers
+      tags: [projects]
+      summary: Who could approve a change in the project today (project admins)
+      description: >-
+        The people with write access to the project or more (its owner, the
+        owning org's owner and admins, and members on a team with write), and
+        whether each meets the org's sign-in rules for the change page, where
+        approvals are given: a passkey or a sign-in through the org's single
+        sign-on where the org requires a second factor. Accounts that are
+        disabled or being deleted are left out; agents can't approve and are
+        never listed. The org's IP allowlist depends on where a person signs
+        in from, so it is reported as a rule, not judged per person. People
+        are named by username, never by address. Project admins only, since it
+        says who has a passkey: a member who can see the project gets `403`,
+        anyone else `404`, and an agent or a caller with no credential `401`.
+        The org's second-factor policy and IP allowlist apply to the caller.
+        Read by the cutover preflight's "Second maintainer" box (SI-445).
+      responses:
+        "200":
+          description: The people who could approve, and the org's rules
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [approvers]
+                properties:
+                  approvers:
+                    $ref: "#/components/schemas/ProjectApprovers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/projects/{namespace}/{slug}/resync:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -11047,6 +11087,35 @@ components:
         kvUnreadable: { type: boolean, description: KV could not be read; the overrides may be incomplete }
         writable: { type: boolean }
         overridesEditable: { type: boolean, description: Per-org and per-project overrides can be set here (KV provider only) }
+    ProjectApprovers:
+      type: object
+      required: [rules, people]
+      properties:
+        rules:
+          type: object
+          description: The owning org's sign-in rules; all false for a personal project.
+          required: [requireSecondFactor, requireSso, ipAllowlist]
+          properties:
+            requireSecondFactor: { type: boolean, description: Every session needs a passkey or the org's single sign-on }
+            requireSso: { type: boolean, description: Accounts on the org's verified domains must sign in through its identity provider }
+            ipAllowlist: { type: boolean, description: The org limits the networks it may be reached from }
+        people:
+          type: array
+          items:
+            type: object
+            required: [username, access, self, kind, meetsSignInRules, secondFactor, singleSignOn, missing]
+            properties:
+              username: { type: string }
+              access: { type: string, enum: [admin, write] }
+              self: { type: boolean, description: The caller }
+              kind: { type: string, enum: [person] }
+              meetsSignInRules: { type: boolean, description: Can sign in to the change page under the org's rules today }
+              secondFactor: { type: string, enum: [passkey, single sign-on, none] }
+              singleSignOn: { type: boolean, description: Their own address is on one of the org's active, verified SSO domains }
+              missing:
+                type: array
+                items: { type: string }
+                description: What they lack, in words; empty when meetsSignInRules is true
     MergeFreeze:
       type: object
       required: [frozen, reason, frozenBy, frozenAt]

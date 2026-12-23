@@ -75,6 +75,99 @@ const RUNBOOK_FIXTURE = [
   "## Gaps found while writing this",
   "",
 ].join("\n");
+const BREAK_GLASS_PATH = "docs/runbooks/break-glass-self-hosting.md";
+// The break-glass runbook as a fixture (SI-445): a status line until the first
+// rehearsal, then its rehearsal log table.
+const BREAK_GLASS_HEADER = [
+  "| Date | Operator | Project | Fix commit | Result | Notes / issue |",
+  "| --- | --- | --- | --- | --- | --- |",
+].join("\n");
+const BREAK_GLASS_STATUS =
+  "> **Status: not yet rehearsed.** The [rehearsal log](#rehearsal-log) is empty.";
+const BREAK_GLASS_ROW =
+  "| 2026-12-19 | jordan | @scratch/break-glass | 0123abcd | Pass | step 2 wording fixed |";
+function breakGlassRunbook(options: { status: boolean; rows: string[] }): string {
+  return [
+    "# Break-glass: when Stratum can't fix itself",
+    "",
+    ...(options.status ? [BREAK_GLASS_STATUS, ""] : []),
+    "## Rehearsal log",
+    "",
+    "Add a row for each rehearsal.",
+    "",
+    BREAK_GLASS_HEADER,
+    ...options.rows,
+    "",
+  ].join("\n");
+}
+/** The clock the checks read: Dec 23, 2026, noon UTC. */
+const NOW = Date.parse("2026-12-23T12:00:00.000Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DRILL_PATH = "/api/admin/restore/drill";
+/** A drill reply with one pass `daysAgo` days before NOW. */
+function drillReply(daysAgo: number | null, status = "passed", runsHere = true): Answer {
+  const passes =
+    daysAgo === null
+      ? []
+      : [
+          {
+            date: new Date(NOW - daysAgo * DAY_MS).toISOString(),
+            runTs: "2026-12-21T04:00:00.000Z",
+            status,
+            repos: [
+              {
+                projectId: "restore-drill-fixture",
+                path: "stratum.restore-drill-fixture",
+                fixture: true,
+                outcome: "verified",
+                verificationOk: true,
+                refsChecked: 4,
+                mismatches: 0,
+              },
+            ],
+            pinnedMissing: [],
+          },
+        ];
+  return [200, { drill: { runsHere, schedule: "Mondays", passes } }];
+}
+interface Person {
+  username: string;
+  access?: "admin" | "write";
+  self?: boolean;
+  kind?: string;
+  meetsSignInRules?: boolean;
+  secondFactor?: string;
+  missing?: string[];
+}
+/** The project's approvers reply (SI-445), with the org's rules. */
+function approversReply(
+  people: Person[],
+  rules: Record<string, boolean> = {
+    requireSecondFactor: true,
+    requireSso: false,
+    ipAllowlist: false,
+  },
+): Answer {
+  return [
+    200,
+    {
+      approvers: {
+        rules,
+        people: people.map((person) => ({
+          access: "write",
+          self: false,
+          kind: "person",
+          meetsSignInRules: true,
+          secondFactor: "passkey",
+          missing: [],
+          ...person,
+        })),
+      },
+    },
+  ];
+}
+const OPERATOR: Person = { username: "jordan", access: "admin", self: true };
+const MAINTAINER: Person = { username: "sam", access: "write" };
 
 // ---------------------------------------------------------------------------
 // A fake GitHub and Stratum
@@ -259,10 +352,13 @@ function world(target: Target): World {
       ],
       [`${project}/merge-freeze`]: [200, { frozen: false, reason: null, frozenBy: null }],
       [`${project}/mirror`]: [200, { mirror: null }],
+      [`${project}/approvers`]: approversReply([OPERATOR, MAINTAINER]),
+      [DRILL_PATH]: drillReply(3),
     },
     files: {
       ".stratum/policy.yaml": POLICY,
       [RUNBOOK_PATH]: RUNBOOK_FIXTURE,
+      [BREAK_GLASS_PATH]: breakGlassRunbook({ status: false, rows: [BREAK_GLASS_ROW] }),
       ...Object.fromEntries(WORKFLOW_FILES.map((path) => [path, workingFile(path)])),
     },
     workflowFiles: [...WORKFLOW_FILES],
@@ -300,6 +396,7 @@ function deps(w: World, calls: Calls, extra: Partial<CheckDeps> = {}): CheckDeps
     readWorkingFile: (path) => w.files[path],
     listWorkflowFiles: () => w.workflowFiles,
     token: TOKEN,
+    now: () => NOW,
     ...extra,
   };
 }
@@ -1215,6 +1312,197 @@ describe("preflight", () => {
     ];
     const { report } = await run("preflight", target, w);
     expect(failures(report)).toContain("Deploy to Production job: concluded skipped");
+  });
+});
+
+describe("preflight: second maintainer, restore drill and break-glass rehearsal (SI-445)", () => {
+  const result = (report: CheckReport, check: string) =>
+    report.results.find((r) => r.check === check);
+  const approversPath = (target: Target) =>
+    `/api/projects/${target.namespace}/${target.slug}/approvers`;
+
+  it("passes a second maintainer who meets the org's sign-in rules, by username", async () => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const { report, calls } = await run("preflight", target, world(target));
+      expect(result(report, "Second maintainer")).toMatchObject({
+        status: "pass",
+        detail: expect.stringContaining("@sam"),
+        source: "Who must be present",
+      });
+      expect(result(report, "Second maintainer")?.detail).not.toContain("@jordan");
+      // Read from the instance being checked, with the token, by GET only.
+      const read = calls.fetch.find((call) => call.url.endsWith(approversPath(target)));
+      expect(read).toMatchObject({ method: "GET", auth: `Bearer ${TOKEN}` });
+      expect(read?.url.startsWith(target.stratumUrl)).toBe(true);
+    }
+  });
+
+  it("names every maintainer who can approve, and the org's network rule", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    w.stratum[approversPath(target)] = approversReply(
+      [OPERATOR, MAINTAINER, { username: "ana", access: "admin", secondFactor: "single sign-on" }],
+      { requireSecondFactor: true, requireSso: true, ipAllowlist: true },
+    );
+    const { report } = await run("preflight", target, w);
+    const line = result(report, "Second maintainer");
+    expect(line?.status).toBe("pass");
+    expect(line?.detail).toMatch(/@sam/);
+    expect(line?.detail).toMatch(/@ana/);
+    expect(line?.detail).toMatch(/allowed networks/);
+  });
+
+  type Case = [string, Answer, RegExp];
+  const failing: Case[] = [
+    ["only the operator", approversReply([OPERATOR]), /no one but you \(@jordan\)/],
+    [
+      "only an agent",
+      approversReply([OPERATOR, { username: "release-bot", kind: "agent" }]),
+      /no one but you \(@jordan\).*an agent cannot approve: @release-bot/,
+    ],
+    [
+      "a maintainer without the second factor the org requires",
+      approversReply([
+        OPERATOR,
+        {
+          username: "sam",
+          meetsSignInRules: false,
+          secondFactor: "none",
+          missing: ["a passkey (the org requires a second factor)"],
+        },
+      ]),
+      /@sam lacks a passkey \(the org requires a second factor\)/,
+    ],
+    [
+      "a maintainer the reply does not say meets the rules",
+      approversReply([OPERATOR, { username: "sam", meetsSignInRules: undefined }]),
+      /@sam lacks/,
+    ],
+    [
+      "an unreadable list",
+      [403, { code: "FORBIDDEN", message: "Project access denied" }],
+      /could not read the project's maintainers: HTTP 403/,
+    ],
+  ];
+  it.each(failing)("fails with %s", async (_name, answer, message) => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const w = world(target);
+      w.stratum[approversPath(target)] = answer;
+      const { report } = await run("preflight", target, w);
+      expect(result(report, "Second maintainer")).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("passes production's restore drill box on a pass 3 days old, with its date", async () => {
+    const target = productionTarget();
+    const { report, calls } = await run("preflight", target, world(target));
+    expect(result(report, "Restore drill")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining("2026-12-20"),
+    });
+    const read = calls.fetch.find((call) => call.url === `${PRODUCTION_URL}${DRILL_PATH}`);
+    expect(read).toMatchObject({ method: "GET", auth: `Bearer ${TOKEN}` });
+  });
+
+  it("fails production's restore drill box on a pass 20 days old, or none", async () => {
+    const target = productionTarget();
+    const cases: Array<[Answer, RegExp]> = [
+      [drillReply(20), /last pass 2026-12-03/],
+      [drillReply(2, "failed"), /last pass none/],
+      [drillReply(null), /last pass none/],
+    ];
+    for (const [answer, message] of cases) {
+      const w = world(target);
+      w.stratum[DRILL_PATH] = answer;
+      const { report } = await run("preflight", target, w);
+      expect(result(report, "Restore drill")).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("leaves the drill box by hand where it can't be read, never a pass", async () => {
+    const target = productionTarget();
+    const cases: Array<[Answer, RegExp]> = [
+      // Drills run on staging only: production keeps none.
+      [drillReply(null, "passed", false), /drills run on staging only/],
+      [[403, { error: "Administrator access required" }], /HTTP 403/],
+    ];
+    for (const [answer, message] of cases) {
+      const w = world(target);
+      w.stratum[DRILL_PATH] = answer;
+      const { report } = await run("preflight", target, w);
+      expect(result(report, "Restore drill")).toMatchObject({
+        status: "by hand",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("keeps the drill box informational in a dry run", async () => {
+    const target = stagingTarget();
+    const recent = await run("preflight", target, world(target));
+    expect(result(recent.report, "Restore drill")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining("2026-12-20"),
+    });
+    const w = world(target);
+    w.stratum[DRILL_PATH] = drillReply(20);
+    const { report } = await run("preflight", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(result(report, "Restore drill")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/last pass 2026-12-03/),
+    });
+  });
+
+  it("passes the break-glass box on a rehearsal row, and fails an empty log", async () => {
+    const target = productionTarget();
+    const { report } = await run("preflight", target, world(target));
+    expect(result(report, "Break-glass rehearsal")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining("2026-12-19"),
+    });
+    const cases: Array<[string | undefined, RegExp]> = [
+      [breakGlassRunbook({ status: true, rows: [] }), /no row in its rehearsal log/],
+      [breakGlassRunbook({ status: false, rows: [] }), /no row in its rehearsal log/],
+      [
+        breakGlassRunbook({ status: true, rows: [BREAK_GLASS_ROW] }),
+        /still says it is not yet rehearsed/,
+      ],
+      [undefined, /no docs\/runbooks\/break-glass-self-hosting\.md/],
+    ];
+    for (const [file, message] of cases) {
+      const w = world(target);
+      w.files[BREAK_GLASS_PATH] = file;
+      const { report: failed } = await run("preflight", target, w);
+      expect(result(failed, "Break-glass rehearsal")).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("keeps the break-glass box informational in a dry run", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    w.files[BREAK_GLASS_PATH] = breakGlassRunbook({ status: true, rows: [] });
+    const { report } = await run("preflight", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(result(report, "Break-glass rehearsal")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/no row in its rehearsal log/),
+    });
+  });
+
+  it("reads this checkout's real break-glass runbook", async () => {
+    const text = workingFile(BREAK_GLASS_PATH) as string;
+    expect(text).toContain("## Rehearsal log");
+    expect(text).toContain("| Date | Operator | Project | Fix commit | Result | Notes / issue |");
   });
 });
 

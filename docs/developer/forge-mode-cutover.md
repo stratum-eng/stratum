@@ -67,7 +67,7 @@ Also ready before the day, found while writing this runbook:
 ### Who must be present
 
 - **Jordan.** Step 0 needs his signed-in promote (it edits `.stratum/`) and a merge on GitHub. Steps 1, 4 and 6 need admin on the GitHub repository, and steps 1, 2, 5 and 7 need an admin of the `@stratum/stratum` project in Stratum (step 1 freezes merges there and step 7 lifts the freeze). Jordan is both.
-- **A second maintainer with write access to the project.** The first change merged in step 7 needs an approval from someone other than its author: the author's own approval does not count toward `merge.requiredApprovals`.
+- **A second maintainer with write access to the project.** The first change merged in step 7 needs an approval from someone other than its author: the author's own approval does not count toward `merge.requiredApprovals`. They approve on the change page, so they must pass the organization's sign-in rules there (a passkey where it requires a second factor, its single sign-on where it requires that, from an allowed network). `preflight` names who can.
 
 ### After the switch
 
@@ -209,6 +209,31 @@ For production add `--production`. For step 7 add `--change <change id>`.
   it on a line of its own with its two deploy jobs, since that is the run the
   deploy box counts. That line is `pass` or `by hand`, never `fail`: production's
   CI doesn't block the dry run, and the production `preflight` fails on it.
+- `preflight` reads three boxes it once left to you (SI-445):
+  - **Second maintainer.** It reads the project's
+    [approvers](../api/endpoints/projects.md#who-could-approve-a-change),
+    which only the project's admins can read: the people with write access or more, and whether each
+    meets the organization's sign-in rules for the change page today. It passes
+    when someone other than the token's own user, a person and not an agent,
+    can sign in there: with a passkey or the organization's single sign-on
+    where it requires a second factor, through its identity provider where it
+    requires single sign-on. It names them by username. Otherwise it fails and
+    says what is missing: no one else with write access, or who lacks a
+    passkey. The organization's IP allowlist depends on where the approver
+    signs in from, so the line only reminds you of it.
+  - **Restore drill** (SI-165). It reads `GET /api/admin/restore/drill`
+    (instance admins only) and passes on a drill with status `passed` in the
+    last 14 days, with its date; otherwise it fails with the last pass's date
+    or `none`. The weekly drill runs on staging only, so production keeps no
+    passes: there the line is `by hand` and points to the dry run's line,
+    which reads staging's. Whether `@stratum/stratum` is in production's
+    `BACKUP_PINNED_PROJECTS` stays by hand.
+  - **Break-glass rehearsal** (SI-164). It reads your checkout's
+    `docs/runbooks/break-glass-self-hosting.md` and passes when its rehearsal
+    log has a row and its "not yet rehearsed" status line is gone.
+
+  In a dry run the restore drill and break-glass boxes are production's, so
+  those two lines are `pass` or `by hand`, never `fail`, like the deploy box.
 - Steps 1 and 4 read which rulesets put the `update` rule on `main` (GitHub
   names each rule's `ruleset_id`). If one other than Protect Main carries it,
   its bypass list is checked the same way as Protect Main's: empty and
@@ -223,8 +248,8 @@ For production add `--production`. For step 7 add `--change <change id>`.
   branch still there fails.
 
 What it does not check, and prints as `by hand`: the boxes only a person can
-tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
-second maintainer), the App id against the App's settings page, the
+tick (the go-ahead, SI-170, the pinned backup project, SI-166, dependency
+updates), the App id against the App's settings page, the
 break-glass runbook's section for our mirror, `stratum policy check` (step 3), the saved
 files from step 1, and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
