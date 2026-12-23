@@ -287,7 +287,8 @@ describe("Join", () => {
       cookie: cookies.eve,
     });
     env.DB = real;
-    expect(res.status).toBe(500);
+    // The org's IP allowlist check reads the org first and fails closed (503).
+    expect(res.status).toBe(503);
     const stored = await getOrgInvite(env.DB, sent.id);
     expect(stored && orgInviteState(stored)).toBe("open");
   });

@@ -139,6 +139,8 @@ The policy applies **only to that organization's own resources**:
 - its projects (code, changes, reviews, issues, deployments)
 - its organization endpoints under `/api/orgs/{slug}/` (details, members, teams,
   SSO, and changing the policy)
+- the organization's own pages under `/orgs/{slug}/` (members, teams, invites,
+  settings, activity and usage) and the forms on them
 
 Your personal projects, other organizations, account settings, and sign-out are
 never affected. An organization can add you as a member without your consent,

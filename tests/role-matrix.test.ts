@@ -40,7 +40,17 @@
  *
  * The test reads the route table from the app itself, so a new write route
  * under these paths fails until it has a row here.
+ *
+ * Page forms (SI-438). `FORM_MATRIX` has a row for each API route a page's
+ * `<form method="post">` posts to, called the way a browser submits it (the
+ * person's session, a same-origin Origin, a form body, `Accept: text/html`).
+ * Its routes are read from the forms in src/, and every write route outside
+ * `/api/` from the router, so a new form without a row fails. For every form
+ * route, a session POST with no same-origin Origin or Referer, or a foreign
+ * one, must be refused with 403 and change nothing; and each page form must
+ * let in the same people as the API route that changes the same thing.
  */
+import { readdirSync, readFileSync } from "node:fs";
 import type { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -299,6 +309,173 @@ const EXCLUDED: Record<string, string> = {
 const KNOWN_GAPS: Record<string, string> = {};
 
 // ---------------------------------------------------------------------------
+// Page forms (SI-438)
+// ---------------------------------------------------------------------------
+
+/**
+ * The API write routes a page's `<form method="post">` posts to: the project
+ * settings page (mirror, merge freeze, workspace cleanup, resync, GitHub issue
+ * import, deploy secrets, move, delete), the webhooks, sync and issues pages,
+ * the import progress card and the change page. Each is called the way a
+ * browser submits the form: the person's session cookie, a same-origin
+ * `Origin`, a form-encoded body and `Accept: text/html`, so a refusal comes
+ * back as the error page with the route's status. The token callers (agent,
+ * otherOrg, and the deactivated user's token) send their token as on the API
+ * rows. Same table format as `MATRIX`; the form routes under `/orgs/:slug` are
+ * rows of `MATRIX` itself.
+ */
+// biome-ignore format: one row per route, a column per caller
+const FORM_MATRIX: Row[] = [
+  // route                                                                  allows         owner admin writer reader outsider removed agent otherOrg signedOut
+  // The project settings page.
+  ["POST /api/projects/:namespace/:slug/mirror",                            "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/mirror/delete",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/mirror/resume",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/merge-freeze",                      "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401, { fields: { frozen: "true" } }],
+  ["POST /api/projects/:namespace/:slug/resync",                            "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/workspace-cleanup",                 "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/issues/import/github",              "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/secrets",                           "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401, { fields: { name: "BAR", value: "baz" } }],
+  ["POST /api/projects/:namespace/:slug/secrets/:name/delete",              "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/delete",                            "admin",       ok,   ok,   403,   404,   404,     404,    403,  404,     404],
+  ["POST /api/projects/:namespace/:slug/move",                              "nobody",      404,  404,  404,   404,   404,     404,    401,  404,     401],
+  // The sync page and the repository page's sync button.
+  ["POST /api/projects/:namespace/:slug/sync",                              "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/sync/settings",                     "admin",       ok,   ok,   403,   404,   404,     404,    401,  404,     401],
+  // The webhooks page.
+  ["POST /api/projects/:namespace/:slug/webhooks",                          "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401, { fields: { url: "https://hooks.example.com/other" } }],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/toggle",               "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/resume",               "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/regenerate-secret",    "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  ["POST /api/projects/:namespace/:slug/webhooks/:id/delete",               "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],
+  // The import progress card.
+  ["POST /api/projects/:namespace/:slug/import/retry",                      "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/import/delete",                     "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/projects/:namespace/:slug/import/cancel",                     "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  // The issues page.
+  ["POST /api/projects/:namespace/:slug/issues",                            "read+agent",  ok,   ok,   ok,    ok,    404,     404,    ok,   404,     401, { fields: { title: "From the page" } }],
+  ["POST /api/projects/:namespace/:slug/issues/:number/comments",           "read+agent",  ok,   ok,   ok,    ok,    404,     404,    ok,   404,     401, { fields: { body: "From the page" } }],
+  ["POST /api/projects/:namespace/:slug/issues/:number/close",              "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  // The change page.
+  ["POST /api/changes/:id/merge",                                           "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/changes/:id/reject",                                          "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/changes/:id/import",                                          "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/changes/:id/evaluate",                                        "write",       ok,   ok,   ok,    403,   403,     403,    403,  404,     401],
+  ["POST /api/changes/:id/github-pr",                                       "write+agent", ok,   ok,   ok,    403,   403,     403,    ok,   404,     401],
+  ["POST /api/changes/:id/github-pr/ready",                                 "write",       ok,   ok,   ok,    403,   403,     403,    401,  403,     401],
+  ["POST /api/changes/:id/checks/:checkId/rerun",                           "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401],
+  ["POST /api/changes/:id/reviews",                                         "write",       ok,   ok,   ok,    403,   403,     403,    401,  404,     401, { fields: { verdict: "approve" } }],
+  ["POST /api/changes/:id/comments",                                        "read+agent",  ok,   ok,   ok,    ok,    404,     404,    ok,   404,     401, { fields: { body: "From the page" } }],
+  ["POST /api/changes/:id/comments/:commentId/resolve",                     "write+agent", ok,   ok,   ok,    403,   404,     404,    ok,   404,     401],
+  ["POST /api/changes/:id/comments/:commentId/unresolve",                   "write+agent", ok,   ok,   ok,    403,   404,     404,    ok,   404,     401],
+  ["POST /api/changes/:id/review-findings/:findingKey/feedback",            "write+agent", ok,   ok,   ok,    403,   404,     404,    ok,   404,     401, { fields: { verdict: "useful" } }],
+];
+
+/** Cells of `FORM_MATRIX` that wait on a fix, keyed as `KNOWN_GAPS`. None today. */
+const FORM_KNOWN_GAPS: Record<string, string> = {};
+
+/**
+ * Write routes outside `/api/` with no row, each with its reason. Every other
+ * one is a page form under `/orgs/:slug` and has a row in `MATRIX`.
+ */
+const PAGE_EXCLUDED: Record<string, string> = {
+  "POST /auth/logout": "Signing in and out: no org or project",
+  "POST /auth/email/send-signup": "Signing in and out: no org or project",
+  "POST /auth/email/send-login": "Signing in and out: no org or project",
+  "POST /auth/email/send": "Signing in and out: no org or project",
+  "POST /auth/email/verify": "Signing in and out: no org or project",
+  "POST /auth/signup/complete": "Signing in and out: no org or project",
+  "POST /auth/sessions/refresh": "The caller's own sessions",
+  "DELETE /auth/sessions/all": "The caller's own sessions",
+  "DELETE /auth/sessions/:id": "The caller's own sessions",
+  "POST /auth/2fa/options": "Signing in and out: no org or project",
+  "POST /auth/2fa/verify": "Signing in and out: no org or project",
+  "POST /auth/2fa/recovery": "Signing in and out: no org or project",
+  "POST /scim/v2/Users": "SCIM: the org's SCIM token only, tested in its own suite",
+  "PUT /scim/v2/Users/:id": "SCIM: the org's SCIM token only, tested in its own suite",
+  "PATCH /scim/v2/Users/:id": "SCIM: the org's SCIM token only, tested in its own suite",
+  "DELETE /scim/v2/Users/:id": "SCIM: the org's SCIM token only, tested in its own suite",
+  "POST /github/app/authorize": "The caller's own GitHub connection",
+  "POST /github/app/connect": "The caller's own GitHub connection",
+  "POST /github/app/disconnect": "The caller's own GitHub connection",
+  "POST /oauth/register": "The MCP OAuth server: the caller's own grants",
+  "POST /oauth/authorize": "The MCP OAuth server: the caller's own grants",
+  "POST /oauth/token": "The MCP OAuth server: the caller's own grants",
+  "POST /oauth/revoke": "The MCP OAuth server: the caller's own grants",
+  "POST /mcp": "The MCP endpoint: its tools call the API routes in MATRIX",
+  "DELETE /mcp": "The MCP endpoint: its tools call the API routes in MATRIX",
+  "POST /csp-report": "Writes a log line only",
+  "POST /:namespace/:slug/git-upload-pack": "Git over HTTP: token auth, tested in its own suite",
+  "POST /:namespace/:slug/git-receive-pack": "Git over HTTP: token auth, tested in its own suite",
+  "POST /:namespace/:slug/workspaces/:workspace/git-upload-pack":
+    "Git over HTTP: token auth, tested in its own suite",
+  "POST /:namespace/:slug/workspaces/:workspace/git-receive-pack":
+    "Git over HTTP: token auth, tested in its own suite",
+  "POST /admin/invites": "The instance admin's pages: no org or project",
+  "POST /admin/invites/:id/withdraw": "The instance admin's pages: no org or project",
+  "POST /admin/invites/:id/resend": "The instance admin's pages: no org or project",
+  "POST /admin/flags/:name": "The instance admin's pages: no org or project",
+  "POST /settings/security/passkeys/:id/rename": "The caller's own account settings",
+  "POST /settings/security/passkeys/:id/delete": "The caller's own account settings",
+  "POST /settings/security/recovery-codes": "The caller's own account settings",
+  "POST /settings/terms/accept": "The caller's own account settings",
+  "POST /notifications/unsubscribe": "A signed link for one person's email",
+  "POST /settings/account": "The caller's own account settings",
+  "POST /settings/username": "The caller's own account settings",
+  "POST /settings/tokens": "The caller's own account settings",
+  "POST /settings/tokens/:id/revoke": "The caller's own account settings",
+  "POST /settings/connections/:id/revoke": "The caller's own account settings",
+  "POST /settings/legacy-token/disable": "The caller's own account settings",
+  "POST /settings/telemetry": "The caller's own account settings",
+  "POST /settings/notifications": "The caller's own account settings",
+  "POST /settings/rotate-token": "The caller's own account settings",
+  "POST /settings/agents": "The caller's own account settings",
+  "POST /settings/agents/:id/delete": "The caller's own account settings",
+};
+
+/** API routes a page form posts to that have no row in `FORM_MATRIX`, each with its reason. */
+const FORM_EXCLUDED: Record<string, string> = {
+  "POST /api/projects":
+    "Its org comes from the body; checked by the test after the matrix in this file",
+  "POST /api/orgs": "Creates an org, so there is no org yet to hold a role in",
+  "POST /api/users/me/delete": "The caller's own account",
+  "POST /api/github/installations/:id/link": "The caller's own GitHub App installations",
+  "POST /api/github/installations/:id/unlink": "The caller's own GitHub App installations",
+  "POST /api/deployments/:id/approve":
+    "Outside the API matrix's paths (SI-427); routes-deployments.test.ts covers who may",
+  "POST /api/deployments/:id/retry":
+    "Outside the API matrix's paths (SI-427); routes-deployments.test.ts covers who may",
+  "POST /api/deployments/:id/rollback":
+    "Outside the API matrix's paths (SI-427); routes-deployments.test.ts covers who may",
+};
+
+/**
+ * The API route each org page form changes the same thing as. The page must
+ * let in the same people as that route.
+ */
+const PAGE_TO_API: Record<string, string> = {
+  "POST /orgs/:slug/members/add": "POST /api/orgs/:slug/members",
+  "POST /orgs/:slug/members/:uid/role": "PATCH /api/orgs/:slug/members/:uid",
+  "POST /orgs/:slug/teams": "POST /api/orgs/:slug/teams",
+  "POST /orgs/:slug/teams/:id/delete": "DELETE /api/orgs/:slug/teams/:id",
+  "POST /orgs/:slug/teams/:id/members": "POST /api/orgs/:slug/teams/:id/members",
+  "POST /orgs/:slug/teams/:id/members/:uid/remove": "DELETE /api/orgs/:slug/teams/:id/members/:uid",
+  "POST /orgs/:slug/invites": "POST /api/orgs/:slug/invites",
+  "POST /orgs/:slug/invites/:id/resend": "POST /api/orgs/:slug/invites/:id/resend",
+  "POST /orgs/:slug/invites/:id/renew": "POST /api/orgs/:slug/invites/:id/renew",
+  "POST /orgs/:slug/invites/:id/withdraw": "DELETE /api/orgs/:slug/invites/:id",
+  "POST /orgs/:slug/invites/:id/join": "POST /api/orgs/:slug/invites/accept",
+  // The API has no decline; the invitee alone may answer an invite either way.
+  "POST /orgs/:slug/invites/:id/decline": "POST /api/orgs/:slug/invites/accept",
+  "POST /orgs/:slug/settings/default-policy": "PUT /api/orgs/:slug/default-policy",
+  "POST /orgs/:slug/settings/sso-required": "PUT /api/orgs/:slug/security",
+  "POST /orgs/:slug/settings/token-lifetime": "PUT /api/orgs/:slug/security",
+};
+
+/** The people columns: who submits a form with a browser session, or nothing. */
+const PEOPLE: Column[] = ["owner", "admin", "writer", "reader", "outsider", "removed", "signedOut"];
+
+// ---------------------------------------------------------------------------
 // Fixture: built once, then copied back before every call.
 // ---------------------------------------------------------------------------
 
@@ -369,17 +546,24 @@ function reset(): void {
 /**
  * Everything a route could write, as one string: every D1 table and every KV
  * entry. Left out: the audit row a refused credential leaves (`auth.failed`),
- * a token's last-used time, and the rate limiter's counters.
+ * the sampled record of a request an org's IP allowlist refused
+ * (`org.ip_access_denied` and its `ip-deny-audit:` marker), a token's
+ * last-used time, and the rate limiter's counters.
  */
+const REFUSAL_AUDITS = ["auth.failed", "org.ip_access_denied"];
+
 function snapshot(): string {
   const parts: string[] = [];
   for (const table of tableNames()) {
     let rows = raw.prepare(`SELECT * FROM "${table}"`).all() as Record<string, unknown>[];
-    if (table === "audit_log") rows = rows.filter((row) => row.action !== "auth.failed");
+    if (table === "audit_log")
+      rows = rows.filter((row) => !REFUSAL_AUDITS.includes(String(row.action)));
     if (table === "api_tokens") rows = rows.map(({ last_used_at: _lastUsed, ...row }) => row);
     parts.push(`${table} ${JSON.stringify(rows)}`);
   }
-  const entries = [...kv.store.entries()].filter(([key]) => !key.startsWith("ratelimit:")).sort();
+  const entries = [...kv.store.entries()]
+    .filter(([key]) => !key.startsWith("ratelimit:") && !key.startsWith("ip-deny-audit:"))
+    .sort();
   parts.push(`kv ${JSON.stringify(entries)}`);
   return parts.join("\n");
 }
@@ -584,9 +768,12 @@ async function call(
   who: Who,
   method: string,
   path: string,
-  options: RowOptions & { page?: boolean },
+  options: RowOptions & { page?: boolean; origin?: string | null },
 ): Promise<Response> {
-  const headers: Record<string, string> = { Origin: "http://localhost" };
+  // A browser sends its own origin on a form post; `origin: null` sends none
+  // (and no Referer), as a forged or stripped request would.
+  const headers: Record<string, string> = {};
+  if (options.origin !== null) headers.Origin = options.origin ?? "http://localhost";
   const person = who === "removedSession" ? "removed" : who.replace(/Token$|Session$/, "");
   const credential = creds[person];
   const bySession =
@@ -656,7 +843,10 @@ async function fingerprint(res: Response): Promise<string> {
     const body = JSON.parse(text) as { error?: unknown; code?: unknown };
     error = `${String(body.code ?? "")} ${String(body.error ?? "")}`;
   } catch {
-    if (error === "") error = text.slice(0, 200);
+    // The error page a form's refusal lands on: its message, not the page's
+    // head, which every error page shares.
+    const hint = /<p class="error-page-hint">([\s\S]*?)<\/p>/.exec(text)?.[1];
+    if (error === "") error = hint !== undefined ? `page: ${hint}` : text.slice(0, 200);
   }
   return `${res.status} ${error}`;
 }
@@ -692,6 +882,164 @@ const LETS_IN: Record<string, Column[]> = {
   nobody: [],
 };
 
+/** Run one row: every refused caller, then every caller let in. Returns the failures. */
+async function checkRow(row: Row, page: boolean, gaps: Record<string, string>): Promise<string[]> {
+  const [route, allows, ...rest] = row;
+  const cells = rest.slice(0, COLUMNS.length) as Cell[];
+  const options = (rest[COLUMNS.length] ?? {}) as RowOptions;
+  const expected = new Map<Column, Cell>(COLUMNS.map((column, i) => [column, cells[i] as Cell]));
+
+  // The `allows` column agrees with the cells.
+  expect(COLUMNS.filter((column) => expected.get(column) === ok)).toEqual(letInBy(allows));
+
+  const [method, pattern] = route.split(" ") as [string, string];
+  const callOptions = { ...options, page };
+  const path = () => concrete(pattern).replace("COMMENT", commentId());
+
+  // Refused callers first: each must get its answer and change nothing.
+  const refused: [Who, Cell][] = [];
+  for (const column of COLUMNS) {
+    if (expected.get(column) !== ok) refused.push([column, expected.get(column) as Cell]);
+  }
+  refused.push(["removedSession", options.removedSession ?? (expected.get("removed") as Cell)]);
+  refused.push(["disabledToken", 401]);
+  refused.push(["disabledSession", expected.get("signedOut") as Cell]);
+
+  const refusals = new Set<string>();
+  const failures: string[] = [];
+  for (const [who, status] of refused) {
+    if (gaps[`${route} ${who}`] !== undefined) continue;
+    reset();
+    const before = snapshot();
+    const res = await call(who, method, path(), callOptions);
+    const print = await fingerprint(res);
+    refusals.add(print);
+    if (res.status !== status) failures.push(`${who}: expected ${status}, got ${print}`);
+    const after = snapshot();
+    if (after !== before)
+      failures.push(`${who}: refused, but changed ${changedTables(before, after)}`);
+  }
+
+  // Then each caller let in, on a fresh copy, must not be refused.
+  for (const who of COLUMNS.filter((column) => expected.get(column) === ok)) {
+    if (gaps[`${route} ${who}`] !== undefined) continue;
+    reset();
+    const res = await call(who, method, path(), callOptions);
+    const print = await fingerprint(res);
+    if (res.status === 401 || res.status === 403 || refusals.has(print)) {
+      failures.push(`${who}: expected to be let in, got ${print}`);
+    }
+  }
+  return failures;
+}
+
+/** The callers an `allows` value lets in, in column order. */
+function letInBy(allows: Allows): Column[] {
+  const [level, agent] = allows.split("+") as [string, string | undefined];
+  const letIn = [...(LETS_IN[level] ?? []), ...(agent === "agent" ? ["agent" as const] : [])];
+  return COLUMNS.filter((column) => letIn.includes(column));
+}
+
+const SRC = new URL("../src/", import.meta.url);
+
+/** Source with comments removed, so prose that mentions a form doesn't count. */
+function code(rel: string): string {
+  return readFileSync(new URL(rel, SRC), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+}
+
+/** The value of `const NAME = "..."` or `` const NAME = `...` `` last set before `at`, in any file. */
+function constantValue(files: Map<string, string>, file: string, name: string, at: number): string {
+  const definition = new RegExp(`const ${name}\\s*=\\s*(\`[^\`]*\`|"[^"]*")`, "g");
+  const own = files.get(file) ?? "";
+  let found: string | undefined;
+  for (const match of own.matchAll(definition)) {
+    if ((match.index ?? 0) < at) found = match[1];
+  }
+  if (found === undefined) {
+    for (const text of files.values()) {
+      const exported = new RegExp(`export const ${name}\\s*=\\s*(\`[^\`]*\`|"[^"]*")`).exec(text);
+      if (exported) found = exported[1];
+    }
+  }
+  if (found === undefined) throw new Error(`${file}: cannot resolve the form action ${name}`);
+  return found.slice(1, -1);
+}
+
+/**
+ * Where every page's `<form method="post">` posts, read from the source under
+ * src/: the `action` with each `${...}` part as `:p`, and a constant
+ * (`action={base}`, `` `${base}/x` ``) replaced by its value.
+ */
+function pageFormTargets(): { file: string; action: string }[] {
+  const files = new Map<string, string>();
+  for (const rel of readdirSync(SRC, { recursive: true }) as string[]) {
+    const path = rel.split("\\").join("/");
+    if (/\.tsx?$/.test(path) && !path.endsWith(".d.ts")) files.set(path, code(path));
+  }
+  const targets: { file: string; action: string }[] = [];
+  for (const [file, text] of files) {
+    for (const tag of text.matchAll(/<form\b([^>]*)>/g)) {
+      const attributes = tag[1] ?? "";
+      if (!/\bmethod=["']post["']/i.test(attributes)) continue;
+      const at = tag.index ?? 0;
+      const raw =
+        /\baction=\{`([^`]*)`\}/.exec(attributes)?.[1] ??
+        /\baction="([^"]*)"/.exec(attributes)?.[1] ??
+        /\baction=\{([A-Za-z_$][\w$]*)\}/.exec(attributes)?.[1];
+      if (raw === undefined) throw new Error(`${file}: a post form with no action this test reads`);
+      let action = /^[A-Za-z_$][\w$]*$/.test(raw) ? constantValue(files, file, raw, at) : raw;
+      // A leading `${base}` names a constant too.
+      action = action.replace(/^\$\{([A-Za-z_$][\w$]*)\}/, (_, name: string) =>
+        constantValue(files, file, name, at),
+      );
+      action = action
+        .replace(/\$\{[^}]*\}/g, ":p")
+        .replace(/[?#].*$/, "")
+        .replace(/\/+$/, "");
+      targets.push({ file, action });
+    }
+  }
+  return targets;
+}
+
+/**
+ * The router's POST routes a form action can reach. A `:p` in the action
+ * stands for a route parameter; only when no route matches that way (an
+ * action whose last segment is computed, like resolve or unresolve) does it
+ * stand for any one segment, and then every route it could be counts.
+ */
+function routesFor(action: string, routes: string[]): string[] {
+  const parts = action.split("/");
+  const reach = (loose: boolean) =>
+    routes.filter((route) => {
+      const [method, pattern] = route.split(" ") as [string, string];
+      if (method !== "POST") return false;
+      const segments = pattern.split("/");
+      const fits = (segment: string, i: number) => {
+        const part = parts[i] ?? "";
+        if (segment.startsWith(":")) return true;
+        return segment === part || (loose && part === ":p");
+      };
+      if (segments.at(-1) === "*") {
+        const head = segments.slice(0, -1);
+        return parts.length > head.length && head.every(fits);
+      }
+      return segments.length === parts.length && segments.every(fits);
+    });
+  const strict = reach(false);
+  return strict.length > 0 ? strict : reach(true);
+}
+
+/** Every route a page form submits to, with a browser session. */
+function formRoutes(): string[] {
+  return [
+    ...MATRIX.map((row) => row[0]).filter((route) => route.split(" ")[1]?.startsWith("/orgs/")),
+    ...FORM_MATRIX.map((row) => row[0]),
+  ];
+}
+
 let originalFetch: typeof fetch;
 beforeAll(async () => {
   // Nothing here should leave the process; a route that tries gets an error.
@@ -712,61 +1060,10 @@ describe("the role matrix", () => {
     expect(new Set(covered).size).toBe(covered.length);
   });
 
-  it.each(MATRIX.map((row) => [row[0], row] as const))("%s", async (route, row) => {
-    const [, allows, ...rest] = row;
-    const cells = rest.slice(0, COLUMNS.length) as Cell[];
-    const options = (rest[COLUMNS.length] ?? {}) as RowOptions;
-    const expected = new Map<Column, Cell>(COLUMNS.map((column, i) => [column, cells[i] as Cell]));
-
-    // The `allows` column agrees with the cells.
-    const [level, agent] = allows.split("+") as [string, string | undefined];
-    const letIn = [...(LETS_IN[level] ?? []), ...(agent === "agent" ? ["agent" as const] : [])];
-    expect(COLUMNS.filter((column) => expected.get(column) === ok)).toEqual(
-      COLUMNS.filter((column) => letIn.includes(column)),
-    );
-
-    const [method, pattern] = route.split(" ") as [string, string];
-    const page = pattern.startsWith("/orgs/");
-    const callOptions = { ...options, page };
-    const path = () => concrete(pattern).replace("COMMENT", commentId());
-
-    // Refused callers first: each must get its answer and change nothing.
-    const refused: [Who, Cell][] = [];
-    for (const column of COLUMNS) {
-      if (expected.get(column) !== ok) refused.push([column, expected.get(column) as Cell]);
-    }
-    refused.push(["removedSession", options.removedSession ?? (expected.get("removed") as Cell)]);
-    refused.push(["disabledToken", 401]);
-    refused.push(["disabledSession", expected.get("signedOut") as Cell]);
-
-    const refusals = new Set<string>();
-    const failures: string[] = [];
-    for (const [who, status] of refused) {
-      if (KNOWN_GAPS[`${route} ${who}`] !== undefined) continue;
-      reset();
-      const before = snapshot();
-      const res = await call(who, method, path(), callOptions);
-      const print = await fingerprint(res);
-      refusals.add(print);
-      if (res.status !== status) failures.push(`${who}: expected ${status}, got ${print}`);
-      const after = snapshot();
-      if (after !== before)
-        failures.push(`${who}: refused, but changed ${changedTables(before, after)}`);
-    }
-
-    // Then each caller let in, on a fresh copy, must not be refused.
-    for (const who of COLUMNS.filter((column) => expected.get(column) === ok)) {
-      if (KNOWN_GAPS[`${route} ${who}`] !== undefined) continue;
-      reset();
-      const res = await call(who, method, path(), callOptions);
-      const print = await fingerprint(res);
-      if (res.status === 401 || res.status === 403 || refusals.has(print)) {
-        failures.push(`${who}: expected to be let in, got ${print}`);
-      }
-    }
-    expect(failures).toEqual([]);
+  it.each(MATRIX.map((row) => [row[0], row] as const))("%s", async (_route, row) => {
+    const page = row[0].split(" ")[1]?.startsWith("/orgs/") === true;
+    expect(await checkRow(row, page, KNOWN_GAPS)).toEqual([]);
   });
-
   // POST /api/projects has no row because its org comes from the body; these
   // are the same checks with the org named there.
   it("POST /api/projects with the org in the body", async () => {
@@ -803,3 +1100,189 @@ describe("the role matrix", () => {
     expect(failures).toEqual([]);
   });
 });
+
+// Page forms (SI-438): the same callers submitting each page's form the way a
+// browser does, the missing same-origin case, and the page against its API.
+describe("the role matrix for page forms", () => {
+  it("has a row or a reason for every write route outside /api", () => {
+    const routes = rootRoutes().filter((route) => !route.split(" ")[1]?.startsWith("/api/"));
+    const covered = [
+      ...MATRIX.map((row) => row[0]).filter((route) => !route.split(" ")[1]?.startsWith("/api/")),
+      ...Object.keys(PAGE_EXCLUDED),
+    ];
+    expect(routes.filter((route) => !covered.includes(route)).sort()).toEqual([]);
+    expect(covered.filter((route) => !routes.includes(route)).sort()).toEqual([]);
+    expect(new Set(covered).size).toBe(covered.length);
+  });
+
+  it("has a row or a reason for every route a page's form posts to", () => {
+    const routes = rootRoutes();
+    const pageRows = new Set(MATRIX.map((row) => row[0]).filter((r) => !r.includes(" /api/")));
+    const formRows = new Set(FORM_MATRIX.map((row) => row[0]));
+    const posted = new Set<string>();
+    const failures: string[] = [];
+    for (const { file, action } of pageFormTargets()) {
+      const reached = routesFor(action, routes);
+      if (reached.length === 0) failures.push(`${file}: posts to ${action}, which no route takes`);
+      for (const route of reached) {
+        posted.add(route);
+        if (route.includes(" /api/")) {
+          if (!formRows.has(route) && FORM_EXCLUDED[route] === undefined)
+            failures.push(`${file}: posts to ${route}, which has no row in FORM_MATRIX`);
+        } else if (!pageRows.has(route) && PAGE_EXCLUDED[route] === undefined) {
+          failures.push(`${file}: posts to ${route}, which has no row in MATRIX`);
+        }
+      }
+    }
+    // And no row or reason for a route no form posts to.
+    for (const route of [...formRows, ...Object.keys(FORM_EXCLUDED)]) {
+      if (!posted.has(route)) failures.push(`${route}: no page form posts here`);
+    }
+    for (const route of pageRows) {
+      if (!posted.has(route)) failures.push(`${route}: no page form posts here`);
+    }
+    expect(new Set(formRows).size).toBe(FORM_MATRIX.length);
+    expect(failures.sort()).toEqual([]);
+  });
+
+  it.each(FORM_MATRIX.map((row) => [row[0], row] as const))("%s", async (_route, row) => {
+    expect(await checkRow(row, true, FORM_KNOWN_GAPS)).toEqual([]);
+  });
+
+  // The same people on the page as on the API: anything else is a gap, fixed
+  // so both follow the API's rule.
+  it("lets in the same people on each page form as on its API route", () => {
+    const rows = new Map(MATRIX.map((row) => [row[0], row]));
+    const people = (row: Row): Column[] =>
+      PEOPLE.filter((column) => row[2 + COLUMNS.indexOf(column)] === ok);
+    const failures: string[] = [];
+    const pairs: [Row, string][] = [
+      ...MATRIX.filter((row) => row[0].includes(" /orgs/")).map((row): [Row, string] => [
+        row,
+        PAGE_TO_API[row[0]] ?? "",
+      ]),
+      ...FORM_MATRIX.map((row): [Row, string] => [row, row[0]]),
+    ];
+    for (const [pageRow, apiRoute] of pairs) {
+      const apiRow = rows.get(apiRoute);
+      if (apiRow === undefined) {
+        failures.push(`${pageRow[0]}: no API row named ${JSON.stringify(apiRoute)}`);
+        continue;
+      }
+      const onPage = people(pageRow).join(",");
+      const onApi = people(apiRow).join(",");
+      if (onPage !== onApi)
+        failures.push(`${pageRow[0]}: lets in ${onPage}; ${apiRoute}: ${onApi}`);
+    }
+    expect(failures).toEqual([]);
+  });
+
+  // With no same-origin Origin or Referer, or a foreign Origin, the session
+  // POST is refused before the route runs, and nothing is written.
+  it.each(formRoutes().map((route) => [route] as const))(
+    "%s refuses a post with no same-origin header",
+    async (route) => {
+      const row = [...MATRIX, ...FORM_MATRIX].find((r) => r[0] === route) as Row;
+      const options = (row[2 + COLUMNS.length] ?? {}) as RowOptions;
+      const allowed = letInBy(row[1]).filter((column) => column !== "agent");
+      const who: Column = allowed[0] ?? "owner";
+      const [method, pattern] = route.split(" ") as [string, string];
+      const failures: string[] = [];
+      for (const origin of [null, "https://elsewhere.example"]) {
+        reset();
+        const before = snapshot();
+        const res = await call(who, method, concrete(pattern).replace("COMMENT", commentId()), {
+          ...options,
+          page: true,
+          origin,
+        });
+        const print = await fingerprint(res);
+        if (res.status !== 403)
+          failures.push(`${who}, Origin ${origin}: expected 403, got ${print}`);
+        const after = snapshot();
+        if (after !== before)
+          failures.push(
+            `${who}, Origin ${origin}: refused, but changed ${changedTables(before, after)}`,
+          );
+      }
+      expect(failures).toEqual([]);
+    },
+  );
+});
+
+// An org's "require a second factor" policy and its IP allowlist refuse an
+// admin who doesn't meet them on /api/orgs/:slug/*. The org's pages, and the
+// forms on them, change the same things, so they are refused too, and nothing
+// is written.
+describe("an org policy the caller doesn't meet, on the org's pages", () => {
+  const policies = {
+    "require a second factor": "UPDATE orgs SET require_second_factor = 1 WHERE slug = 'acme'",
+    "an IP allowlist": `UPDATE orgs SET ip_allowlist = '["10.0.0.0/8"]' WHERE slug = 'acme'`,
+  };
+  const adminForms = MATRIX.filter((row) => row[0].includes(" /orgs/") && row[1] === "admin");
+
+  it.each(
+    Object.entries(policies).flatMap(([policy, sql]) =>
+      adminForms.map((row) => [row[0], policy, sql, row] as const),
+    ),
+  )("%s with %s", async (route, _policy, sql, row) => {
+    const options = (row[2 + COLUMNS.length] ?? {}) as RowOptions;
+    const apiRoute = PAGE_TO_API[route] ?? "";
+    const apiRow = MATRIX.find((r) => r[0] === apiRoute);
+    const failures: string[] = [];
+    for (const who of ["owner", "admin"] as const) {
+      for (const [target, page, rowOptions] of [
+        [route, true, options],
+        [apiRoute, false, (apiRow?.[2 + COLUMNS.length] ?? {}) as RowOptions],
+      ] as const) {
+        const [method, pattern] = target.split(" ") as [string, string];
+        reset();
+        raw.prepare(sql).run();
+        const before = snapshot();
+        const res = await call(who, method, concrete(pattern), { ...rowOptions, page });
+        const print = await fingerprint(res);
+        if (res.status !== 403) failures.push(`${who} ${target}: expected 403, got ${print}`);
+        const after = snapshot();
+        if (after !== before)
+          failures.push(`${who} ${target}: refused, but changed ${changedTables(before, after)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  // The pages themselves, read with a browser session.
+  it.each(Object.entries(policies))(
+    "every org page refuses the owner under %s",
+    async (_policy, sql) => {
+      const failures: string[] = [];
+      for (const pattern of orgPagePaths()) {
+        reset();
+        raw.prepare(sql).run();
+        const res = await app.fetch(
+          new Request(`http://localhost${concrete(pattern)}`, {
+            headers: { Cookie: creds.owner?.cookie ?? "", Accept: "text/html" },
+            redirect: "manual",
+          }),
+          env(),
+          ctx,
+        );
+        if (res.status !== 403) failures.push(`GET ${pattern}: expected 403, got ${res.status}`);
+      }
+      expect(failures).toEqual([]);
+    },
+  );
+});
+
+/** Every page under `/orgs/:slug/` a browser can GET, from the router. */
+function orgPagePaths(): string[] {
+  const root = honoInstances.find((instance) =>
+    instance.routes.some((route) => route.path === "/api/projects/:namespace/:slug"),
+  );
+  return [
+    ...new Set(
+      (root?.routes ?? [])
+        .filter((route) => route.method === "GET" && route.path.startsWith("/orgs/:slug/"))
+        .map((route) => route.path),
+    ),
+  ];
+}

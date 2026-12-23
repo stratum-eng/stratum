@@ -16,10 +16,12 @@ const ENROLL_PATH = "/settings/security";
  * the factors its minter had passed (#441).
  *
  * Two halves:
- * - Before routing: `/api/orgs/:slug/*` for such an org is refused outright.
- *   Two exits stay open so a member is never trapped by an org: reading the
- *   policy (`GET …/security`) and leaving the org
- *   (`DELETE …/members/<own id>`).
+ * - Before routing: `/api/orgs/:slug/*` for such an org is refused outright,
+ *   and so are the org's pages and their forms under `/orgs/:slug/*`
+ *   (members, teams, invites, settings), which change the same things.
+ *   Two API exits stay open so a member is never trapped by an org: reading
+ *   the policy (`GET /api/orgs/:slug/security`) and leaving the org
+ *   (`DELETE /api/orgs/:slug/members/<own id>`).
  * - After routing: org-owned projects are guarded in `src/utils/authz.ts`,
  *   which denies access and records which org's policy did it. A route answers
  *   that denial with its usual 403/404; this replaces it with an explicit
@@ -48,16 +50,22 @@ export const orgSecondFactorMiddleware: MiddlewareHandler<{ Bindings: Env }> = a
   }
 };
 
-/** The org slug when this is an `/api/orgs/:slug/...` request the policy blocks. */
+/**
+ * The org slug when this is an `/api/orgs/:slug/...` request, or one of the
+ * org's pages under `/orgs/:slug/...`, that the policy blocks.
+ */
 function blockedOrgRoute(c: AppContext): string | undefined {
-  const match = /^\/api\/orgs\/([^/]+)(\/.*)?$/.exec(c.req.path);
+  const match = /^\/(api\/)?orgs\/([^/]+)(\/.*)?$/.exec(c.req.path);
   if (!match) return undefined;
-  const slug = match[1] ?? "";
-  const rest = match[2] ?? "";
+  const api = match[1] !== undefined;
+  const slug = match[2] ?? "";
+  const rest = match[3] ?? "";
   const org = unmetOrgBySlug(c, slug);
   if (org === undefined) return undefined;
-  if (c.req.method === "GET" && rest === "/security") return undefined;
-  if (c.req.method === "DELETE" && rest === `/members/${c.get("userId") ?? ""}`) return undefined;
+  if (api && c.req.method === "GET" && rest === "/security") return undefined;
+  if (api && c.req.method === "DELETE" && rest === `/members/${c.get("userId") ?? ""}`) {
+    return undefined;
+  }
   return org;
 }
 
