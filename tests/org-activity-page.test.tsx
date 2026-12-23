@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { parseActivityCursor } from "../src/routes/org-activity-page";
+import { changeTitlesById, changeTitlesForProjects } from "../src/routes/ui";
 import { listEventsForProjects } from "../src/storage/events";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { createSession } from "../src/storage/sessions";
@@ -12,7 +13,7 @@ import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
-import { makeSqliteD1 } from "./helpers/sqlite-d1";
+import { makeSqliteD1, makeThrowingD1 } from "./helpers/sqlite-d1";
 
 const logger = {
   trace: vi.fn(),
@@ -439,5 +440,62 @@ describe("parseActivityCursor", () => {
     expect(parseActivityCursor("2026-02-30T10:00:00.000Z~evt_1")).toBeNull();
     expect(parseActivityCursor("~evt_1")).toBeNull();
     expect(parseActivityCursor(`2026-12-20T10:00:00.000Z~evt_${"a".repeat(65)}`)).toBeNull();
+  });
+});
+
+describe("changeTitlesForProjects (SI-452)", () => {
+  const api = { id: "prj_api", name: "api" };
+  const web = { id: "prj_web", name: "web" };
+
+  it("gives each project the titles changeTitlesById would, from one query", async () => {
+    const { db, raw: sqlite } = makeSqliteD1();
+    const insert = sqlite.prepare(
+      "INSERT INTO changes (id, project, workspace, project_id, title) VALUES (?, ?, ?, ?, ?)",
+    );
+    insert.run("chg_api1", "api", "ws-api1", "prj_api", "Fix the login redirect");
+    insert.run("chg_api2", "api", "ws-api2", "prj_api", null);
+    insert.run("chg_web1", "web", "ws-web1", "prj_web", "Faster builds");
+    // A row from before project ids, known only by the project's name.
+    insert.run("chg_old", "web", "ws-old", null, "An old change");
+    const requests = [
+      { project: api, changeIds: ["chg_api1", "chg_api2", "chg_web1", "chg_api1"] },
+      { project: web, changeIds: ["chg_web1", "chg_old", "chg_api1", "chg_missing"] },
+    ];
+    let queries = 0;
+    const counted = {
+      prepare: (sql: string) => {
+        queries += 1;
+        return db.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const titles = await changeTitlesForProjects(counted, logger, requests);
+    expect(queries).toBe(1);
+    expect(Object.fromEntries(titles)).toEqual({
+      prj_api: { chg_api1: "Fix the login redirect", chg_api2: "ws-api2" },
+      prj_web: { chg_web1: "Faster builds", chg_old: "An old change" },
+    });
+    for (const { project, changeIds } of requests) {
+      expect(titles.get(project.id)).toEqual(
+        await changeTitlesById(db, logger, project, changeIds),
+      );
+    }
+  });
+
+  it("reads nothing when no project names a change, and gives none when the read fails", async () => {
+    const broken = makeThrowingD1("D1_ERROR: boom");
+    expect(Object.fromEntries(await changeTitlesForProjects(broken, logger, []))).toEqual({});
+    expect(
+      Object.fromEntries(
+        await changeTitlesForProjects(broken, logger, [{ project: api, changeIds: [] }]),
+      ),
+    ).toEqual({ prj_api: {} });
+    expect(
+      Object.fromEntries(
+        await changeTitlesForProjects(broken, logger, [
+          { project: api, changeIds: ["chg_api1"] },
+          { project: web, changeIds: ["chg_web1"] },
+        ]),
+      ),
+    ).toEqual({ prj_api: {}, prj_web: {} });
   });
 });

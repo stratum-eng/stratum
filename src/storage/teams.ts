@@ -261,6 +261,45 @@ export async function listTeamMembers(
   }
 }
 
+/**
+ * Every team of an org with its members' user ids, in one query (SI-452).
+ * The members page shows each team's members; asking team by team cost one
+ * query per team. A team with no members has no entry.
+ */
+export async function listOrgTeamMembers(
+  db: D1Database,
+  logger: Logger,
+  orgId: string,
+): Promise<Result<Map<string, string[]>, Error>> {
+  logger.debug("Listing the org's team members", { orgId });
+
+  try {
+    const { results } = await db
+      .prepare(
+        "SELECT tm.team_id, tm.user_id FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE t.org_id = ?",
+      )
+      .bind(orgId)
+      .all<{ team_id: string; user_id: string }>();
+
+    const byTeam = new Map<string, string[]>();
+    for (const row of results) {
+      const ids = byTeam.get(row.team_id);
+      if (ids === undefined) byTeam.set(row.team_id, [row.user_id]);
+      else ids.push(row.user_id);
+    }
+    return ok(byTeam);
+  } catch (error) {
+    logger.error(
+      "Failed to list the org's team members",
+      error instanceof Error ? error : undefined,
+      {
+        orgId,
+      },
+    );
+    return err(error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
 export async function deleteTeam(
   db: D1Database,
   logger: Logger,

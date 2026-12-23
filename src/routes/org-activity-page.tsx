@@ -36,7 +36,7 @@ import { NotFoundError } from "../utils/errors";
 import { createLogger, type Logger } from "../utils/logger";
 import { eventsForViewer, WRITER_ONLY_EVENT_TYPES } from "../utils/reader-views";
 import { orgStanding } from "./org-admin-access";
-import { changeTitlesById } from "./ui";
+import { changeTitlesForProjects } from "./ui";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -202,23 +202,18 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
     ids.push(changeId);
     changeIdsByProject.set(event.projectId, ids);
   }
-  const [actors, titleEntries] = await Promise.all([
+  // Every project's change titles in one query, not one per project (SI-452).
+  const [actors, titlesByProject] = await Promise.all([
     resolveActorNames(c.env.DB, logger, { userIds: idsOf("user"), agentIds: idsOf("agent") }),
-    Promise.all(
+    changeTitlesForProjects(
+      c.env.DB,
+      logger,
       readable
         .filter((entry) => changeIdsByProject.has(entry.project.id))
-        .map(
-          async (entry) =>
-            [
-              entry.project.id,
-              await changeTitlesById(
-                c.env.DB,
-                logger,
-                entry.project,
-                changeIdsByProject.get(entry.project.id) ?? [],
-              ),
-            ] as const,
-        ),
+        .map((entry) => ({
+          project: entry.project,
+          changeIds: changeIdsByProject.get(entry.project.id) ?? [],
+        })),
     ),
   ]);
 
@@ -246,7 +241,7 @@ export async function orgActivityPage(c: AppContext): Promise<Response> {
       }}
       events={events}
       actors={actors.success ? actors.data : NO_ACTOR_NAMES}
-      changeTitles={Object.fromEntries(titleEntries)}
+      changeTitles={Object.fromEntries(titlesByProject)}
       {...(listedEvents.data.hasMore && last !== undefined ? { older: activityCursor(last) } : {})}
       paged={before !== undefined}
       policyChanges={policyChanges}
