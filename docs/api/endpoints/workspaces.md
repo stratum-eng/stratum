@@ -266,7 +266,9 @@ curl -X POST https://stratum.example.com/api/workspaces/@acme/billing/workspaces
 - **How long it lasts:** `expiresInMinutes`, 5 to 60, default 60. Never longer
   than the credential that minted it, and it stops working the moment that
   credential is revoked or expires (or, for the legacy key, is rotated or
-  disabled; for an agent token, the agent is revoked).
+  disabled; for an agent token, the agent is revoked). A credential minted
+  before the current minting rules (before the org maximum token lifetime
+  existed) is refused as expired on its next use; mint a new one.
 - **Who may mint it:** a `read_write` API token, an `mcp:write` OAuth grant, an
   agent token, or the legacy key, held by someone who can push to the workspace
   (its creator or a project admin). A read-only credential gets `403

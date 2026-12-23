@@ -25,7 +25,10 @@ import { createApiToken, listApiTokens, revokeApiToken } from "../src/storage/ap
 import { issueTokens, registerClient, revokeGrantsForClientUser } from "../src/storage/oauth";
 import { createSession } from "../src/storage/sessions";
 import { disableLegacyToken } from "../src/storage/users";
-import { resolveWorkspaceGitCredential } from "../src/storage/workspace-git-credentials";
+import {
+  resolveWorkspaceGitCredential,
+  WORKSPACE_GIT_CURRENT_RULES_SINCE,
+} from "../src/storage/workspace-git-credentials";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
@@ -641,5 +644,112 @@ describe("bounds on minting", () => {
     raw.prepare("UPDATE api_tokens SET parent_id = NULL WHERE purpose = 'workspace_git'").run();
     const res = await git(token, `${OWN_WORKSPACE}/info/refs?service=git-upload-pack`, "GET");
     expect(res.status).toBe(401);
+  });
+});
+
+describe("a credential minted before SI-403 (SI-443)", () => {
+  const path = `${OWN_WORKSPACE}/info/refs?service=git-upload-pack`;
+
+  /** Backdate a credential's mint time, leaving its own expiry in the future. */
+  function mintedAt(credentialId: string, createdAt: string): void {
+    raw.prepare("UPDATE api_tokens SET created_at = ? WHERE id = ?").run(createdAt, credentialId);
+  }
+
+  function storedExpiry(credentialId: string): string | null {
+    const row = raw.prepare("SELECT expires_at FROM api_tokens WHERE id = ?").get(credentialId) as
+      | { expires_at: string | null }
+      | undefined;
+    return row?.expires_at ?? null;
+  }
+
+  it("is refused once as expired, is stored as expired, and a fresh one works", async () => {
+    const bearer = await apiToken();
+    const { token, credentialId, expiresAt } = await mintViaMcp(bearer);
+    expect((await git(token, path, "GET")).status).toBe(200);
+
+    const before = new Date(Date.parse(WORKSPACE_GIT_CURRENT_RULES_SINCE) - 1).toISOString();
+    mintedAt(credentialId, before);
+    expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now());
+
+    const res = await git(token, path, "GET");
+    expect(res.status).toBe(401);
+    const failure = raw
+      .prepare("SELECT subject, detail FROM audit_log WHERE action = 'auth.failed'")
+      .get() as { subject: string; detail: string } | undefined;
+    expect(failure?.subject).toBe(credentialId);
+    expect(JSON.parse(failure?.detail ?? "{}")).toMatchObject({
+      method: "workspace_git_token",
+      reason: "expired",
+    });
+
+    // The row itself now reads as expired, so it no longer counts toward the
+    // live cap and the next mint's prune removes it after the usual retention.
+    const stored = storedExpiry(credentialId);
+    expect(stored).not.toBeNull();
+    expect(Date.parse(stored ?? "")).toBeLessThanOrEqual(Date.now());
+    expect((await git(token, path, "GET")).status).toBe(401);
+
+    // The normal path on expiry, calling the tool again, issues a working one.
+    const fresh = await mintViaMcp(bearer);
+    expect(fresh.credentialId).not.toBe(credentialId);
+    expect((await git(fresh.token, path, "GET")).status).toBe(200);
+  });
+
+  it("is refused exactly as an expired credential is", async () => {
+    const bearer = await apiToken();
+    const older = await mintViaMcp(bearer);
+    mintedAt(
+      older.credentialId,
+      new Date(Date.parse(WORKSPACE_GIT_CURRENT_RULES_SINCE) - 60_000).toISOString(),
+    );
+    const expired = await mintViaMcp(bearer);
+    raw
+      .prepare("UPDATE api_tokens SET expires_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 1000).toISOString(), expired.credentialId);
+
+    const olderRes = await git(older.token, path, "GET");
+    const expiredRes = await git(expired.token, path, "GET");
+    expect(olderRes.status).toBe(expiredRes.status);
+    expect(olderRes.headers.get("WWW-Authenticate")).toBe(
+      expiredRes.headers.get("WWW-Authenticate"),
+    );
+    expect(olderRes.headers.get("X-Stratum-Error-Code")).toBe(
+      expiredRes.headers.get("X-Stratum-Error-Code"),
+    );
+    expect(await olderRes.text()).toBe(await expiredRes.text());
+
+    // And the resolver gives the same rejection for both.
+    const olderResolved = await resolveWorkspaceGitCredential(env.DB, older.token, logger);
+    const expiredResolved = await resolveWorkspaceGitCredential(env.DB, expired.token, logger);
+    expect(olderResolved.success).toBe(false);
+    expect(expiredResolved.success).toBe(false);
+    if (!olderResolved.success && !expiredResolved.success) {
+      expect(olderResolved.error.name).toBe(expiredResolved.error.name);
+      expect(olderResolved.error.code).toBe(expiredResolved.error.code);
+      expect(olderResolved.error.message).toBe(expiredResolved.error.message);
+    }
+  });
+
+  it("leaves a credential minted under the current rules alone", async () => {
+    const { token, credentialId, expiresAt } = await mintViaMcp(await apiToken());
+    // Minted at the very moment the current rules began: current.
+    mintedAt(credentialId, WORKSPACE_GIT_CURRENT_RULES_SINCE);
+    expect((await git(token, path, "GET")).status).toBe(200);
+    // And one minted now, as every new one is.
+    const now = await mintViaMcp(await apiToken());
+    expect((await git(now.token, path, "GET")).status).toBe(200);
+    expect((await git(token, path, "GET")).status).toBe(200);
+    expect(storedExpiry(credentialId)).toBe(expiresAt);
+    const failures = raw
+      .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'auth.failed'")
+      .get() as { n: number };
+    expect(failures.n).toBe(0);
+  });
+
+  it("is refused when its mint time cannot be read, rather than trusted", async () => {
+    const { token, credentialId } = await mintViaMcp(await apiToken());
+    mintedAt(credentialId, "not a date");
+    expect((await git(token, path, "GET")).status).toBe(401);
+    expect(Date.parse(storedExpiry(credentialId) ?? "")).toBeLessThanOrEqual(Date.now());
   });
 });

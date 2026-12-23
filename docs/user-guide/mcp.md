@@ -570,7 +570,9 @@ What the credential is, and is not:
   API, and on this MCP server. It does not follow the workspace's name: if the
   workspace is deleted and re-created, the old credential is dead.
 - **Short-lived.** 60 minutes by default, 5 to 60 on request. Call the tool
-  again when it runs out.
+  again when it runs out. A credential minted before the current minting rules
+  (before an org's maximum token lifetime was checked at mint) counts as run
+  out on its next use, so calling the tool again gets one under today's rules.
 - **Never outlives what minted it.** It expires no later than the credential the
   tool was called with, and it stops working the moment that credential does:
   disconnecting the MCP application, revoking the API token, revoking the agent,

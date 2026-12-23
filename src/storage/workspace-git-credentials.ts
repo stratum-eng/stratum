@@ -60,6 +60,63 @@ const EXPIRED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
  * no more sensitive than the hash itself, which lives in the same database. */
 const LEGACY_FINGERPRINT_LENGTH = 16;
 
+/**
+ * When the current minting rules began (SI-443): the merge of SI-403, the
+ * org maximum API token lifetime, on 2026-12-22 (commit bf93e3a6). From then
+ * the mint route refuses a minting token that breaks an org's limit, so a
+ * credential minted earlier was never checked against it.
+ *
+ * A timestamp, because SI-403 added nothing to a workspace credential's row:
+ * no column or version tells an older row from a current one but `created_at`
+ * (written once, at mint, from the same clock read as `expires_at`). Every
+ * row minted before this moment already expired on its own within the hour
+ * (the lifetime has been capped at {@link MAX_WORKSPACE_GIT_TTL_MINUTES}
+ * since #408 and is never extended), so this only ever catches a row whose
+ * stored expiry is out of line with its mint time; it exists so that such a
+ * row cannot outlive the rules, not because one is expected.
+ */
+export const WORKSPACE_GIT_CURRENT_RULES_SINCE = "2026-12-22T19:18:40.000Z";
+
+/**
+ * Whether a credential minted at `createdAt` predates the current minting
+ * rules. Compared in JavaScript, never SQL, like `isExpired`. A mint time
+ * that does not parse is treated as older: a row that cannot show when it was
+ * minted is not trusted to have been minted under the current rules.
+ */
+export function mintedBeforeCurrentRules(createdAt: string | null | undefined): boolean {
+  const at = typeof createdAt === "string" ? Date.parse(createdAt) : Number.NaN;
+  return !Number.isFinite(at) || at < Date.parse(WORKSPACE_GIT_CURRENT_RULES_SINCE);
+}
+
+/**
+ * Store a credential minted before the current rules as expired, so the
+ * refusal sticks on every later use, it stops counting toward the live cap,
+ * and the owner's next mint prunes it after the usual retention. Best effort:
+ * the caller refuses the credential whether or not the write lands.
+ */
+async function expireOlderCredential(
+  db: D1Database,
+  logger: Logger,
+  tokenId: string,
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        "UPDATE api_tokens SET expires_at = ? WHERE id = ? AND purpose = 'workspace_git' AND revoked_at IS NULL",
+      )
+      .bind(new Date().toISOString(), tokenId)
+      .run();
+    logger.info("Workspace git credential minted before the current rules; expired it", {
+      tokenId,
+    });
+  } catch (error) {
+    logger.warn("Could not store an older workspace git credential as expired", {
+      tokenId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /** The credential that is minting, as the route reads it off the context. */
 export type MintingCredential =
   | { kind: "api_token"; id: string }
@@ -379,6 +436,8 @@ interface ResolvedRow {
   disabled_at: string | null;
   telemetry_opt_out: number | null;
   token_id: string;
+  /** When it was minted. Absent on a stub row. */
+  token_created_at?: string | null;
   expires_at: string | null;
   revoked_at: string | null;
   binding_kind: string | null;
@@ -425,7 +484,8 @@ export async function resolveWorkspaceGitCredential(
         `SELECT u.id AS user_id, u.email, u.username, u.github_id, u.github_username,
                 u.token_hash AS user_token_hash, u.created_at AS user_created_at,
                 u.deleting_at, u.disabled_at, u.telemetry_opt_out,
-                t.id AS token_id, t.expires_at, t.revoked_at, t.binding_kind, t.binding_id,
+                t.id AS token_id, t.created_at AS token_created_at,
+                t.expires_at, t.revoked_at, t.binding_kind, t.binding_id,
                 t.workspace_name, t.workspace_created_at, t.parent_kind, t.parent_id,
                 t.minted_second_factor, t.minted_sso_org_id,
                 ${unmetPolicyOrgsSql({
@@ -447,6 +507,15 @@ export async function resolveWorkspaceGitCredential(
     if (row.disabled_at != null) return reject("owner-disabled");
     // A workspace credential with no expiry is malformed, never immortal.
     if (row.expires_at === null || isExpired(row.expires_at)) return reject("expired");
+    // Minted before the current rules (SI-443): refused exactly as an expired
+    // credential is, and stored as expired, so the tool's next call mints a
+    // fresh one under the current rules. Only reached by someone holding the
+    // plaintext of a row that is live by its own expiry, so it tells them no
+    // more than an expiry would.
+    if (row.token_created_at !== undefined && mintedBeforeCurrentRules(row.token_created_at)) {
+      await expireOlderCredential(db, logger, row.token_id);
+      return reject("expired");
+    }
 
     const binding = narrowTokenBinding(row.binding_kind, row.binding_id);
     const parent = storedParent(row.parent_kind, row.parent_id);
