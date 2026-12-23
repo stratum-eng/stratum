@@ -2,6 +2,7 @@ import { AppError, NotFoundError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
+import { revokedTokenIds, revokeOrgBoundTokensOfNonMemberStatement } from "./api-tokens";
 import {
   type SentInviteWithdrawalAudit,
   type WithdrawnSentInvite,
@@ -474,9 +475,17 @@ export type OrgMemberRemovalOutcome = "removed" | "absent" | "owner" | "last_adm
  *   sender's place in the org and never goes unaudited. Invites they sent to
  *   other orgs, and ones already accepted, are left alone.
  *
- * The team and invite statements run only once the person is out of the org,
- * so a refused removal changes nothing. Answers the outcome and the invites
- * withdrawn.
+ * - Their API tokens bound to this org are revoked (SI-428), so a removed
+ *   member keeps no token made for the org; re-adding them later doesn't bring
+ *   one back. Their unbound tokens, tokens bound elsewhere, agents and OAuth
+ *   grants are left alone: those reach the org again only if an admin adds
+ *   the person back.
+ *
+ * The team, invite and token statements run only once the person is out of
+ * the org, so a refused removal changes nothing. Answers the outcome, the
+ * invites withdrawn and the ids of the tokens revoked (sorted). For `absent`
+ * the tokens are ones a non-member still held bound to the org (from before
+ * removals revoked them), revoked all the same.
  */
 export async function removeOrgMember(
   db: D1Database,
@@ -486,12 +495,19 @@ export async function removeOrgMember(
   withdrawalAudit: SentInviteWithdrawalAudit,
   now: Date = new Date(),
 ): Promise<
-  Result<{ outcome: OrgMemberRemovalOutcome; withdrawnInvites: WithdrawnSentInvite[] }, Error>
+  Result<
+    {
+      outcome: OrgMemberRemovalOutcome;
+      withdrawnInvites: WithdrawnSentInvite[];
+      revokedTokenIds: string[];
+    },
+    Error
+  >
 > {
   logger.info("Removing org member", { orgId, userId });
 
   try {
-    const [deleted, , , withdrawn] = await db.batch([
+    const [deleted, , , withdrawn, revoked] = await db.batch([
       db
         .prepare(
           `DELETE FROM org_members
@@ -509,8 +525,10 @@ export async function removeOrgMember(
         withdrawalAudit,
         now,
       ),
+      revokeOrgBoundTokensOfNonMemberStatement(db, userId, orgId, now),
     ]);
     const withdrawnInvites = withdrawnSentInvites(withdrawn?.results);
+    const revokedTokens = revokedTokenIds(revoked?.results);
 
     let outcome: OrgMemberRemovalOutcome = "removed";
     if ((deleted?.meta?.changes ?? 0) === 0) {
@@ -529,8 +547,9 @@ export async function removeOrgMember(
       userId,
       outcome,
       withdrawnInvites: withdrawnInvites.length,
+      revokedTokens: revokedTokens.length,
     });
-    return ok({ outcome, withdrawnInvites });
+    return ok({ outcome, withdrawnInvites, revokedTokenIds: revokedTokens });
   } catch (error) {
     logger.error("Failed to remove org member", error instanceof Error ? error : undefined, {
       orgId,

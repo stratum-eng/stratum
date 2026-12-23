@@ -277,6 +277,59 @@ export async function listWebhooks(
   }
 }
 
+/** A webhook whose creator is no longer an active member of the org (SI-428). */
+export interface FormerMemberWebhook {
+  webhook: Webhook;
+  /** The creator's username, or null when no account has that id any more. */
+  creatorUsername: string | null;
+  /**
+   * `former`: the creator is no longer in the org. `deactivated`: they still
+   * are, but their account is disabled (SCIM deactivation keeps the
+   * membership).
+   */
+  creatorState: "former" | "deactivated";
+}
+
+/** D1 refuses a statement with more than 100 bound values. */
+const PROJECT_IDS_PER_QUERY = 90;
+
+/**
+ * The webhooks on the given projects (an org's own) whose creator is no longer
+ * an active member of the org: out of it, or still in it with a disabled
+ * account. Such a webhook keeps delivering, since it belongs to the project;
+ * the org's members page lists them so an admin can see and review them.
+ * Oldest first.
+ */
+export async function listFormerMemberWebhooks(
+  db: D1Database,
+  orgId: string,
+  projectIds: string[],
+): Promise<FormerMemberWebhook[]> {
+  type Row = WebhookRow & { creator_username: string | null; is_member: number };
+  const rows: Row[] = [];
+  for (let i = 0; i < projectIds.length; i += PROJECT_IDS_PER_QUERY) {
+    const chunk = projectIds.slice(i, i + PROJECT_IDS_PER_QUERY);
+    const result = await db
+      .prepare(
+        `SELECT w.*, u.username AS creator_username, (m.user_id IS NOT NULL) AS is_member
+           FROM webhooks w
+           LEFT JOIN users u ON u.id = w.created_by
+           LEFT JOIN org_members m ON m.org_id = ? AND m.user_id = w.created_by
+          WHERE w.project_id IN (${chunk.map(() => "?").join(", ")})
+            AND (m.user_id IS NULL OR u.disabled_at IS NOT NULL)`,
+      )
+      .bind(orgId, ...chunk)
+      .all<Row>();
+    rows.push(...(result.results ?? []));
+  }
+  rows.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  return rows.map((row) => ({
+    webhook: rowToWebhook(row),
+    creatorUsername: row.creator_username,
+    creatorState: row.is_member === 1 ? "deactivated" : "former",
+  }));
+}
+
 export async function deleteWebhook(
   db: D1Database,
   logger: Logger,

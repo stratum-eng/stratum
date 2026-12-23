@@ -148,20 +148,29 @@ also leaves every team of the org, so adding them back later gives them plain
 member access until they are put on a team again. A refused removal changes
 nothing.
 
-A removal takes effect on the member's next request: the org's projects refuse
-their API tokens, agents and OAuth grants as they refuse anyone outside the org
-(a private project reads as `404`). The invites they sent for the org that are
-still open are withdrawn and can't be accepted. What they made in the org's
+A removal takes effect on the member's next request. Their API tokens bound to
+the org are revoked with the removal (`401` from then on), and the removal's
+`org.member.removed` audit entry lists them in `revokedTokenIds` (an empty list
+when there were none); adding the person back doesn't bring a revoked token
+back. Their other credentials are not revoked: unbound API tokens, tokens bound
+to another org or to a project, agents and OAuth grants are refused by the
+org's projects as anyone outside the org is (a private project reads as `404`),
+and reach the org again only if an admin adds the person back. The invites they
+sent for the org that are still open are withdrawn and can't be accepted. What they made in the org's
 projects stays: their workspaces keep their work, and from then on only an org
 admin can commit to or delete them; their open changes stay visible to the org,
 and an admin can still merge or reject them; the webhooks they created keep
 delivering, since a webhook belongs to its project (see [Project
-webhooks](../../user-guide/getting-started.md#project-webhooks)). A member the
-org's identity provider deactivates over SCIM keeps their place in the org, but
-every credential they hold is refused with `401` (see
-[Authentication](../authentication.md)); their workspaces, changes and webhooks
-stay the same way, and the invites they sent can't be accepted while their
-account is disabled.
+webhooks](../../user-guide/getting-started.md#project-webhooks)). The org's
+members page (`/orgs/{slug}/members`) lists those webhooks for its admins under
+**Webhooks from former members**: each one's project, URL, who created it and
+whether it is active. A member the org's identity provider deactivates over
+SCIM keeps their place in the org, but every credential they hold is refused
+with `401` (see [Authentication](../authentication.md)); nothing is revoked, so
+reactivating the account restores them. Their workspaces, changes and webhooks
+stay the same way (the members page lists their webhooks too, marked
+deactivated), and the invites they sent can't be accepted while their account
+is disabled.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
 `/api/orgs/{slug}/teams` by the org's admins: a member who isn't one gets

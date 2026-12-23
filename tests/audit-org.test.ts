@@ -136,7 +136,11 @@ describe("org membership and team changes are audited into the org's trail", () 
       detail: { userId: "usr_bob", role: "admin", previousRole: "member" },
     });
     const removal = entries.find((e) => e.action === "org.member.removed");
-    expect(removal?.detail).toEqual({ userId: "usr_bob", previousRole: "admin" });
+    expect(removal?.detail).toEqual({
+      userId: "usr_bob",
+      previousRole: "admin",
+      revokedTokenIds: [],
+    });
   });
 });
 

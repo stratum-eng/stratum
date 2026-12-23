@@ -6109,7 +6109,9 @@ paths:
         second-factor policy. The owner cannot leave (`409 OWNER_CANNOT_LEAVE`)
         or be removed (`409 OWNER_CANNOT_BE_REMOVED`), and the org's last admin
         cannot leave or be removed (`409 LAST_ORG_ADMIN`). A removed member
-        also leaves every team of the org. A refused removal changes nothing.
+        also leaves every team of the org, and their API tokens bound to the
+        org are revoked with the removal (listed in the audit entry's
+        `revokedTokenIds`). A refused removal changes nothing.
       responses:
         "200":
           description: Member removed

@@ -24,18 +24,22 @@
  *      project, not to them;
  *   5. their change stays visible to the team, and an admin can still merge
  *      or reject it, where they can't;
- *   6. the audit log records it;
- *   7. letting them back in brings none of the three credentials back.
+ *   6. the audit log records it, and what it did to their credentials;
+ *   7. letting them back in brings back what the design says it does.
  *
  * The two ways out work differently. A removal takes the person out of the
- * org and leaves their account alone: their credentials still sign in and are
- * refused by the org's access checks, as anyone outside the org is (404 on a
- * read of the private project; 403 on some writes, as for an outsider). A
- * SCIM deactivation leaves them in the org and disables the account, so every
- * credential is refused at sign-in (401).
+ * org and leaves their account alone, except that their API tokens bound to
+ * the org are revoked (401 from then on, and for good: re-adding them doesn't
+ * bring a revoked token back). Their agent and OAuth token still sign in and
+ * are refused by the org's access checks, as anyone outside the org is (404
+ * on a read of the private project; 403 on some writes, as for an outsider),
+ * and work again if an admin adds them back. A SCIM deactivation leaves them
+ * in the org and disables the account, so every credential is refused at
+ * sign-in (401) and nothing is revoked: reactivating the account restores
+ * them all (docs/api/authentication.md).
  *
- * Checks today's code does not meet are in {@link KNOWN_GAPS}, skipped until
- * their follow-up lands.
+ * Checks today's code does not meet would go in {@link KNOWN_GAPS}, skipped
+ * until their follow-up lands. None today.
  *
  * The whole Worker runs (`src/index.ts`) over SQLite with the production
  * migrations; the Artifacts binding is `helpers/fake-artifacts-namespace.ts`
@@ -97,20 +101,7 @@ type Credential = (typeof CREDENTIALS)[number];
  * `"<exit> <check>"`, each with a line on its follow-up. Each is skipped until
  * it lands.
  */
-const KNOWN_GAPS: Record<string, string> = {
-  "removed readmit":
-    "removal is to end the member's org-scoped API tokens; agents and OAuth grants come back on a deliberate re-add: change pending",
-  "deactivated readmit":
-    "reactivation restores the account's credentials by design (docs/api/authentication.md); this check is to be reworded with the removal change",
-  "removed members page":
-    "the members page does not list webhooks a former member created: not built",
-  "deactivated members page":
-    "the members page does not list webhooks a former member created: not built",
-  "removed audit credentials":
-    "the removal's audit entry does not name the credentials it ended: not built",
-  "deactivated audit credentials":
-    "the deactivation's audit entry names agents but not tokens or grants: not built",
-};
+const KNOWN_GAPS: Record<string, string> = {};
 
 const logger = createLogger({ component: "org-member-removal" });
 
@@ -420,33 +411,41 @@ function check(exit: Exit, name: string, title: string, fn: () => Promise<void>)
 interface Case {
   /** What each credential gets on each probe once they are out. */
   probes: Record<string, number>;
-  /** What their credentials get on a read of their workspace or change, and on writes to it. */
-  refusal: number;
+  /** What each credential gets on a read of their workspace or change, and on writes to it. */
+  refusal: Record<Credential, number>;
   /** [read the change, merge it, reject it], per credential. */
   change: Record<Credential, [number, number, number]>;
   /** The audit rows the exit writes: action, actor, subject and detail. */
   audit: () => Array<Record<string, unknown>>;
+  /** What each credential gets on [read the project, create a workspace] once let back in. */
+  readmitted: Record<Credential, [number, number]>;
 }
 
 const CASES: Record<Exit, Case> = {
   removed: {
-    // A read of the private project is a 404, as for anyone outside the org.
-    // Creating a workspace or opening a change is a 403 "Project access
-    // denied", the answer an outsider gets on those routes too
-    // (`refuseProjectAccess` in src/utils/authz.ts); a commit is a 404.
+    // Their token bound to the org is revoked, so it gets 401 everywhere.
+    // For the agent and OAuth token, a read of the private project is a 404,
+    // as for anyone outside the org. Creating a workspace or opening a change
+    // is a 403 "Project access denied", the answer an outsider gets on those
+    // routes too (`refuseProjectAccess` in src/utils/authz.ts); a commit is a
+    // 404.
     probes: Object.fromEntries(
-      CREDENTIALS.flatMap((credential) => [
-        [`${credential} get project`, 404],
-        [`${credential} list files`, 404],
-        [`${credential} create workspace`, 403],
-        [`${credential} commit`, 404],
-        [`${credential} open change`, 403],
-      ]),
+      CREDENTIALS.flatMap((credential) =>
+        credential === "token"
+          ? probes(credential).map(([name]) => [`${credential} ${name}`, 401])
+          : [
+              [`${credential} get project`, 404],
+              [`${credential} list files`, 404],
+              [`${credential} create workspace`, 403],
+              [`${credential} commit`, 404],
+              [`${credential} open change`, 403],
+            ],
+      ),
     ),
-    refusal: 404,
-    // An agent may never merge or reject (401 for any agent); the others are
-    // refused as non-members (403).
-    change: { token: [404, 403, 403], agent: [404, 401, 401], oauth: [404, 403, 403] },
+    refusal: { token: 401, agent: 404, oauth: 404 },
+    // An agent may never merge or reject (401 for any agent); the OAuth token
+    // is refused as a non-member (403); the revoked token is refused at sign-in.
+    change: { token: [401, 401, 401], agent: [404, 401, 401], oauth: [404, 403, 403] },
     audit: () => [
       // Their open invite, withdrawn in the same batch as the removal (SI-274).
       {
@@ -461,9 +460,14 @@ const CASES: Record<Exit, Case> = {
         actor_type: "user",
         actor_id: "usr_admin",
         subject: ids.org,
-        detail: { userId: "usr_member", previousRole: "member" },
+        detail: { userId: "usr_member", previousRole: "member", revokedTokenIds: [ids.token] },
       },
     ],
+    // Re-added by an admin: the revoked token stays revoked; the agent and the
+    // OAuth token reach the project again, since they were never ended, with
+    // plain member access: the removal took them off the Writers team, so
+    // they read (200) and can't create a workspace (403) until put back on one.
+    readmitted: { token: [401, 401], agent: [200, 403], oauth: [200, 403] },
   },
   deactivated: {
     probes: Object.fromEntries(
@@ -471,7 +475,7 @@ const CASES: Record<Exit, Case> = {
         probes(credential).map(([name]) => [`${credential} ${name}`, 401]),
       ),
     ),
-    refusal: 401,
+    refusal: { token: 401, agent: 401, oauth: 401 },
     change: { token: [401, 401, 401], agent: [401, 401, 401], oauth: [401, 401, 401] },
     audit: () => {
       const detail = {
@@ -488,6 +492,9 @@ const CASES: Record<Exit, Case> = {
         detail,
       }));
     },
+    // Reactivated over SCIM: the account is enabled again and, since nothing
+    // was revoked, every credential works again (docs/api/authentication.md).
+    readmitted: { token: [200, 201], agent: [200, 201], oauth: [200, 201] },
   },
 };
 
@@ -541,7 +548,8 @@ describe.each<Exit>(["removed", "deactivated"])("a member who is %s", (exit) => 
         (await call(credential, "POST", `${WORKSPACES}/ws-member/update`, {})).status,
         (await call(credential, "DELETE", `${WORKSPACES}/ws-member`)).status,
       ];
-      expect(answers, credential).toEqual([refusal, refusal, refusal]);
+      const refused = refusal[credential];
+      expect(answers, credential).toEqual([refused, refused, refused]);
     }
     expect(await headOf("ws-member")).toBe(head);
     expect(await workspaceNames()).toContain("ws-member");
@@ -589,17 +597,29 @@ describe.each<Exit>(["removed", "deactivated"])("a member who is %s", (exit) => 
   });
 
   check(exit, "members page", "4. the members page lists the webhooks they created", async () => {
+    const membersPage = async () => {
+      const session = must(await createSession(env.DB, "usr_admin", logger));
+      const page = await worker.fetch(
+        new Request(`${ORIGIN}/orgs/acme/members`, {
+          headers: { Accept: "text/html", Cookie: `stratum_session=${session.id}` },
+        }),
+        env,
+        ctx,
+      );
+      expect(page.status).toBe(200);
+      return page.text();
+    };
+    // While they are an active member, their webhook is not listed.
+    expect(await membersPage()).not.toContain(HOOK_URL);
+
     await leave(exit);
-    const session = must(await createSession(env.DB, "usr_admin", logger));
-    const page = await worker.fetch(
-      new Request(`${ORIGIN}/orgs/acme/members`, {
-        headers: { Accept: "text/html", Cookie: `stratum_session=${session.id}` },
-      }),
-      env,
-      ctx,
-    );
-    expect(page.status).toBe(200);
-    expect(await page.text()).toContain(HOOK_URL);
+    const html = await membersPage();
+    expect(html).toContain("Webhooks from former members");
+    expect(html).toContain(HOOK_URL);
+    expect(html).toContain("@member");
+    // Removed people are out of the org; deactivated people keep their place.
+    expect(html).toContain(exit === "removed" ? "(no longer a member)" : "(deactivated)");
+    expect(html).toContain('href="/@acme/app/webhooks"');
   });
 
   check(exit, "change", "5. their change stays visible, and an admin can merge it", async () => {
@@ -643,29 +663,47 @@ describe.each<Exit>(["removed", "deactivated"])("a member who is %s", (exit) => 
   check(
     exit,
     "audit credentials",
-    "6. the audit entry names the credentials it ended",
+    "6. the audit entry records what happened to their credentials",
     async () => {
       const since = count("SELECT COUNT(*) AS n FROM audit_log");
       await leave(exit);
-      const written = JSON.stringify(auditSince(since));
-      for (const id of [ids.token, ids.agent, ids.grant]) expect(written).toContain(id);
+      const revokedAt = (table: string, id: string) =>
+        (
+          raw.prepare(`SELECT revoked_at FROM ${table} WHERE id = ?`).get(id) as {
+            revoked_at: string | null;
+          }
+        ).revoked_at;
+      const written = auditSince(since);
+      if (exit === "removed") {
+        // A removal revokes their token bound to the org and names it; the
+        // agent and the OAuth grant are left as they are.
+        const entry = written.find((row) => row.action === "org.member.removed");
+        expect(entry?.detail).toMatchObject({ revokedTokenIds: [ids.token] });
+        expect(revokedAt("api_tokens", ids.token)).not.toBeNull();
+      } else {
+        // A deactivation revokes nothing: it names the agents that the
+        // disabled account makes inert, and reactivating restores them all.
+        for (const row of written) {
+          expect(row.detail).toMatchObject({ agentIds: [ids.agent] });
+          expect(row.detail).not.toHaveProperty("revokedTokenIds");
+        }
+        expect(revokedAt("api_tokens", ids.token)).toBeNull();
+      }
+      expect(revokedAt("oauth_tokens", ids.grant)).toBeNull();
+      expect(count("SELECT COUNT(*) AS n FROM agents WHERE id = ?", ids.agent)).toBe(1);
     },
   );
 
-  check(
-    exit,
-    "readmit",
-    "7. letting them back in brings none of their credentials back",
-    async () => {
-      await leave(exit);
-      await readmit(exit);
-      for (const credential of CREDENTIALS) {
-        expect((await call(credential, "GET", PROJECT)).status, credential).toBe(401);
-        expect(
-          (await call(credential, "POST", WORKSPACES, { name: `ws-back-${credential}` })).status,
-          credential,
-        ).toBe(401);
-      }
-    },
-  );
+  check(exit, "readmit", "7. letting them back in restores what the design says", async () => {
+    await leave(exit);
+    await readmit(exit);
+    const answers: Record<string, [number, number]> = {};
+    for (const credential of CREDENTIALS) {
+      answers[credential] = [
+        (await call(credential, "GET", PROJECT)).status,
+        (await call(credential, "POST", WORKSPACES, { name: `ws-back-${credential}` })).status,
+      ];
+    }
+    expect(answers).toEqual(CASES[exit].readmitted);
+  });
 });

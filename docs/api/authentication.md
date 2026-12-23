@@ -94,6 +94,10 @@ A binding only ever narrows: inside it, the token can still do no more than its
 owner can, under its scope. One project *or* one organization per token, not a
 set — create another token for another project.
 
+A token bound to an organization is revoked when its owner leaves the
+organization or is removed from it: it answers `401` from then on, and adding
+them back doesn't bring it back. Their other tokens are not revoked.
+
 Outside its binding a token learns nothing about what exists: every route
 answers an out-of-binding project exactly as it answers one that does not
 exist — `404` almost everywhere, even when the project is public. That holds on

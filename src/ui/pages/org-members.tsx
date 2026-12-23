@@ -26,6 +26,30 @@ export interface OrgTeamRow {
   members: Array<{ userId: string; username: string }>;
 }
 
+/**
+ * A webhook on one of the org's projects whose creator is no longer an active
+ * member (SI-428): `former` when they are out of the org, `deactivated` when
+ * SCIM disabled their account and they keep their place.
+ */
+export interface OrgFormerMemberWebhookRow {
+  id: string;
+  /** The project's path, `@acme/app`. */
+  project: string;
+  url: string;
+  /** The creator's username, or null when no account has that id any more. */
+  creator: string | null;
+  creatorState: "former" | "deactivated";
+  state: "active" | "paused" | "disabled";
+}
+
+/** A webhook's state in the words and badge the project's webhooks page uses. */
+const WEBHOOK_STATE: Record<OrgFormerMemberWebhookRow["state"], { label: string; badge: string }> =
+  {
+    active: { label: "Active", badge: "badge-merged" },
+    paused: { label: "Paused after repeated failures", badge: "badge-warning" },
+    disabled: { label: "Disabled", badge: "badge-rejected" },
+  };
+
 export type OrgMembersNotice =
   | { kind: "changed"; username: string; role: "member" | "admin" }
   | { kind: "added"; username: string; role: "member" | "admin" }
@@ -47,6 +71,8 @@ interface OrgMembersPageProps {
   org: { slug: string; name: string; ownerId: string };
   members: OrgMemberRow[];
   teams: OrgTeamRow[];
+  /** Webhooks created by people who are no longer active members (SI-428). */
+  formerMemberWebhooks?: OrgFormerMemberWebhookRow[];
   notice?: OrgMembersNotice;
   /** What the admin typed, kept when an add is refused (SI-240). */
   form?: { username: string; role: "member" | "admin" };
@@ -78,6 +104,7 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({
   org,
   members,
   teams,
+  formerMemberWebhooks = [],
   notice,
   form,
 }) => {
@@ -212,6 +239,54 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({
           </table>
         </div>
       </div>
+
+      {formerMemberWebhooks.length > 0 && (
+        <div class="card" id="former-member-webhooks">
+          <h2>Webhooks from former members</h2>
+          <p class="settings-help">
+            These webhooks were created by people who are no longer in {org.name}, or whose account
+            is deactivated. A webhook belongs to its project, so it keeps delivering until someone
+            with write on the project disables or deletes it there.
+          </p>
+          <div class="table-scroll">
+            <table class="table table-stack">
+              <thead>
+                <tr>
+                  <th scope="col">Webhook</th>
+                  <th scope="col">Project</th>
+                  <th scope="col">Created by</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {formerMemberWebhooks.map((row) => (
+                  <tr key={row.id}>
+                    <td class="cell-primary">
+                      <code class="webhook-url">{row.url}</code>
+                    </td>
+                    <td data-label="Project">
+                      <a href={`/${row.project}/webhooks`}>{row.project}</a>
+                    </td>
+                    <td data-label="Created by">
+                      {row.creator === null ? "A deleted account" : `@${row.creator}`}
+                      <span class="text-muted">
+                        {row.creatorState === "deactivated"
+                          ? " (deactivated)"
+                          : " (no longer a member)"}
+                      </span>
+                    </td>
+                    <td>
+                      <span class={`badge ${WEBHOOK_STATE[row.state].badge}`}>
+                        {WEBHOOK_STATE[row.state].label}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div class="card" id="teams">
         <h2>Teams</h2>

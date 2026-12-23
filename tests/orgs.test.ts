@@ -446,7 +446,7 @@ describe("DELETE /api/orgs/:slug/members/:uid", () => {
     });
     vi.mocked(removeOrgMember).mockResolvedValue({
       success: true,
-      data: { outcome: "removed", withdrawnInvites: [] },
+      data: { outcome: "removed", withdrawnInvites: [], revokedTokenIds: [] },
     });
   });
 
