@@ -873,3 +873,197 @@ describe("the settings page", () => {
     expect(html).not.toContain('href="#github"');
   });
 });
+
+describe("a reconnect while a grant revoke runs (SI-451)", () => {
+  const MARKER = "github_grant_revoke:4242";
+  const RESET = "github_connection_reset:usr_alice";
+  const kv = () => env.STATE as unknown as { store: Map<string, string> };
+
+  /** Holds GitHub's answer to every revocation until the returned function is called. */
+  function holdRevocations(): () => void {
+    let release: () => void = () => {};
+    stub.revokeGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => release();
+  }
+
+  /** A request whose background work, the revocation included, is left running. */
+  async function callNow(path: string, method = "GET", cookie = cookies.alice ?? "") {
+    const headers = new Headers({ Origin: ORIGIN, Cookie: cookie });
+    if (method === "POST") headers.set("Content-Type", "application/x-www-form-urlencoded");
+    return app.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method,
+        headers,
+        body: method === "POST" ? "" : undefined,
+      }),
+      env,
+      ctx,
+    );
+  }
+
+  async function markerSet(): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      if (kv().store.has(MARKER)) return;
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    throw new Error("the grant revoke never marked itself");
+  }
+
+  /** Index of the first recorded call to a path, to order two calls. */
+  function firstCallIndex(path: string, from = 0): number {
+    return stub.calls.findIndex(
+      (call, index) => index >= from && new URL(call.url).pathname === path,
+    );
+  }
+
+  it("waits for the revoke before redeeming the code, so the new token survives it", async () => {
+    await connectAs("alice", ALICE);
+    const state = await beginConnect("alice");
+    const code = stub.approve(ALICE);
+    const exchangesBefore = stub.callsTo("/login/oauth/access_token").length;
+    const release = holdRevocations();
+
+    expect((await callNow("/github/app/disconnect", "POST")).status).toBe(303);
+    await markerSet();
+    const connecting = callNow(`/github/app/callback?code=${code}&state=${state}`);
+    await new Promise((done) => setTimeout(done, 700));
+    // Still waiting: the code has not been traded for a token yet.
+    expect(stub.callsTo("/login/oauth/access_token")).toHaveLength(exchangesBefore);
+
+    release();
+    const res = await connecting;
+    await Promise.all(background.splice(0));
+
+    expect(settingsNotice(res)).toBe("github-connected");
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    const grantAt = firstCallIndex(`/applications/${STUB_CLIENT_ID}/grant`);
+    expect(grantAt).toBeGreaterThanOrEqual(0);
+    expect(firstCallIndex("/login/oauth/access_token", grantAt)).toBeGreaterThan(grantAt);
+    const fresh = stub.tokens.at(-1) ?? "";
+    expect(stub.revoked).not.toContain(fresh);
+    expect(rows().map((row) => row.user_id)).toEqual(["usr_alice"]);
+    expect(kv().store.has(MARKER)).toBe(false);
+    expect(kv().store.has(RESET)).toBe(false);
+  });
+
+  it("finds a reconnect that slipped past the marker, removes it, and says to connect again", async () => {
+    await connectAs("alice", ALICE);
+    const state = await beginConnect("alice");
+    const code = stub.approve(ALICE);
+    const release = holdRevocations();
+
+    expect((await callNow("/github/app/disconnect", "POST")).status).toBe(303);
+    await markerSet();
+    // Another location's KV read missed the marker: the reconnect goes straight through.
+    kv().store.delete(MARKER);
+    const res = await callNow(`/github/app/callback?code=${code}&state=${state}`);
+    expect(settingsNotice(res)).toBe("github-connected");
+    expect(rows().map((row) => row.user_id)).toEqual(["usr_alice"]);
+    const fresh = stub.tokens.at(-1) ?? "";
+
+    release();
+    await Promise.all(background.splice(0));
+
+    // GitHub ended the new token with the grant; the connection that held it is gone.
+    expect(stub.revoked).toContain(fresh);
+    expect(rows()).toEqual([]);
+    expect(kv().store.has(RESET)).toBe(true);
+    const settings = await (await call("/settings", { cookie: cookies.alice ?? "" })).text();
+    expect(settings).toContain("Your GitHub connection was reset. Connect GitHub again.");
+    for (const secret of issuedSecrets()) expect(recorded.lines.join("\n")).not.toContain(secret);
+
+    // Connecting again clears the notice.
+    expect(await connectAs("alice", ALICE)).toBe("github-connected");
+    expect(kv().store.has(RESET)).toBe(false);
+    const after = await (await call("/settings", { cookie: cookies.alice ?? "" })).text();
+    expect(after).not.toContain("Your GitHub connection was reset");
+  });
+
+  it("resets a reconnect still trading its code when the revoke ended", async () => {
+    await connectAs("alice", ALICE);
+    const state = await beginConnect("alice");
+    const code = stub.approve(ALICE);
+    // The reconnect's identity answer is held: it has its token, but has not
+    // stored it, while the revoke ends and runs its own check.
+    let releaseIdentity: () => void = () => {};
+    stub.nextUserGate = new Promise<void>((resolve) => {
+      releaseIdentity = resolve;
+    });
+    const exchangesBefore = stub.callsTo("/login/oauth/access_token").length;
+    const connecting = callNow(`/github/app/callback?code=${code}&state=${state}`);
+    for (let i = 0; i < 200; i++) {
+      if (stub.callsTo("/login/oauth/access_token").length > exchangesBefore) break;
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    const fresh = stub.tokens.at(-1) ?? "";
+
+    // The earlier connection is removed and its grant revoked meanwhile, which
+    // ends the reconnect's token too. Nothing is stored yet for the check to find.
+    await call("/github/app/disconnect", { method: "POST", cookie: cookies.alice ?? "" });
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    expect(stub.revoked).toContain(fresh);
+    expect(rows()).toEqual([]);
+
+    releaseIdentity();
+    const res = await connecting;
+    await Promise.all(background.splice(0));
+
+    // The reconnect checked its own token once stored, and reset itself.
+    expect(settingsNotice(res)).toBe("github-connect-failed");
+    expect(rows()).toEqual([]);
+    expect(kv().store.has(RESET)).toBe(true);
+    for (const secret of issuedSecrets()) expect(recorded.lines.join("\n")).not.toContain(secret);
+
+    expect(await connectAs("alice", ALICE)).toBe("github-connected");
+    expect(rows().map((row) => row.user_id)).toEqual(["usr_alice"]);
+    expect(kv().store.has(RESET)).toBe(false);
+  });
+
+  it("changes nothing else when nobody reconnects", async () => {
+    await connectAs("alice", ALICE);
+    const userCallsBefore = stub.calls.filter((c) => new URL(c.url).pathname === "/user").length;
+
+    await call("/github/app/disconnect", { method: "POST", cookie: cookies.alice ?? "" });
+
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    expect(rows()).toEqual([]);
+    // No connection was stored meanwhile, so nothing is checked at GitHub.
+    expect(stub.calls.filter((c) => new URL(c.url).pathname === "/user")).toHaveLength(
+      userCallsBefore,
+    );
+    expect(kv().store.has(MARKER)).toBe(false);
+    expect(kv().store.has(RESET)).toBe(false);
+  });
+
+  it("clears the marker when GitHub will not revoke the grant", async () => {
+    await connectAs("alice", ALICE);
+    stub.revokeAnswer = 500;
+    const release = holdRevocations();
+
+    await callNow("/github/app/disconnect", "POST");
+    await markerSet();
+    release();
+    await Promise.all(background.splice(0));
+
+    expect(stub.grantsRevoked).toEqual([]);
+    expect(kv().store.has(MARKER)).toBe(false);
+    expect(kv().store.has(RESET)).toBe(false);
+  });
+
+  it("leaves alone a reconnect GitHub still honours", async () => {
+    await connectAs("alice", ALICE);
+    const release = holdRevocations();
+    await callNow("/github/app/disconnect", "POST");
+    await markerSet();
+    release();
+    await Promise.all(background.splice(0));
+    stub.revokeGate = undefined;
+
+    // A connection made after the revoke ended is untouched by it.
+    expect(await connectAs("alice", ALICE)).toBe("github-connected");
+    expect(rows().map((row) => row.user_id)).toEqual(["usr_alice"]);
+    expect(kv().store.has(RESET)).toBe(false);
+  });
+});

@@ -173,7 +173,12 @@ interface SettingsPageProps {
  */
 export type GitHubConnectionView =
   | { state: "connected"; githubLogin: string; connectedAt: string }
-  | { state: "not_connected"; canConnect: boolean }
+  | {
+      state: "not_connected";
+      canConnect: boolean;
+      /** Their connection was reset by a GitHub grant revoke (SI-451); they should connect again. */
+      reset?: boolean;
+    }
   | { state: "unknown" };
 
 /**
@@ -686,6 +691,12 @@ const GitHubConnectionCard: FC<{ connection: GitHubConnectionView }> = ({ connec
       </p>
     ) : connection.canConnect ? (
       <>
+        {connection.reset === true && (
+          <p class="settings-help settings-notice" role="status">
+            Your GitHub connection was reset. Connect GitHub again. GitHub ended its authorization
+            while Stratum was revoking an earlier one for the same GitHub account.
+          </p>
+        )}
         <form method="post" action="/github/app/connect">
           <button type="submit" class="btn btn-primary">
             Connect GitHub
