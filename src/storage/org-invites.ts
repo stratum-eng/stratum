@@ -84,10 +84,19 @@ export function isOrgInviteId(id: string): boolean {
  * row) on the API, the org's invites page and MCP. No instance-administrator,
  * API-key, SCIM, system or org-creation path sends org invites. A sender
  * demoted to member is still in the org, so their invites still admit.
+ *
+ * A sender whose account is disabled (deactivated by SCIM, SI-428) keeps their
+ * `org_members` row, so the rule also requires the sender's account to be
+ * enabled: while it is disabled their open invites admit no one, as for a
+ * sender who left. Reactivating the account makes them admit again, as it
+ * restores the account's other credentials (`enableUser`).
  */
-const SENDER_STILL_IN_ORG = `EXISTS (SELECT 1 FROM org_members
+const SENDER_STILL_IN_ORG = `(EXISTS (SELECT 1 FROM org_members
             WHERE org_members.org_id = org_invites.org_id
-              AND org_members.user_id = org_invites.invited_by)`;
+              AND org_members.user_id = org_invites.invited_by)
+          AND NOT EXISTS (SELECT 1 FROM users
+            WHERE users.id = org_invites.invited_by
+              AND users.disabled_at IS NOT NULL))`;
 
 function fromRow(row: OrgInviteRow): OrgInvite {
   return {
