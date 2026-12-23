@@ -14,6 +14,8 @@
  *   times. After step 7 the rollback's first sync may answer `true` once, for
  *   Stratum's own `main` (runbook gap 16); `rollback-5` expects no such answer.
  * - Staging only. The URL, project and repository come from
+ *   `ops/cutover-staging.local.json` when it exists (written by
+ *   `cutover:dry-run-prepare`, SI-444, and gitignored), otherwise from
  *   `ops/cutover-staging.json` (names only, runbook gap 13), and production's
  *   URL, project or repository is refused before any call, `--plan` included.
  * - Each step's result is kept in a results file in the current directory, and
@@ -75,6 +77,11 @@ export type DryRunStep = (typeof DRY_RUN_STEPS)[number];
 
 /** The staging project and scratch repository, named once (runbook gap 13). */
 export const CONFIG_PATH = "ops/cutover-staging.json";
+/**
+ * The same names, kept out of git: read in place of `CONFIG_PATH` when it
+ * exists, so a dry run needs no change to the committed file (SI-444).
+ */
+export const LOCAL_CONFIG_PATH = "ops/cutover-staging.local.json";
 /** Each step's last result, in the directory the command runs in. */
 export const RESULTS_FILE = "cutover-dry-run-results.json";
 const RUNBOOK = "docs/developer/forge-mode-cutover.md";
@@ -101,7 +108,7 @@ export function mirrorOffBody(repo: string): Record<string, unknown> {
 export const DRY_RUN_USAGE = `usage: npm run cutover:dry-run -- <${DRY_RUN_STEPS.join("|")}|log> [--plan] [--token-file PATH] [--change chg_ID]
 
 Staging only: the Stratum URL, staging project and scratch repository come from
-${CONFIG_PATH}. The Stratum token is read from --token-file PATH (such as the
+${LOCAL_CONFIG_PATH} when it exists, otherwise ${CONFIG_PATH}. The Stratum token is read from --token-file PATH (such as the
 runbook's $STRATUM_AUTH) or the STRATUM_TOKEN environment variable, never from
 an argument. --plan prints every call a step would make and makes none. "log"
 prints the cutover log row from the steps run so far.`;
@@ -168,25 +175,29 @@ export interface StagingConfig {
   repo: string;
 }
 
-const CONFIG_KEYS = new Set(["note", "stratumUrl", "project", "repo"]);
+export const CONFIG_KEYS: ReadonlySet<string> = new Set(["note", "stratumUrl", "project", "repo"]);
 const SECRET_KEY_RE = /token|secret|auth|password|bearer|key|credential/i;
 
 /**
- * `ops/cutover-staging.json`: the staging URL, project and repository, and an
- * optional note. Any other key is refused, a token-like one by name.
+ * `ops/cutover-staging.json`, or the local file in its place (`path`): the
+ * staging URL, project and repository, and an optional note. Any other key is
+ * refused, a token-like one by name, and its value is never echoed.
  */
-export function parseStagingConfig(text: string | undefined): Parsed<StagingConfig> {
+export function parseStagingConfig(
+  text: string | undefined,
+  path: string = CONFIG_PATH,
+): Parsed<StagingConfig> {
   if (text === undefined) {
-    return { ok: false, message: `${CONFIG_PATH} is missing: it names the staging project` };
+    return { ok: false, message: `${path} is missing: it names the staging project` };
   }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return { ok: false, message: `${CONFIG_PATH} is not valid JSON` };
+    return { ok: false, message: `${path} is not valid JSON` };
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { ok: false, message: `${CONFIG_PATH} must hold one JSON object` };
+    return { ok: false, message: `${path} must hold one JSON object` };
   }
   const object = value as Record<string, unknown>;
   for (const key of Object.keys(object)) {
@@ -194,25 +205,40 @@ export function parseStagingConfig(text: string | undefined): Parsed<StagingConf
     if (SECRET_KEY_RE.test(key)) {
       return {
         ok: false,
-        message: `${CONFIG_PATH} has a key "${key}": the file holds names only, never a token. Remove it and use --token-file.`,
+        message: `${path} has a key "${key}": the file holds names only, never a token. Remove it and use --token-file.`,
       };
     }
-    return { ok: false, message: `${CONFIG_PATH} has an unknown key "${key}"` };
+    return { ok: false, message: `${path} has an unknown key "${key}"` };
   }
   const { stratumUrl, project, repo } = object;
   if (typeof stratumUrl !== "string" || typeof project !== "string" || typeof repo !== "string") {
     return {
       ok: false,
-      message: `${CONFIG_PATH} needs "stratumUrl", "project" and "repo", each a string`,
+      message: `${path} needs "stratumUrl", "project" and "repo", each a string`,
     };
   }
   if (sameName(project, PLACEHOLDER_PROJECT) || sameName(repo, PLACEHOLDER_REPO)) {
     return {
       ok: false,
-      message: `${CONFIG_PATH} still holds the runbook's placeholder. Put the staging project and scratch repository's names in it.`,
+      message: `${path} still holds the runbook's placeholder. Put the staging project and scratch repository's names in it, or run npm run cutover:dry-run-prepare.`,
     };
   }
   return { ok: true, value: { stratumUrl, project, repo } };
+}
+
+/**
+ * The staging names and the file they came from: the local file when this
+ * working tree has one, the committed file otherwise. The local file is never
+ * merged with the committed one: it stands on its own, under the same rules.
+ */
+export function readStagingConfig(readWorkingFile: (path: string) => string | undefined): {
+  path: string;
+  config: Parsed<StagingConfig>;
+} {
+  const local = readWorkingFile(LOCAL_CONFIG_PATH);
+  const path = local === undefined ? CONFIG_PATH : LOCAL_CONFIG_PATH;
+  const text = local ?? readWorkingFile(CONFIG_PATH);
+  return { path, config: parseStagingConfig(text, path) };
 }
 
 /**
@@ -222,21 +248,27 @@ export function parseStagingConfig(text: string | undefined): Parsed<StagingConf
  * Then `resolveTarget` applies `cutover:check`'s own guard without
  * `--production`, which refuses production's names and URL again.
  */
-export function resolveStagingTarget(config: StagingConfig): Parsed<Target> {
+export function resolveStagingTarget(
+  config: StagingConfig,
+  path: string = CONFIG_PATH,
+): Parsed<Target> {
   if (sameName(config.project.trim(), PRODUCTION_PROJECT)) {
     return {
       ok: false,
-      message: `${PRODUCTION_PROJECT} is production: the dry run is staging only`,
+      message: `${path}: ${PRODUCTION_PROJECT} is production: the dry run is staging only`,
     };
   }
   if (sameName(config.repo.trim(), PRODUCTION_REPO)) {
-    return { ok: false, message: `${PRODUCTION_REPO} is production: the dry run is staging only` };
+    return {
+      ok: false,
+      message: `${path}: ${PRODUCTION_REPO} is production: the dry run is staging only`,
+    };
   }
   let url: URL;
   try {
     url = new URL(config.stratumUrl);
   } catch {
-    return { ok: false, message: `${CONFIG_PATH}: stratumUrl must be ${STAGING_URL}` };
+    return { ok: false, message: `${path}: stratumUrl must be ${STAGING_URL}` };
   }
   const bare =
     url.username === "" &&
@@ -248,7 +280,7 @@ export function resolveStagingTarget(config: StagingConfig): Parsed<Target> {
   if (!bare || url.origin !== STAGING_URL) {
     return {
       ok: false,
-      message: `${CONFIG_PATH}: stratumUrl must be ${STAGING_URL}, the dry run is staging only`,
+      message: `${path}: stratumUrl must be ${STAGING_URL}, the dry run is staging only`,
     };
   }
   return resolveTarget({
@@ -1341,9 +1373,9 @@ export async function runDryRunCommand(argv: readonly string[], io: DryRunIo): P
   const parsed = parseDryRunArgs(argv);
   if (!parsed.ok) return refuse(parsed.message);
   const options = parsed.value;
-  const config = parseStagingConfig(io.readWorkingFile(CONFIG_PATH));
+  const { path, config } = readStagingConfig(io.readWorkingFile);
   if (!config.ok) return refuse(config.message);
-  const resolved = resolveStagingTarget(config.value);
+  const resolved = resolveStagingTarget(config.value, path);
   if (!resolved.ok) return refuse(resolved.message);
   const target = resolved.value;
 

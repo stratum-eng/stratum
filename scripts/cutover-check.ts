@@ -2408,3 +2408,23 @@ export async function runChecks(
   }
   return { results, notes };
 }
+
+/**
+ * The preflight's GitHub App installation check alone (`checkAppInstallation`),
+ * for `cutover:dry-run-prepare` (SI-444): the same reads and the same verdict,
+ * `pass` once App `appId` is installed on the target's repository with the
+ * permissions and events the runbook asks for. Read-only.
+ */
+export async function checkAppInstalled(
+  target: Target,
+  deps: CheckDeps,
+  appId: number,
+): Promise<CheckResult[]> {
+  const results: CheckResult[] = [];
+  const emit: Emit = (status, check, detail, source) => {
+    results.push({ status, check, detail, source });
+  };
+  const ctx: Context = { read: new Reader(deps, target), target, deps, emit, notes: [] };
+  await checkAppInstallation(ctx, appId);
+  return results;
+}

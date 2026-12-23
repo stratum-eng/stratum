@@ -914,6 +914,58 @@ stops at step 5, as its rollback says.
 Run this whole runbook, end to end, against staging first, including every
 rollback, then the steps again.
 
+### Prepare it in one command
+
+From a checkout of `main`, in the shell from [Set up the shell](#set-up-the-shell)
+with your staging token in `$STRATUM_AUTH`, and with `gh` signed in as someone
+who can create repositories under the scratch repository's owner, run
+`scripts/cutover-dry-run-prepare-run.ts`. Put your scratch repository, staging
+project and the staging App's id (from the App's settings page) in place of
+the placeholders:
+
+```bash
+npm run cutover:dry-run-prepare -- --scratch-repo owner/scratch-repository \
+  --project @staging-namespace/scratch-project --staging-app-id <staging App id> --plan
+npm run cutover:dry-run-prepare -- --scratch-repo owner/scratch-repository \
+  --project @staging-namespace/scratch-project --staging-app-id <staging App id> \
+  --token-file "$STRATUM_AUTH"
+```
+
+- With your own `gh` sign-in it creates the scratch repository, private, under
+  the owner you give, if it does not exist, and pushes a copy of production's
+  `main` to it (`git` signs in through `gh auth git-credential`; pushing the
+  workflow files needs the `workflow` scope, `gh auth refresh -s workflow`).
+  Production is only read. A repository that exists must be private, and its
+  `main` must be production's `main` or an ancestor of it, which it
+  fast-forwards (never forced), or the setup's policy commit on top of one
+  from an earlier run. Anything else stops it before any push.
+- It checks that the staging App is installed on the repository with the
+  permissions and events in [Before you start](#before-you-start), with
+  `cutover:check`'s own preflight check. If it is not, it prints the step
+  (install the staging App on that repository from the App's settings page)
+  and waits for Enter, then checks again; `q` stops.
+- It runs `cutover:dry-run-setup`'s `--apply` path, described below,
+  in-process: the policy entries and the two rulesets.
+- It sends the staging import with your token, and waits for it, printing its
+  status, 10 seconds apart for at most 15 minutes. A failed or cancelled
+  import stops it.
+- Then it writes the two names to `ops/cutover-staging.local.json`. Git
+  ignores that file. `cutover:dry-run` and `cutover:dry-run-setup` read it in
+  place of `ops/cutover-staging.json` when it exists, under the same rules:
+  names only, and a token-like key, the placeholders and production's names
+  are refused. It ends with the one-line change to `ops/cutover-staging.json`
+  for whoever records the names afterwards ([gap 13](#gaps-found-while-writing-this)).
+- `--plan` prints every call and GitHub action it would make, and makes none.
+  Before any call it refuses `stratum-eng/stratum`, production's URL and
+  project, and the placeholders. Production's App id is recorded only in
+  production's Protect Main, so a staging App id that is production's is
+  refused right after that one read, before anything else. The token is read
+  as `cutover:check` reads it and is never printed.
+
+The manual steps below are what it does, and stay the reference.
+
+### The manual steps
+
 Start with `scripts/cutover-dry-run-setup-run.ts`, from a checkout of `main`,
 once the scratch repository holds a copy of `main` and the staging App is
 installed on it. Put your scratch repository, staging project and the
@@ -961,6 +1013,9 @@ npm run cutover:dry-run-setup -- --scratch-repo owner/scratch-repository \
   production's project, the placeholder values, and a staging App id that is
   production's App id. It never reads or prints a token, and production is only
   read.
+- Without `--scratch-repo` it takes the scratch repository, and the project
+  unless `--project` is given, from `ops/cutover-staging.local.json` when it
+  exists, otherwise from `ops/cutover-staging.json`, under the dry run's rules.
 
 Use:
 
@@ -995,10 +1050,12 @@ own policy file, and fails if the project's file differs. It ends with the two
 
 Once the scratch project is imported, `scripts/cutover-dry-run-run.ts` sends
 each step's Stratum calls for you, so nobody copies the `curl` calls above one
-by one. Name the staging project and the scratch repository once, in
-`ops/cutover-staging.json`: names only, never a token. It holds the runbook's
-placeholders until the first dry run puts the real names in. Then, from a
-checkout of `main`, in the shell from [Set up the shell](#set-up-the-shell):
+by one. It reads the staging project and the scratch repository from
+`ops/cutover-staging.local.json`, which `cutover:dry-run-prepare` writes,
+when it exists, and otherwise from `ops/cutover-staging.json`: names only,
+never a token. The committed file holds the runbook's placeholders until
+someone records the real names there. Then, from a checkout of `main`, in the
+shell from [Set up the shell](#set-up-the-shell):
 
 ```bash
 npm run cutover:dry-run -- 1 --plan
@@ -1136,9 +1193,14 @@ printed. Fix anything this runbook got wrong before the cutover.
     App's id is read from the existing ruleset because the repository records it
     nowhere else.
 13. **The staging project and scratch repository are named in
-    `ops/cutover-staging.json` (SI-437).** The dry run needs both. Put the
-    real names in that file the first time, in place of the placeholders, and
-    record them in the cutover log's column for them (SI-318).
+    `ops/cutover-staging.json` (SI-437), or in `ops/cutover-staging.local.json`
+    (SI-444).** The dry run needs both. `npm run cutover:dry-run-prepare`
+    writes the local file, which git ignores and the dry run reads in place of
+    the committed one, so a dry run needs no change of its own first. It
+    prints the one-line change to `ops/cutover-staging.json`: whoever records
+    the names afterwards makes it in a change of its own, in place of the
+    placeholders, and records them in the cutover log's column for them
+    (SI-318).
 14. **Step 2's sync sent no `Content-Type`: fixed (SI-408).** The route took
     it for the settings page's form and answered `302` with an empty body, so
     "repeat until `hasUpdates: false`" could not be read. Every sync `curl`
