@@ -5,8 +5,17 @@ import {
   validateIpAllowlistInput,
 } from "../services/org-ip-allowlist";
 import {
+  revokeSsoCoveredCredentials,
+  type SsoCredentialRevocation,
+  ssoCredentialImpactFor,
+  totalCredentials,
+} from "../services/org-sso-credentials";
+import {
   noActiveConnectionMessage,
+  OWNER_SECOND_FACTOR_MESSAGE,
+  orgOwnerHasSecondFactor,
   readOrgSsoRequiredInForce,
+  SSO_OWNER_SECOND_FACTOR_REQUIRED,
   type SsoConnectionState,
   ssoConnectionState,
   writeOrgSsoRequired,
@@ -27,7 +36,7 @@ import type { Env } from "../types";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, forbidden, internalError, notFound, ok } from "../utils/response";
-import { orgStanding } from "./org-admin-access";
+import { orgStanding, requireOrgAdmin } from "./org-admin-access";
 
 /**
  * Org security policy (#256), mounted under `/api/orgs/:slug/security`.
@@ -47,9 +56,14 @@ import { orgStanding } from "./org-admin-access";
  * - `requireSsoForVerifiedDomains` (SI-411): browser sign-in for an address on
  *   one of the org's verified SSO domains must go through the org's IdP. Can
  *   be turned on only while the org's OIDC connection is enabled with verified
- *   domains (409 `SSO_CONNECTION_NOT_ACTIVE` otherwise). Kept in KV. Enforced
- *   at every browser sign-in and session use; see
- *   src/services/org-sso-required.ts.
+ *   domains (409 `SSO_CONNECTION_NOT_ACTIVE` otherwise), and only while the
+ *   org's owner has a passkey, which break-glass asks for (409
+ *   `SSO_OWNER_SECOND_FACTOR_REQUIRED` otherwise, SI-440). Kept in KV.
+ *   Enforced at every browser sign-in and session use; see
+ *   src/services/org-sso-required.ts. With it, `revokeExistingCredentials:
+ *   true` revokes the credentials that covered members made before (SI-440,
+ *   src/services/org-sso-credentials.ts); `POST …/security/sso-credentials/revoke`
+ *   does that on its own, any time.
  *
  * Any member may read the policy (they are subject to it); only an org admin
  * or the owner may change it.
@@ -135,10 +149,24 @@ app.get("/:slug/security", async (c) => {
     ctx.isAdmin && maxTokenLifetimeDays !== null
       ? await tokenLifetimeImpactFor(c.env, ctx.org, maxTokenLifetimeDays, ctx.logger)
       : undefined;
+  // Admins only (SI-440): counts of covered members' credentials, by kind and
+  // never by name, and whether the owner can pass break-glass's second factor.
+  const ssoImpact = ctx.isAdmin
+    ? await ssoCredentialImpactFor(c.env, ctx.org, ctx.logger)
+    : undefined;
+  // Only while the connection is active, when the setting can be turned on.
+  const ownerSecondFactor =
+    ssoImpact !== undefined && ssoImpact !== "no_active_connection"
+      ? await orgOwnerHasSecondFactor(c.env, ctx.logger, ctx.org.id)
+      : null;
   return ok({
     ...policyBody({ ...ctx.org, maxTokenLifetimeDays, requireSsoForVerifiedDomains }),
     ...(impact !== undefined ? { secondFactorImpact: impact } : {}),
     ...(lifetimeImpact !== undefined ? { tokenLifetimeImpact: lifetimeImpact } : {}),
+    ...(ssoImpact !== undefined && ssoImpact !== "no_active_connection"
+      ? { ssoCredentialImpact: ssoImpact }
+      : {}),
+    ...(ownerSecondFactor !== null ? { ssoOwnerHasSecondFactor: ownerSecondFactor } : {}),
   });
 });
 
@@ -148,6 +176,7 @@ interface PolicyUpdate {
   allowSelfLockout?: unknown;
   maxTokenLifetimeDays?: unknown;
   requireSsoForVerifiedDomains?: unknown;
+  revokeExistingCredentials?: unknown;
 }
 
 /** The body's `maxTokenLifetimeDays`: null or "off" turns the limit off. */
@@ -195,6 +224,20 @@ app.put("/:slug/security", async (c) => {
   }
   if (body.allowSelfLockout !== undefined && typeof body.allowSelfLockout !== "boolean") {
     return badRequest("allowSelfLockout must be a boolean");
+  }
+  if (
+    body.revokeExistingCredentials !== undefined &&
+    typeof body.revokeExistingCredentials !== "boolean"
+  ) {
+    return badRequest("revokeExistingCredentials must be a boolean");
+  }
+  // Revoking goes with turning the requirement on (SI-440); on its own it is
+  // POST …/security/sso-credentials/revoke.
+  const revokeExisting = body.revokeExistingCredentials === true;
+  if (revokeExisting && body.requireSsoForVerifiedDomains !== true) {
+    return badRequest(
+      "revokeExistingCredentials goes with requireSsoForVerifiedDomains: true; to revoke them on their own, POST /api/orgs/:slug/security/sso-credentials/revoke",
+    );
   }
 
   let maxTokenLifetime: TokenLifetimeDays | null | undefined;
@@ -290,6 +333,7 @@ app.put("/:slug/security", async (c) => {
     if (written.outcome === "no_active_connection") {
       return ssoConnectionNotActive(c, written.state);
     }
+    if (written.outcome === "owner_second_factor_missing") return ownerSecondFactorMissing(c);
   }
 
   if (ipAllowlist !== undefined) {
@@ -339,15 +383,91 @@ app.put("/:slug/security", async (c) => {
   const maxTokenLifetimeDays =
     maxTokenLifetime !== undefined ? maxTokenLifetime : currentMaxTokenLifetime;
 
-  return ok(
-    policyBody({
+  // Last, once everything else is saved (SI-440): revoke the credentials
+  // covered members made before, when asked, and say what is left.
+  let ssoCredentials: Record<string, unknown> = {};
+  if (requireSso === true) {
+    if (revokeExisting) {
+      const revocation = await revokeSsoCoveredCredentials(c, logger, {
+        org,
+        actorId: userId,
+        via: "api",
+      });
+      ssoCredentials = {
+        ssoCredentialRevocation: revocationBody(revocation),
+        ...(revocation.outcome === "done" ? { ssoCredentialImpact: revocation.remaining } : {}),
+      };
+    } else {
+      const impact = await ssoCredentialImpactFor(c.env, org, logger);
+      if (impact !== undefined && impact !== "no_active_connection") {
+        ssoCredentials = { ssoCredentialImpact: impact };
+      }
+    }
+  }
+
+  return ok({
+    ...policyBody({
       requireSecondFactor: required ?? org.requireSecondFactor,
       ipAllowlist: ipAllowlist ?? org.ipAllowlist,
       maxTokenLifetimeDays,
       requireSsoForVerifiedDomains: requireSso ?? currentRequireSso,
     }),
-  );
+    ...ssoCredentials,
+  });
 });
+
+/** What a batch revocation did, as the JSON answer carries it: counts, never names. */
+function revocationBody(revocation: SsoCredentialRevocation): Record<string, unknown> {
+  if (revocation.outcome === "done") {
+    const left = totalCredentials(revocation.remaining);
+    return {
+      revoked: revocation.revoked,
+      remaining: revocation.remaining,
+      complete:
+        left === 0 && revocation.remaining.truncated !== true && revocation.failed === undefined,
+      ...(revocation.failed !== undefined ? { error: revocation.failed } : {}),
+    };
+  }
+  return {
+    revoked: { apiTokens: 0, agents: 0, oauthGrants: 0 },
+    complete: false,
+    error:
+      revocation.outcome === "failed"
+        ? revocation.message
+        : noActiveConnectionMessage(revocation.state),
+  };
+}
+
+// Revoke, any time, the credentials that members the org's verified SSO
+// domains cover made before (SI-440). Org admins and the owner, as people
+// (`requireOrgAdmin`): a member who is not an admin gets 403, anyone else the
+// missing-org 404, an agent credential 401.
+app.post("/:slug/security/sso-credentials/revoke", async (c) => {
+  const ctx = await requireOrgAdmin(c, "Only an org admin can revoke the org's credentials");
+  if (ctx instanceof Response) return ctx;
+  const revocation = await revokeSsoCoveredCredentials(c, ctx.logger, {
+    org: ctx.org,
+    actorId: ctx.userId,
+    via: "api",
+  });
+  if (revocation.outcome === "no_active_connection") {
+    return ssoConnectionNotActive(c, revocation.state);
+  }
+  if (revocation.outcome === "failed") return internalError(revocation.message);
+  const body = revocationBody(revocation);
+  if (revocation.failed !== undefined && totalCredentials(revocation.revoked) === 0) {
+    return internalError(revocation.failed);
+  }
+  return ok({ org: ctx.org.slug, ...body });
+});
+
+/** 409: "Require SSO" needs the org's owner to have a second factor (SI-440). */
+function ownerSecondFactorMissing(c: AppContext): Response {
+  return c.json(
+    { error: OWNER_SECOND_FACTOR_MESSAGE, code: SSO_OWNER_SECOND_FACTOR_REQUIRED },
+    409,
+  );
+}
 
 /** 409: "Require SSO" needs an enabled connection with verified domains (SI-411). */
 function ssoConnectionNotActive(c: AppContext, state: SsoConnectionState): Response {

@@ -973,15 +973,23 @@ export type SecurityNoticeEvent =
   /**
    * The owner of an org that requires SSO signed in by magic link instead
    * (SI-411 break-glass). Sent every time, outside the per-kind rate limit.
+   * `refused` when the sign-in was refused because the owner has no second
+   * factor to pass (SI-440): no session was made.
    */
-  | { kind: "sso_break_glass"; orgSlug: string }
+  | { kind: "sso_break_glass"; orgSlug: string; refused?: "no_second_factor" }
   /**
    * Sent to every OTHER admin of that org when its owner signs in by
    * break-glass (SI-411), every time: the owner's mailbox alone should not be
    * the only place a break-glass sign-in is seen. Its one link is the org's
    * activity page.
    */
-  | { kind: "sso_break_glass_admin"; orgSlug: string; ownerUsername: string }
+  | {
+      kind: "sso_break_glass_admin";
+      orgSlug: string;
+      ownerUsername: string;
+      /** The owner's break-glass sign-in was refused: no second factor (SI-440). */
+      refused?: "no_second_factor";
+    }
   /**
    * An org admin revoked one of the account's credentials for that org
    * (SI-439): deleted it when it was limited to the org or one of its
@@ -996,6 +1004,19 @@ export type SecurityNoticeEvent =
       /** The token's or agent's name, or the OAuth client's self-registered name. */
       credentialName: string;
       outcome: "revoked" | "refused_for_org";
+    }
+  /**
+   * An org admin, requiring single sign-on for the org's verified domains,
+   * revoked the credentials the account had made for that org outside the
+   * identity provider (SI-440). One email per account for the whole batch,
+   * counting each kind (never naming one), sent every time.
+   */
+  | {
+      kind: "org_sso_credentials_revoked";
+      orgSlug: string;
+      apiTokens: number;
+      agents: number;
+      oauthGrants: number;
     };
 
 export type SecurityNoticeKind = SecurityNoticeEvent["kind"];
@@ -1131,6 +1152,20 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
           ),
       };
     case "sso_break_glass":
+      if (event.refused === "no_second_factor") {
+        return {
+          subject: "A sign-in to your Stratum account without single sign-on was refused",
+          lead: "Someone used an email link to sign in to your Stratum account, bypassing the single sign-on your organization requires. It was refused: as the organization's owner you can do this when its identity provider is down, but only with a passkey, and your account has none. If this was you, sign in through the identity provider and add a passkey. If it was not, someone may be able to read your email: secure your mailbox.",
+          facts: [["Organization", oneLine(event.orgSlug, 64)]],
+          action: "Add a passkey",
+          more: (n) =>
+            plural(
+              n,
+              "refused sign-in without single sign-on",
+              "refused sign-ins without single sign-on",
+            ),
+        };
+      }
       return {
         subject: "Your Stratum account signed in without single sign-on",
         lead: "Your Stratum account signed in with an email link, bypassing the single sign-on your organization requires. As the organization's owner you can do this when its identity provider is down; every such sign-in is recorded in the organization's audit log.",
@@ -1139,6 +1174,28 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
         more: (n) => plural(n, "sign-in without single sign-on", "sign-ins without single sign-on"),
       };
     case "sso_break_glass_admin":
+      if (event.refused === "no_second_factor") {
+        return {
+          subject: "A sign-in as your organization's owner without single sign-on was refused",
+          lead: "Someone used an email link to sign in as the owner of an organization you administer on Stratum, bypassing the single sign-on the organization requires. It was refused because the owner has no passkey, which that sign-in needs. The attempt is recorded in the organization's audit log.",
+          facts: [
+            ["Organization", oneLine(event.orgSlug, 64)],
+            ["Owner", oneLine(event.ownerUsername, 64)],
+          ],
+          action: "Review the organization's activity",
+          more: (n) =>
+            plural(
+              n,
+              "refused sign-in without single sign-on",
+              "refused sign-ins without single sign-on",
+            ),
+          aboutOrg: {
+            ifUnexpected:
+              "If you did not expect this, ask the owner whether it was them: someone may be able to read the owner's email.",
+            why: "Stratum sends this email to every admin of an organization that requires single sign-on whenever a sign-in as its owner without it is tried. It cannot be turned off.",
+          },
+        };
+      }
       return {
         subject: "Your organization's owner signed in without single sign-on",
         lead: "The owner of an organization you administer on Stratum signed in with an email link, bypassing the single sign-on the organization requires. The owner can do this when the identity provider is down; every such sign-in is recorded in the organization's audit log.",
@@ -1193,6 +1250,25 @@ function securityNoticeCopy(event: SecurityNoticeEvent): SecurityNoticeCopy {
         },
       };
     }
+    case "org_sso_credentials_revoked":
+      return {
+        subject: "An organization now requires single sign-on and stopped your Stratum credentials",
+        lead: "An admin of an organization you belong to on Stratum required single sign-on for your email address, and revoked the credentials you had made for it outside its identity provider. Those limited to that organization no longer work anywhere; the others (account-wide API tokens, agents, connected applications) no longer reach its projects but still work everywhere else, such as your personal projects and other organizations.",
+        facts: [
+          ["Organization", oneLine(event.orgSlug, 64)],
+          ["API tokens", String(event.apiTokens)],
+          ["Agents", String(event.agents)],
+          ["Connected applications", String(event.oauthGrants)],
+        ],
+        action: "Review your API tokens",
+        more: (n) =>
+          plural(n, "batch of credentials was revoked", "batches of credentials were revoked"),
+        aboutOrg: {
+          ifUnexpected:
+            "If you need this access, sign in through the organization's identity provider and create a new credential. If you think a credential was taken from you, revoke it in your settings and review your account's sessions, passkeys and tokens.",
+          why: "Stratum sends this email whenever an organization admin revokes your credentials. It cannot be turned off.",
+        },
+      };
     case "recovery_codes":
       return {
         subject: "New recovery codes were generated for your Stratum account",

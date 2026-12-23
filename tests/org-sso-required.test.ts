@@ -6,14 +6,15 @@
  * ES256 id_tokens, so jose verifies them for real). `acme` (owned by olive,
  * ada an admin, dev and cora (a contractor on a personal address) members)
  * has an enabled OIDC connection with `acme.example` verified; `beta` has an
- * unverified one. Each test names the rule it pins.
+ * unverified one. Olive has a passkey: requiring SSO needs the owner to have
+ * one, and break-glass asks for it (SI-440). Each test names the rule it pins.
  */
 import { Hono } from "hono";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { notifyOrgAdminsOfBreakGlass } from "../src/services/org-sso-required";
-import { mintBrowserSession } from "../src/services/second-factor";
+import { issueRecoveryCodes, mintBrowserSession } from "../src/services/second-factor";
 import { createAgentSignup } from "../src/storage/agent-signups";
 import { createApiToken } from "../src/storage/api-tokens";
 import { createMagicLink } from "../src/storage/magic-links";
@@ -148,6 +149,16 @@ beforeAll(async () => {
     emailDomains: ["beta.example"],
   });
   if (!betaConnection.success) throw new Error("connection setup");
+  // Requiring SSO needs the owner to have a second factor (SI-440).
+  const passkey = await insertPasskey(env.DB, logger, {
+    userId: "usr_olive",
+    name: "laptop",
+    credentialId: "cred-olive",
+    publicKey: "pk-olive",
+    counter: 0,
+    transports: [],
+  });
+  if (!passkey.success) throw new Error("passkey setup");
 });
 
 let originalFetch: typeof fetch;
@@ -252,6 +263,25 @@ async function magicLinkSignIn(
   );
   if (!made.success) throw new Error("magic link setup");
   return call("/auth/email/verify", { method: "POST", form: { token } });
+}
+
+/**
+ * The owner's break-glass sign-in, all the way: the magic link parks it behind
+ * the second factor (SI-440), and a recovery code (the no-script half of
+ * /auth/2fa) finishes it. Returns /auth/2fa's answer.
+ */
+async function breakGlassSignIn(): Promise<Response> {
+  const first = await magicLinkSignIn("olive@acme.example");
+  expect(first.headers.get("Location")).toBe("/auth/2fa");
+  expect(sessionCookie(first)).toBeUndefined();
+  const pending = /stratum_2fa=([^;]+)/.exec(first.headers.get("Set-Cookie") ?? "")?.[1];
+  const codes = await issueRecoveryCodes(env.DB, logger, "usr_olive");
+  if (!codes.success || pending === undefined) throw new Error("second factor setup");
+  return call("/auth/2fa/recovery", {
+    method: "POST",
+    form: { code: codes.data[0] ?? "" },
+    cookie: `stratum_2fa=${pending}`,
+  });
 }
 
 async function oauthCallback(provider: "github" | "google"): Promise<Response> {
@@ -564,10 +594,10 @@ describe("with the setting on", () => {
     const sentBefore = sent.length;
     const auditBefore = auditRows("org.sso_break_glass_sign_in").length;
 
-    const first = await magicLinkSignIn("olive@acme.example");
+    const first = await breakGlassSignIn();
     const cookie = sessionCookie(first);
     expect(cookie).toBeDefined();
-    const second = await magicLinkSignIn("olive@acme.example");
+    const second = await breakGlassSignIn();
     expect(sessionCookie(second)).toBeDefined();
 
     const rows = auditRows("org.sso_break_glass_sign_in");
@@ -682,7 +712,7 @@ describe("break-glass, hardened", () => {
     let res: Response;
     try {
       // The magic link asked to be remembered (30 days).
-      res = await magicLinkSignIn("olive@acme.example");
+      res = await breakGlassSignIn();
     } finally {
       kv.put = put as typeof kv.put;
     }
@@ -721,29 +751,16 @@ describe("break-glass, hardened", () => {
     );
   });
 
-  it("asks an owner who has a passkey for it, like any other sign-in", async () => {
-    const saved = await insertPasskey(env.DB, logger, {
-      userId: "usr_olive",
-      name: "laptop",
-      credentialId: "cred-olive",
-      publicKey: "pk-olive",
-      counter: 0,
-      transports: [],
-    });
-    if (!saved.success) throw new Error("passkey setup");
-    try {
-      const before = sessionCount("usr_olive");
-      const res = await magicLinkSignIn("olive@acme.example");
-      expect(res.headers.get("Location")).toBe("/auth/2fa");
-      expect(sessionCookie(res)).toBeUndefined();
-      expect(sessionCount("usr_olive")).toBe(before);
-    } finally {
-      raw.prepare("DELETE FROM webauthn_credentials WHERE user_id = ?").run("usr_olive");
-    }
+  it("asks the owner for their passkey, like any other sign-in", async () => {
+    const before = sessionCount("usr_olive");
+    const res = await magicLinkSignIn("olive@acme.example");
+    expect(res.headers.get("Location")).toBe("/auth/2fa");
+    expect(sessionCookie(res)).toBeUndefined();
+    expect(sessionCount("usr_olive")).toBe(before);
   });
 
   it("ends a break-glass session once ownership moves away", async () => {
-    const cookie = sessionCookie(await magicLinkSignIn("olive@acme.example"));
+    const cookie = sessionCookie(await breakGlassSignIn());
     expect((await call("/api/users/me", { session: cookie })).status).toBe(200);
     raw.prepare("UPDATE orgs SET owner_id = ? WHERE id = ?").run("usr_ada", acmeId);
     try {
@@ -756,7 +773,7 @@ describe("break-glass, hardened", () => {
   });
 
   it("answers 503 and keeps the session when the marker can't be read; tokens still work", async () => {
-    const cookie = sessionCookie(await magicLinkSignIn("olive@acme.example"));
+    const cookie = sessionCookie(await breakGlassSignIn());
     const rawId = cookie?.slice("stratum_session=".length) ?? "";
     const minted = await createApiToken(env.DB, logger, {
       userId: "usr_olive",

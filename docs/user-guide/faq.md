@@ -103,11 +103,14 @@ created; SSO derives one from your work email. An organization admin can also
 settings → Require single sign-on). Then magic link, GitHub and Google sign-in
 are refused for those addresses, and their existing browser sessions end on
 next use; accounts on other domains, API tokens, agent tokens and connected apps
-are not affected, and tokens already issued are not revoked. The organization's
-owner can still sign in by magic link if the identity provider is down; each such
-sign-in is audited and emailed to the owner and the other admins, and lasts at
-most 12 hours. The owner should register a passkey, which break-glass then asks
-for.
+are not affected. When turning it on, the admin can choose **Revoke them** to
+revoke the tokens, agents and connected apps that people on those domains made
+before (each owner is emailed once); the same button stays on the settings page
+afterwards. The organization's owner can still sign in by magic link if the
+identity provider is down, but only with their passkey too: each such sign-in,
+or refused attempt, is audited and emailed to the owner and the other admins, and
+a session lasts at most 12 hours. So the requirement can be turned on only while
+the owner has a passkey.
 See [Organization single sign-on](../api/authentication.md#organization-single-sign-on).
 
 ## What happens when an evaluation fails?

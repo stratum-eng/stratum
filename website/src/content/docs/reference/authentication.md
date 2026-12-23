@@ -305,7 +305,10 @@ An org admin or the owner can also **require** it: set
 `requireSsoForVerifiedDomains` with `PUT /api/orgs/{slug}/security`, or use
 **Require single sign-on** on the organization's settings page. It can be
 turned on only while the connection is enabled and its email domains are
-verified; otherwise the answer is `409 SSO_CONNECTION_NOT_ACTIVE`. Each change
+verified (otherwise `409 SSO_CONNECTION_NOT_ACTIVE`), and only while the
+organization's owner has a passkey (otherwise
+`409 SSO_OWNER_SECOND_FACTOR_REQUIRED`), because the owner's break-glass
+sign-in asks for it. Each change
 is recorded in the org's audit log (`org.sso_required_changed`, with who, the
 old and the new value) and shown on the org's activity page.
 
@@ -320,11 +323,26 @@ organization's verified domains:
   the next time it is used: a page load is sent to the same page, and an API
   call riding the cookie gets `401 SSO_REQUIRED` naming it.
 - API tokens, agent tokens, MCP OAuth grants already given and git credentials
-  keep working. Turning the requirement on does **not** revoke any API token or
-  agent token a covered person already holds; to bound how long such tokens
-  live, set the org's maximum API token lifetime (`maxTokenLifetimeDays`,
-  SI-403). The org's other rules (second factor, IP allowlist, token lifetime)
-  still apply to them.
+  keep working, unless the admin revokes them (below). The org's other rules
+  (second factor, IP allowlist, token lifetime) still apply to them.
+
+**Credentials made before.** A token, agent or connected app that a covered
+person made before SSO was required was made outside the identity provider's
+controls. When turning the requirement on, the settings page shows how many
+such credentials reach the organization's projects, per kind and never by
+name, with a **Revoke them** option, unchecked by default
+(`revokeExistingCredentials: true` with the API). Chosen, each is revoked as
+an admin revoking it alone would: an API token limited to the organization or
+one of its projects stops working everywhere; an account-wide token, an agent
+or a connected app stops reaching the organization's projects and keeps
+working elsewhere. Each is recorded in the audit log (`org.credential_revoked`,
+`reason: "sso_required"`), and each owner gets one email counting what was
+revoked. The same count and a **Revoke them** button stay on the settings
+page afterwards (`POST /api/orgs/{slug}/security/sso-credentials/revoke`), for
+anything made since. Left unchecked, nothing is revoked; to bound how long such
+tokens live instead, set the org's maximum API token lifetime
+(`maxTokenLifetimeDays`, SI-403). See
+[Organization credentials](/guides/org-credentials/).
 
 Which addresses count: the account's own address, and the address GitHub,
 Google or the identity provider asserts for that sign-in. The domain is the
@@ -350,9 +368,14 @@ and the time, linking to the org's activity page). The break-glass session
 lasts at most 12 hours whatever "remember me" said, and
 `POST /auth/sessions/refresh` refuses to extend it (`403
 SESSION_NOT_EXTENDABLE`; the session itself is kept until it expires). If the
-owner has a passkey, break-glass asks for it like any other sign-in. An owner
-without one relies on their mailbox alone, so the owner of an organization that
-requires SSO should register a passkey. Admins have no break-glass, and the
+owner's passkey is asked for after the link, like any other sign-in (a
+recovery code works too), so the owner's mailbox alone never opens the
+organization. An owner with no passkey is refused: no session is made, and the
+attempt is still recorded (`org.sso_break_glass_refused`) and emailed to the
+owner and every other admin. That is why the requirement can be turned on only
+while the owner has a passkey; an owner who removes theirs afterwards keeps the
+requirement on but has no break-glass until they add one again (saving the
+setting on again is refused until then). Admins have no break-glass, and the
 owner's other sessions end like anyone else's.
 
 **When the connection stops being active.** Enforcement needs an enabled

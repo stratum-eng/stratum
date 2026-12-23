@@ -313,7 +313,8 @@ async function orgTokenLifetimeChanges(
 
 /**
  * The latest changes to the org's "Require SSO for verified domains" setting
- * (SI-411) and its owner's break-glass sign-ins, from its audit log, newest
+ * (SI-411) and its owner's break-glass sign-ins, those refused for want of a
+ * second factor (SI-440) included, from its audit log, newest
  * first: who, what and when. A failed read shows none rather than failing the
  * feed.
  */
@@ -322,7 +323,7 @@ async function orgSsoChanges(
   logger: Logger,
   orgId: string,
 ): Promise<OrgSsoChange[]> {
-  const [changed, breakGlass] = await Promise.all([
+  const [changed, breakGlass, refused] = await Promise.all([
     queryAuditLog(c.env.DB, logger, {
       orgId,
       action: "org.sso_required_changed",
@@ -331,6 +332,11 @@ async function orgSsoChanges(
     queryAuditLog(c.env.DB, logger, {
       orgId,
       action: "org.sso_break_glass_sign_in",
+      limit: ORG_POLICY_CHANGES_SHOWN,
+    }),
+    queryAuditLog(c.env.DB, logger, {
+      orgId,
+      action: "org.sso_break_glass_refused",
       limit: ORG_POLICY_CHANGES_SHOWN,
     }),
   ]);
@@ -359,6 +365,12 @@ async function orgSsoChanges(
     for (const entry of breakGlass.data.entries) {
       if (entry.actorId === undefined) continue;
       entries.push({ kind: "break_glass", actorId: entry.actorId, at: entry.createdAt });
+    }
+  }
+  if (refused.success) {
+    for (const entry of refused.data.entries) {
+      if (entry.actorId === undefined) continue;
+      entries.push({ kind: "break_glass_refused", actorId: entry.actorId, at: entry.createdAt });
     }
   }
   return entries

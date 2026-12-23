@@ -188,6 +188,8 @@ const MATRIX: Row[] = [
   ["PUT /api/orgs/:slug/security",                                          "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
   // Revoking a credential that reaches the org (SI-439): the fixture's is a member's account-wide token.
   ["DELETE /api/orgs/:slug/credentials/:kind/:id",                          "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
+  // Revoking the credentials the org's verified SSO domains cover (SI-440).
+  ["POST /api/orgs/:slug/security/sso-credentials/revoke",                  "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
   ["PUT /api/orgs/:slug/default-policy",                                    "admin",       ok,   ok,   403,   403,   404,     404,    403,  403,     401],
   ["DELETE /api/orgs/:slug/default-policy",                                 "admin",       ok,   ok,   403,   403,   404,     404,    403,  403,     401],
   ["PUT /api/orgs/:slug/sso",                                               "admin",       ok,   ok,   403,   403,   404,     404,    401,  403,     401],
@@ -211,6 +213,7 @@ const MATRIX: Row[] = [
   ["POST /orgs/:slug/settings/sso-required",                                "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
   ["POST /orgs/:slug/settings/token-lifetime",                              "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
   ["POST /orgs/:slug/settings/credentials/:kind/:id/revoke",                "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
+  ["POST /orgs/:slug/settings/sso-credentials/revoke",                      "admin",       ok,   ok,   404,   404,   404,     404,    404,  403,     404],
   // Anyone else signed in is sent back to the dashboard with "invite gone" (303).
   ["POST /orgs/:slug/invites/:id/join",                                     "invitee",     303,  303,  303,   303,   ok,      303,    404,  403,     404],
   ["POST /orgs/:slug/invites/:id/decline",                                  "invitee",     303,  303,  303,   303,   ok,      303,    404,  403,     404],
@@ -475,6 +478,8 @@ const PAGE_TO_API: Record<string, string> = {
   "POST /orgs/:slug/settings/token-lifetime": "PUT /api/orgs/:slug/security",
   "POST /orgs/:slug/settings/credentials/:kind/:id/revoke":
     "DELETE /api/orgs/:slug/credentials/:kind/:id",
+  "POST /orgs/:slug/settings/sso-credentials/revoke":
+    "POST /api/orgs/:slug/security/sso-credentials/revoke",
 };
 
 /** The people columns: who submits a form with a browser session, or nothing. */

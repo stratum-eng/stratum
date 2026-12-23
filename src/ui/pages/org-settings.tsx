@@ -25,6 +25,22 @@ export interface OrgSsoRequiredView {
   required: boolean;
   /** The org's OIDC connection: the setting can be turned on only when it is active. */
   connection: "none" | "unverified" | "disabled" | "active";
+  /**
+   * Whether the org's owner has a passkey (SI-440): the setting can be turned
+   * on only then, because break-glass asks for it. Absent when unreadable.
+   */
+  ownerHasSecondFactor?: boolean;
+  /**
+   * Credentials of members the verified domains cover that still reach the
+   * org (SI-440), by kind, never by name. Absent without an active connection
+   * or when they can't be counted.
+   */
+  credentialImpact?: {
+    apiTokens: number;
+    agents: number;
+    oauthGrants: number;
+    truncated?: true;
+  };
 }
 
 /** One credential that can reach the org's projects (SI-439), as the page lists it. */
@@ -54,8 +70,26 @@ export type OrgSettingsNotice =
   | { kind: "saved"; change: "set" | "changed" | "unchanged" | "removed" }
   | { kind: "credential"; outcome: "revoked" | "refused_for_org" | "unchanged" }
   | { kind: "lifetime"; change: "changed" | "unchanged" }
-  | { kind: "sso"; change: "on" | "off" | "unchanged" }
+  | { kind: "sso"; change: "on" | "off" | "unchanged"; credentials?: SsoCredentialsOutcome }
+  | { kind: "sso_credentials"; outcome: SsoCredentialsOutcome }
   | { kind: "error"; message: string };
+
+/** What revoking the covered members' credentials did (SI-440): all of them, or some left. */
+export type SsoCredentialsOutcome = "revoked" | "partial" | "none";
+
+const SSO_CREDENTIALS_TEXT: Record<SsoCredentialsOutcome, string> = {
+  revoked:
+    "The credentials that members on the verified domains made before were revoked, and each owner was emailed once. Org-limited API tokens no longer work anywhere; the others no longer reach this organization's projects.",
+  partial:
+    "Some of the credentials that members on the verified domains made before were revoked, and their owners emailed; the rest are counted below. Revoke them again to finish.",
+  none: "There were no credentials to revoke.",
+};
+
+function ssoCredentialsCountText(
+  impact: NonNullable<OrgSsoRequiredView["credentialImpact"]>,
+): string {
+  return `${plural(impact.apiTokens, "API token", "API tokens")}, ${plural(impact.agents, "agent", "agents")} and ${plural(impact.oauthGrants, "connected app", "connected apps")}${impact.truncated ? " (at least)" : ""}`;
+}
 
 const SSO_SAVED_TEXT: Record<"on" | "off" | "unchanged", string> = {
   on: "Single sign-on is now required for the organization's verified email domains. Other sign-ins for those addresses are refused, and their browser sessions end the next time they are used.",
@@ -102,6 +136,10 @@ const LIFETIME_OPTIONS: ReadonlyArray<{ value: string; label: string; days: numb
   { value: "90", label: "90 days", days: 90 },
   { value: "365", label: "365 days", days: 365 },
 ];
+
+function totalOf(counts: { apiTokens: number; agents: number; oauthGrants: number }): number {
+  return counts.apiTokens + counts.agents + counts.oauthGrants;
+}
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -178,8 +216,10 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
                 : notice.kind === "lifetime"
                   ? LIFETIME_SAVED_TEXT[notice.change]
                   : notice.kind === "sso"
-                    ? SSO_SAVED_TEXT[notice.change]
-                    : SAVED_TEXT[notice.change]}
+                    ? `${SSO_SAVED_TEXT[notice.change]}${notice.credentials !== undefined ? ` ${SSO_CREDENTIALS_TEXT[notice.credentials]}` : ""}`
+                    : notice.kind === "sso_credentials"
+                      ? SSO_CREDENTIALS_TEXT[notice.outcome]
+                      : SAVED_TEXT[notice.change]}
           </p>
         </div>
       )}
@@ -194,26 +234,44 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
             their existing browser sessions end the next time they are used. Accounts on other
             domains, such as contractors with a personal address, keep their usual sign-in. API
             tokens, agent tokens and connected apps keep working, under {org.name}'s other rules:
-            turning this on does not revoke any of them (limit their lifetime with the maximum API
-            token lifetime).
+            turning this on revokes none of them unless you choose to below.
           </p>
           <p class="settings-help">
             Break-glass: the organization's owner can still sign in with an email link if the
-            identity provider is down. Each such sign-in is recorded in the audit log, the owner and
-            every other admin are emailed every time, and the session lasts at most 12 hours and
-            can't be extended. If the owner has a passkey, break-glass asks for it too; without one,
-            it rests on the owner's mailbox alone, so the owner should register a passkey.
+            identity provider is down, but only with their passkey too, so the owner's mailbox alone
+            never opens the organization. That is why this can be turned on only while the owner has
+            a passkey. Each break-glass sign-in, and each one refused for want of a passkey, is
+            recorded in the audit log, the owner and every other admin are emailed every time, and
+            the session lasts at most 12 hours and can't be extended.
           </p>
           {ssoRequired === "unavailable" ? (
             <p class="settings-help settings-notice" role="alert">
               The current setting could not be read just now. Saving replaces it.
             </p>
           ) : (
-            ssoRequired.connection !== "active" && (
-              <p class="settings-help settings-notice">
-                {SSO_CONNECTION_TEXT[ssoRequired.connection]}
-              </p>
-            )
+            <>
+              {ssoRequired.connection !== "active" && (
+                <p class="settings-help settings-notice">
+                  {SSO_CONNECTION_TEXT[ssoRequired.connection]}
+                </p>
+              )}
+              {ssoRequired.ownerHasSecondFactor === false && (
+                <p class="settings-help settings-notice" id="sso-owner-second-factor">
+                  The organization's owner has no passkey. Single sign-on can be required only once
+                  they add one in their security settings, because break-glass asks for it.
+                </p>
+              )}
+              {ssoRequired.credentialImpact !== undefined && (
+                <p class="settings-help" id="sso-credentials">
+                  Members on the verified domains hold{" "}
+                  {ssoCredentialsCountText(ssoRequired.credentialImpact)} that reach {org.name}'s
+                  projects, made before single sign-on was required. Revoking them revokes API
+                  tokens limited to {org.name} everywhere, stops the others (account-wide tokens,
+                  agents, connected apps) reaching {org.name}'s projects only, records each in the
+                  audit log and emails each owner once.
+                </p>
+              )}
+            </>
           )}
           <form
             method="post"
@@ -242,12 +300,36 @@ export const OrgSettingsPage: FC<OrgSettingsPageProps> = ({
                 </option>
               </select>
             </label>
+            {ssoRequired !== "unavailable" &&
+              ssoRequired.credentialImpact !== undefined &&
+              totalOf(ssoRequired.credentialImpact) > 0 && (
+                <label class="checkbox-label">
+                  <input type="checkbox" name="revokeExistingCredentials" value="on" /> Revoke them
+                  when requiring single sign-on
+                </label>
+              )}
             <div class="settings-actions">
               <button type="submit" class="btn btn-primary">
                 Save single sign-on setting
               </button>
             </div>
           </form>
+          {ssoRequired !== "unavailable" &&
+            ssoRequired.required &&
+            ssoRequired.credentialImpact !== undefined &&
+            totalOf(ssoRequired.credentialImpact) > 0 && (
+              <form
+                method="post"
+                action={`/orgs/${org.slug}/settings/sso-credentials/revoke`}
+                class="settings-stack-form"
+              >
+                <div class="settings-actions">
+                  <button type="submit" class="btn btn-danger">
+                    Revoke them
+                  </button>
+                </div>
+              </form>
+            )}
         </div>
       )}
 

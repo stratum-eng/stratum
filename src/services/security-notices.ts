@@ -16,9 +16,13 @@
  * - recovery codes are regenerated (`recovery_codes`);
  * - an org admin revokes one of the account's credentials for that org
  *   (`org_credential_revoked`, SI-439), sent every time like break-glass;
+ * - an org admin requiring SSO revokes the credentials the account made for
+ *   the org outside its identity provider, one email for the batch
+ *   (`org_sso_credentials_revoked`, SI-440), sent every time;
  * - an org owner signs in by magic link while their org requires SSO, the
  *   break-glass sign-in (`sso_break_glass`, SI-411), and the same sign-in to
- *   each other admin of that org (`sso_break_glass_admin`). These kinds are
+ *   each other admin of that org (`sso_break_glass_admin`); both also when
+ *   such a sign-in is refused for want of a second factor (SI-440). These kinds are
  *   sent every time, outside the rate limit below: each use of break-glass is
  *   meant to be seen.
  *
@@ -171,7 +175,10 @@ export function securityNoticeRequest(
 
 /** Where each kind is reviewed and revoked. Fixed paths, never input. */
 function reviewPath(
-  kind: Exclude<SecurityNoticeKind, "sso_break_glass_admin" | "org_credential_revoked">,
+  kind: Exclude<
+    SecurityNoticeKind,
+    "sso_break_glass_admin" | "org_credential_revoked" | "org_sso_credentials_revoked"
+  >,
 ): string {
   switch (kind) {
     case "api_token":
@@ -196,6 +203,11 @@ function reviewPathFor(event: SecurityNoticeEvent): string {
   if (event.kind === "sso_break_glass_admin") {
     return `/orgs/${encodeURIComponent(event.orgSlug)}/activity`;
   }
+  // A refused break-glass sign-in (SI-440) is fixed by adding a passkey.
+  if (event.kind === "sso_break_glass" && event.refused !== undefined) {
+    return "/settings/security#passkeys";
+  }
+  if (event.kind === "org_sso_credentials_revoked") return "/settings#tokens";
   if (event.kind === "org_credential_revoked") {
     if (event.credentialKind === "oauth_grant") return "/settings#connections";
     if (event.credentialKind === "agent") return "/settings#agents";
@@ -211,6 +223,8 @@ const UNLIMITED_KINDS: ReadonlySet<SecurityNoticeKind> = new Set([
   // An org admin's revocation (SI-439): one email for each, as each is a
   // deliberate act on the account's credential.
   "org_credential_revoked",
+  // Requiring SSO revoked the account's credentials for the org (SI-440).
+  "org_sso_credentials_revoked",
 ]);
 
 function parseRecord(raw: string | null): LimitRecord | null {

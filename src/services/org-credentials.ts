@@ -156,7 +156,35 @@ export async function revokeOrgCredential(
   if (!found.success) return { outcome: "failed", message: "Could not read the credential" };
   const credential = found.data.credentials[0];
   if (credential === undefined) return { outcome: "not_found" };
+  return revokeListedOrgCredential(c, logger, { org, actorId, credential, via, now });
+}
 
+/**
+ * Revoke one credential already read from {@link readOrgCredentials} as
+ * reaching the org: {@link revokeOrgCredential} after its read, and the
+ * revocation of the credentials an org's verified SSO domains cover (SI-440),
+ * which reads them all at once. Each write checks again (the binding in the
+ * UPDATE, the refusal before it is stored), so a credential that changed since
+ * the read is `not_found` or `unchanged`, never wrongly revoked.
+ *
+ * `notifyOwner: false` leaves the owner's email to the caller, which sends one
+ * per owner for a batch; `reason` is recorded in the audit entry.
+ */
+export async function revokeListedOrgCredential(
+  c: AppContext,
+  logger: Logger,
+  args: {
+    org: Pick<Org, "id" | "slug">;
+    actorId: string;
+    credential: OrgCredential;
+    via: "api" | "page";
+    now?: Date;
+    notifyOwner?: boolean;
+    reason?: "sso_required";
+  },
+): Promise<OrgCredentialRevocation> {
+  const { org, actorId, credential, via } = args;
+  const now = args.now ?? new Date();
   let outcome: "revoked" | "refused_for_org";
   if (credential.reach === "org" && credential.limitedTo !== undefined) {
     let revoked: boolean;
@@ -221,15 +249,18 @@ export async function revokeOrgCredential(
       userId: credential.owner.id,
       outcome,
       via,
+      ...(args.reason !== undefined ? { reason: args.reason } : {}),
     },
   });
-  await notifySecurityEvent(c, logger, credential.owner.id, {
-    kind: "org_credential_revoked",
-    orgSlug: org.slug,
-    credentialKind: credential.kind,
-    credentialName: credential.name,
-    outcome,
-  });
+  if (args.notifyOwner !== false) {
+    await notifySecurityEvent(c, logger, credential.owner.id, {
+      kind: "org_credential_revoked",
+      orgSlug: org.slug,
+      credentialKind: credential.kind,
+      credentialName: credential.name,
+      outcome,
+    });
+  }
   return { outcome, credential };
 }
 

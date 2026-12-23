@@ -48,8 +48,9 @@ reversible deactivation enforced at every credential path. See
   GitHub and Google sign-in are refused for those addresses and their browser
   sessions end on next use; the owner keeps an audited magic-link
   break-glass, emailed to the owner and every other admin, capped at 12 hours
-  and not refreshable. Not covered: tokens already issued are not revoked
-  (use the SI-403 token lifetime).
+  and not refreshable, and asking for the owner's passkey (SI-440). Tokens,
+  agents and OAuth grants covered members made before can be revoked when
+  turning it on, or later (SI-440).
   See [api/authentication.md](./api/authentication.md#organization-single-sign-on).
 - **SAML** — only if a customer requires it; OIDC covers the major IdPs.
 - **SCIM Groups** — group push / team mapping; only Users sync today.

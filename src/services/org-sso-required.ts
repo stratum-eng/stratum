@@ -52,7 +52,9 @@
  * API tokens, agent tokens, OAuth grants already given (MCP clients, CLI
  * sign-ins) and git credentials are not browser sessions and keep working;
  * their own org rules (second factor, IP allowlist, SI-403 token lifetime)
- * still apply. Turning the setting on does not revoke any of them.
+ * still apply. Turning the setting on does not by itself revoke any of them:
+ * the admin may choose to revoke the ones covered people made, then or later
+ * (SI-440, src/services/org-sso-credentials.ts).
  *
  * Refusing GitHub or Google by the address they assert is not a boundary for
  * an account whose own address is on another domain: such an account is not
@@ -72,9 +74,14 @@
  * against the org's current owner on every use, so it cannot keep any other
  * session alive, and ownership moving away ends it.
  *
- * If the owner has a passkey, break-glass asks for it like any other sign-in
- * (`completeBrowserSignIn`); without one, break-glass rests on the owner's
- * mailbox alone. Owners of orgs that require SSO should register a passkey.
+ * Break-glass needs a second factor (SI-440): the owner's passkey is asked
+ * for like any other sign-in (`completeBrowserSignIn` parks the sign-in behind
+ * `/auth/2fa`), and `mintBrowserSession` mints a break-glass session only for
+ * a sign-in that passed it (a passkey or a recovery code). An owner with no
+ * passkey is refused, no session is made, and the attempt is audited
+ * (`org.sso_break_glass_refused`) and emailed like a break-glass sign-in, so
+ * the owner's mailbox alone never opens the org. To keep that true, the
+ * setting can be turned on only while the owner has a passkey.
  *
  * ## When the connection stops being active
  *
@@ -124,6 +131,7 @@ import {
 } from "../storage/org-sso-required";
 import { getSsoConnectionByOrgId } from "../storage/sso";
 import { getUser } from "../storage/users";
+import { countPasskeys } from "../storage/webauthn";
 import type { Env } from "../types";
 import { acceptsMediaType } from "../utils/accept";
 import { auditAuthFailure } from "../utils/auth-audit";
@@ -207,7 +215,47 @@ function coveringConnection(
   active: ReadonlyArray<ActiveSsoDomains>,
   domain: string,
 ): ActiveSsoDomains | undefined {
-  return active.find((connection) => connection.domains.includes(domain));
+  return active.find((connection) => domainCoveredBy(domain, connection.domains));
+}
+
+/** Whether a normalised domain is one of `domains`, exactly (never a parent or a suffix). */
+function domainCoveredBy(domain: string, domains: ReadonlyArray<string>): boolean {
+  return domain !== "" && domains.includes(domain);
+}
+
+/**
+ * Whether the org's verified domains cover an account's own address, as the
+ * requirement decides who it applies to: the address's normalised domain
+ * ({@link emailDomainOf}) is one of them exactly. Used for whose credentials
+ * the org may revoke when it requires SSO (SI-440).
+ */
+export function emailCoveredByDomains(
+  email: string | undefined,
+  domains: ReadonlyArray<string>,
+): boolean {
+  return email !== undefined && domainCoveredBy(emailDomainOf(email), domains);
+}
+
+/**
+ * The verified domains of the org's connection when it is active (enabled,
+ * domains verified), read where enforcement reads them; otherwise the
+ * connection's state. Null when it can't be read.
+ */
+export async function readOrgSsoCoverage(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  orgId: string,
+): Promise<
+  { state: "active"; domains: string[] } | { state: Exclude<SsoConnectionState, "active"> } | null
+> {
+  const active = await listActiveSsoDomains(env.DB, logger);
+  if (!active.success) return null;
+  const mine = active.data.find((connection) => connection.orgId === orgId);
+  if (mine !== undefined) return { state: "active", domains: mine.domains };
+  const state = await ssoConnectionState(env, logger, orgId);
+  if (state === null) return null;
+  // Became active between the two reads: it covers nothing this request saw.
+  return state === "active" ? { state: "active", domains: [] } : { state };
 }
 
 /** What a browser sign-in is, as the SSO rule judges it. */
@@ -418,6 +466,45 @@ export async function recordBreakGlassSignIn(
   return true;
 }
 
+/** Where a break-glass sign-in refused for want of a second factor is sent. */
+export const BREAK_GLASS_SECOND_FACTOR_PATH = "/auth/login?error=break_glass_second_factor";
+
+/**
+ * Record a break-glass sign-in refused because it did not pass a second factor
+ * (SI-440): the owner has no passkey, so the magic link alone would have
+ * opened the org. No session exists. Audited in the org's log as
+ * `org.sso_break_glass_refused` and emailed, every time, to the owner and
+ * every other admin of the org, as a break-glass sign-in is: a mailbox taken
+ * over is the case this refuses, so its owner's inbox must not be the only
+ * place it shows. Never throws.
+ */
+export async function recordBreakGlassRefused(
+  c: AppContext,
+  logger: Logger,
+  args: { userId: string; org: EnforcingOrg },
+): Promise<void> {
+  logger.warn("Break-glass sign-in refused: the owner has no second factor", {
+    userId: args.userId,
+    orgId: args.org.id,
+  });
+  await recordAudit(c.env.DB, logger, {
+    action: "org.sso_break_glass_refused",
+    actorType: "user",
+    actorId: args.userId,
+    subject: args.org.id,
+    orgId: args.org.id,
+    detail: { slug: args.org.slug, method: "magic-link", reason: "no_second_factor" },
+  });
+  await notifySecurityEvent(c, logger, args.userId, {
+    kind: "sso_break_glass",
+    orgSlug: args.org.slug,
+    refused: "no_second_factor",
+  });
+  await notifyOrgAdminsOfBreakGlass(c, logger, args.org, args.userId, ORG_ADMIN_PAGE_SIZE, {
+    refused: true,
+  });
+}
+
 /**
  * Tell every admin of the org other than the owner that the owner signed in
  * by break-glass, naming the owner (by username) and, in the email, the time.
@@ -432,6 +519,7 @@ export async function notifyOrgAdminsOfBreakGlass(
   org: EnforcingOrg,
   ownerId: string,
   pageSize: number = ORG_ADMIN_PAGE_SIZE,
+  options: { refused?: true } = {},
 ): Promise<void> {
   try {
     const owner = await getUser(c.env.DB, ownerId, logger);
@@ -448,6 +536,7 @@ export async function notifyOrgAdminsOfBreakGlass(
           kind: "sso_break_glass_admin",
           orgSlug: org.slug,
           ownerUsername,
+          ...(options.refused ? { refused: "no_second_factor" as const } : {}),
         });
       }
       const last = admins.data.at(-1);
@@ -643,7 +732,35 @@ export type OrgSsoRequiredWrite =
   | { outcome: "unchanged" }
   /** Turning it on needs an enabled connection with verified domains. */
   | { outcome: "no_active_connection"; state: SsoConnectionState }
+  /** Turning it on needs the org's owner to have a second factor (SI-440). */
+  | { outcome: "owner_second_factor_missing" }
   | { outcome: "failed"; message: string };
+
+/** Machine-readable code of the refusal to require SSO while the owner has no second factor. */
+export const SSO_OWNER_SECOND_FACTOR_REQUIRED = "SSO_OWNER_SECOND_FACTOR_REQUIRED";
+
+/** What an admin trying to turn the setting on is told when the owner has no second factor. */
+export const OWNER_SECOND_FACTOR_MESSAGE =
+  "The organization's owner needs a passkey (two-factor sign-in) on their account before single sign-on can be required: the owner's break-glass sign-in, for when the identity provider is down, asks for it.";
+
+/**
+ * Whether the org's owner (`orgs.owner_id`, whoever is asking) has a second
+ * factor: a passkey, the one second factor Stratum's sign-in asks for (the
+ * same count that decides whether a sign-in is parked behind `/auth/2fa`,
+ * and whether an admin may require a second factor for the org). Null when
+ * it can't be read, or the org is gone.
+ */
+export async function orgOwnerHasSecondFactor(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  orgId: string,
+): Promise<boolean | null> {
+  const org = await getOrgSlugAndOwner(env.DB, logger, orgId);
+  if (!org.success || org.data === null) return null;
+  const passkeys = await countPasskeys(env.DB, logger, org.data.ownerId);
+  if (!passkeys.success) return null;
+  return passkeys.data > 0;
+}
 
 /** What an admin trying to turn the setting on without an active connection is told. */
 export function noActiveConnectionMessage(state: SsoConnectionState): string {
@@ -663,8 +780,10 @@ export function noActiveConnectionMessage(state: SsoConnectionState): string {
  * Turn the setting on or off and audit the change (actor, old and new value,
  * how). Writing the value already in force changes nothing and writes no
  * audit entry. Turning it on is refused unless the org's connection is enabled
- * and its domains are verified. The caller has checked that the actor is an
- * org admin.
+ * and its domains are verified, and unless the org's owner has a second
+ * factor (SI-440), which break-glass asks for; saving it on again is refused
+ * the same way, though a setting already on is never turned off for it. The
+ * caller has checked that the actor is an org admin.
  */
 export async function writeOrgSsoRequired(
   env: Pick<Env, "STATE" | "DB">,
@@ -688,11 +807,18 @@ export async function writeOrgSsoRequired(
   // An unreadable record can still be replaced or removed: that is the fix.
   // A record bound to another version of the connection is off.
   const previous = current.success ? settingInForce(current.data, connection) : false;
+  if (required) {
+    if (connection.state !== "active") {
+      return { outcome: "no_active_connection", state: connection.state };
+    }
+    const ownerReady = await orgOwnerHasSecondFactor(env, logger, org.id);
+    if (ownerReady === null) {
+      return { outcome: "failed", message: "The owner's second factor could not be checked" };
+    }
+    if (!ownerReady) return { outcome: "owner_second_factor_missing" };
+  }
   if (current.success && previous === required && (required || current.data === null)) {
     return { outcome: "unchanged" };
-  }
-  if (required && connection.state !== "active") {
-    return { outcome: "no_active_connection", state: connection.state };
   }
   try {
     if (required && connection.state === "active") {

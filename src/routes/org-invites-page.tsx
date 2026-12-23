@@ -47,7 +47,15 @@ import {
   writeOrgDefaultPolicy,
 } from "../services/org-default-policy";
 import {
+  revokeSsoCoveredCredentials,
+  type SsoCredentialRevocation,
+  ssoCredentialImpactFor,
+  totalCredentials,
+} from "../services/org-sso-credentials";
+import {
   noActiveConnectionMessage,
+  OWNER_SECOND_FACTOR_MESSAGE,
+  orgOwnerHasSecondFactor,
   readOrgSsoRequiredInForce,
   ssoConnectionState,
   writeOrgSsoRequired,
@@ -107,6 +115,7 @@ import {
   OrgSettingsPage,
   type OrgSsoRequiredView,
   type OrgTokenLifetimeView,
+  type SsoCredentialsOutcome,
 } from "../ui/pages/org-settings";
 import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
@@ -735,16 +744,37 @@ async function tokenLifetimeView(
 /** The org's "Require SSO for verified domains" (SI-411) as the settings page shows it. */
 async function ssoRequiredView(
   c: AppContext,
-  org: { id: string },
+  org: { id: string; slug: string },
   logger: Logger,
 ): Promise<OrgSsoRequiredView | "unavailable"> {
-  const [inForce, connection] = await Promise.all([
+  const [inForce, connection, ownerHasSecondFactor, impact] = await Promise.all([
     readOrgSsoRequiredInForce(c.env, logger, org.id),
     ssoConnectionState(c.env, logger, org.id),
+    orgOwnerHasSecondFactor(c.env, logger, org.id),
+    ssoCredentialImpactFor(c.env, org, logger),
   ]);
   if (!inForce.success || connection === null) return "unavailable";
-  return { required: inForce.data, connection };
+  return {
+    required: inForce.data,
+    connection,
+    ...(ownerHasSecondFactor !== null ? { ownerHasSecondFactor } : {}),
+    ...(impact !== undefined && impact !== "no_active_connection"
+      ? { credentialImpact: impact }
+      : {}),
+  };
 }
+
+/** What a batch revocation (SI-440) did, as the redirect's closed vocabulary names it. */
+function ssoCredentialsOutcome(
+  revocation: Extract<SsoCredentialRevocation, { outcome: "done" }>,
+): SsoCredentialsOutcome {
+  const left = totalCredentials(revocation.remaining) > 0 || revocation.remaining.truncated;
+  if (left || revocation.failed !== undefined) return "partial";
+  return totalCredentials(revocation.revoked) > 0 ? "revoked" : "none";
+}
+
+/** The closed vocabulary a batch revocation redirects with (SI-440). */
+const SSO_CREDENTIALS_REVOKED = ["revoked", "partial", "none"] as const;
 
 /** The credentials that reach the org (SI-439), as the settings page lists them. */
 async function credentialsView(
@@ -822,7 +852,23 @@ app.get("/:slug/settings", async (c) => {
   if (lifetime)
     return renderSettings(c, access, { notice: { kind: "lifetime", change: lifetime } });
   const sso = SSO_SAVED.find((value) => value === c.req.query("sso"));
-  if (sso) return renderSettings(c, access, { notice: { kind: "sso", change: sso } });
+  const ssoCredentials = SSO_CREDENTIALS_REVOKED.find(
+    (value) => value === c.req.query("ssoCredentials"),
+  );
+  if (sso) {
+    return renderSettings(c, access, {
+      notice: {
+        kind: "sso",
+        change: sso,
+        ...(ssoCredentials !== undefined ? { credentials: ssoCredentials } : {}),
+      },
+    });
+  }
+  if (ssoCredentials) {
+    return renderSettings(c, access, {
+      notice: { kind: "sso_credentials", outcome: ssoCredentials },
+    });
+  }
   const credential = CREDENTIAL_REVOKED.find((value) => value === c.req.query("credential"));
   if (credential) {
     return renderSettings(c, access, { notice: { kind: "credential", outcome: credential } });
@@ -884,6 +930,9 @@ app.post("/:slug/settings/sso-required", async (c) => {
       status: 400,
     });
   }
+  // "Revoke them" (SI-440): unchecked unless the admin ticks it, and only
+  // with "Required".
+  const revokeExisting = body.revokeExistingCredentials === "on" && raw === "on";
   const written = await writeOrgSsoRequired(c.env, logger, {
     org,
     actorId: user.id,
@@ -896,6 +945,12 @@ app.post("/:slug/settings/sso-required", async (c) => {
       status: 409,
     });
   }
+  if (written.outcome === "owner_second_factor_missing") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: OWNER_SECOND_FACTOR_MESSAGE },
+      status: 409,
+    });
+  }
   if (written.outcome === "failed") {
     return renderSettings(c, access, {
       notice: { kind: "error", message: `${written.message}. Try again in a moment.` },
@@ -903,7 +958,46 @@ app.post("/:slug/settings/sso-required", async (c) => {
     });
   }
   const change = written.outcome === "unchanged" ? "unchanged" : raw;
-  return c.redirect(`/orgs/${org.slug}/settings?sso=${change}#sso-required`, 303);
+  let credentials = "";
+  if (revokeExisting) {
+    const revocation = await revokeSsoCoveredCredentials(c, logger, {
+      org,
+      actorId: user.id,
+      via: "page",
+    });
+    credentials = `&ssoCredentials=${revocation.outcome === "done" ? ssoCredentialsOutcome(revocation) : "partial"}`;
+  }
+  return c.redirect(`/orgs/${org.slug}/settings?sso=${change}${credentials}#sso-required`, 303);
+});
+
+// Revoke the credentials that members the org's verified SSO domains cover
+// made before (SI-440). Org admins only (`orgAdminSession`); the CSRF
+// middleware's same-origin check covers the form.
+app.post("/:slug/settings/sso-credentials/revoke", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const revocation = await revokeSsoCoveredCredentials(c, logger, {
+    org,
+    actorId: user.id,
+    via: "page",
+  });
+  if (revocation.outcome === "no_active_connection") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: noActiveConnectionMessage(revocation.state) },
+      status: 409,
+    });
+  }
+  if (revocation.outcome === "failed") {
+    return renderSettings(c, access, {
+      notice: { kind: "error", message: `${revocation.message}. Try again in a moment.` },
+      status: 500,
+    });
+  }
+  return c.redirect(
+    `/orgs/${org.slug}/settings?ssoCredentials=${ssoCredentialsOutcome(revocation)}#sso-required`,
+    303,
+  );
 });
 
 // Org maximum API token lifetime (SI-403): "off", "30", "90" or "365".

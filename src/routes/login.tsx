@@ -29,6 +29,10 @@ const ERROR_MESSAGES: Record<string, string> = {
   // the sign-in is refused rather than let through unchecked.
   sso_check_unavailable:
     "Your organization's single sign-on settings could not be checked just now. Please try again in a moment.",
+  // An org owner's break-glass sign-in (SI-411) needs a second factor
+  // (SI-440): the owner has no passkey, so the email link alone was refused.
+  break_glass_second_factor:
+    "Your organization requires single sign-on, and signing in with an email link instead needs a passkey on your account, which it does not have. Sign in through your identity provider, then add a passkey in your security settings.",
 };
 
 const SUCCESS_MESSAGES: Record<string, string> = {

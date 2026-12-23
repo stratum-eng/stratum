@@ -158,7 +158,14 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   hours. The session and its cookie are kept until they expire
 - `SSO_CONNECTION_NOT_ACTIVE` — `409`; `PUT /api/orgs/{slug}/security` asked to
   require single sign-on while the org's connection is not enabled with
-  verified domains. `connection` says which: `none`, `unverified` or `disabled`
+  verified domains, or `POST /api/orgs/{slug}/security/sso-credentials/revoke`
+  was called without such a connection (nothing is covered). `connection` says
+  which: `none`, `unverified` or `disabled`
+- `SSO_OWNER_SECOND_FACTOR_REQUIRED` — `409`; `PUT /api/orgs/{slug}/security`
+  asked to require single sign-on (or saved it on again) while the
+  organization's owner has no passkey. The owner's break-glass sign-in asks
+  for one, so the owner adds a passkey first. Nothing in the request was
+  saved, and a requirement already on stays on
 - `OWNER_CANNOT_LEAVE` — `409`; an organization's owner asked to remove
   themselves from it. The owner stays a member
 - `OWNER_CANNOT_BE_REMOVED` — `409`; an org admin asked to remove the

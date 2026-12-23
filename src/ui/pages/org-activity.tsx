@@ -40,10 +40,11 @@ export interface OrgTokenLifetimeChange {
 
 /**
  * A change to the org's "Require SSO for verified domains" setting, or a
- * break-glass sign-in by its owner (SI-411), from the audit log.
+ * break-glass sign-in by its owner (SI-411), or one refused for want of a
+ * second factor (SI-440), from the audit log.
  */
 export interface OrgSsoChange {
-  kind: "on" | "off" | "break_glass";
+  kind: "on" | "off" | "break_glass" | "break_glass_refused";
   /**
    * Who made the change, or the owner who signed in. Absent when Stratum
    * itself turned the requirement off (the connection had changed).
@@ -58,6 +59,8 @@ const SSO_CHANGE_TEXT: Record<OrgSsoChange["kind"], string> = {
   on: "required single sign-on for the verified domains",
   off: "stopped requiring single sign-on",
   break_glass: "signed in with an email link instead of single sign-on (break-glass)",
+  break_glass_refused:
+    "was refused an email-link sign-in instead of single sign-on (break-glass needs a passkey)",
 };
 
 const SSO_STOP_REASON_TEXT: Record<NonNullable<OrgSsoChange["reason"]>, string> = {
