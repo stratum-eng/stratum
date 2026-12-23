@@ -1621,6 +1621,7 @@ describe("Auth Signup/Login Integration Tests", () => {
         env.DB,
         expect.objectContaining({ email: "verified@example.com" }),
         expect.anything(),
+        expect.any(Function),
       );
 
       vi.restoreAllMocks();
@@ -1643,6 +1644,7 @@ describe("Auth Signup/Login Integration Tests", () => {
         env.DB,
         expect.objectContaining({ email: "cased@example.com" }),
         expect.anything(),
+        expect.any(Function),
       );
 
       vi.restoreAllMocks();

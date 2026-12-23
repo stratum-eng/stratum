@@ -443,11 +443,13 @@ describe("OAuth signup: choosing a username", () => {
         env.DB,
         expect.objectContaining({ email: "attacker@example.com" }),
         expect.anything(),
+        expect.any(Function),
       );
       expect(signInGitHubUser).not.toHaveBeenCalledWith(
         env.DB,
         expect.objectContaining({ email: "victim@example.com" }),
         expect.anything(),
+        expect.any(Function),
       );
       expect(pendingRecord(env, cookieValue(res, "stratum_pending_signup") ?? "")).toMatchObject({
         email: "attacker@example.com",
@@ -484,6 +486,7 @@ describe("OAuth signup: choosing a username", () => {
         env.DB,
         { githubId: "12345", email: "octo@example.com", username: "Octo_Cat" },
         expect.anything(),
+        expect.any(Function),
       );
       expect(cookieValue(res, "stratum_pending_signup")).toBeUndefined();
     });
@@ -735,6 +738,7 @@ describe("OAuth signup: choosing a username", () => {
         "12345",
         "Octo_Cat",
         expect.anything(),
+        expect.any(Function),
       );
       expect(createSession).toHaveBeenCalledWith(env.DB, "usr_new", expect.anything(), true, {});
       expect(cookieLine(res, "stratum_session")).toContain("stratum_session=sess_1");
@@ -862,6 +866,7 @@ describe("OAuth signup: choosing a username", () => {
         "12345",
         "Octo_Cat",
         expect.anything(),
+        expect.any(Function),
       );
       expect(createSession).toHaveBeenCalledWith(env.DB, "usr_1", expect.anything(), false, {});
       expect(kvOf(env).store.has(`pending_signup:${token}`)).toBe(false);

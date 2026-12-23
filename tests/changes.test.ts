@@ -3294,7 +3294,12 @@ describe("POST /api/changes/:id/github-pr", () => {
       );
 
       expect((await promote()).status).toBe(200);
-      expect(dropRejectedConnection).toHaveBeenCalledWith(env, "user_test", expect.anything());
+      expect(dropRejectedConnection).toHaveBeenCalledWith(
+        env,
+        "user_test",
+        expect.anything(),
+        undefined,
+      );
     });
 
     it("does not let one person's refusals stop the app reaching the repository", async () => {
@@ -6715,7 +6720,12 @@ describe("POST /api/changes/:id/github-pr/ready", () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ ready: true, markedAs: "app" });
-      expect(dropRejectedConnection).toHaveBeenCalledWith(env, "user_test", expect.anything());
+      expect(dropRejectedConnection).toHaveBeenCalledWith(
+        env,
+        "user_test",
+        expect.anything(),
+        undefined,
+      );
       expect(tokensUsed().filter((t) => t === "Bearer ghp_secret_token")).toHaveLength(2);
     });
 

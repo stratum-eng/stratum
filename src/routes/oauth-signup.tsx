@@ -20,6 +20,7 @@ import {
   type SignupIdentity,
 } from "../beta/signup-access";
 import { enforceSameOrigin } from "../middleware/csrf";
+import { revokeDroppedConnections } from "../services/github-pr-author";
 import { ssoRefusalForAssertedEmail } from "../services/org-sso-required";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
@@ -462,6 +463,7 @@ app.post("/", async (c) => {
         record.github.id,
         record.github.login,
         logger,
+        revokeDroppedConnections(c.env, logger, getWaitUntil(c)),
       );
       if (!linked.success) logger.error("Failed to link GitHub account", linked.error);
     }
@@ -559,6 +561,7 @@ app.post("/", async (c) => {
       record.github.id,
       record.github.login,
       logger,
+      revokeDroppedConnections(c.env, logger, getWaitUntil(c)),
     );
     if (!linked.success) logger.error("Failed to link GitHub account", linked.error, { userId });
   }

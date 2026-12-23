@@ -19,6 +19,9 @@ const mockLogger: Logger = {
   child: vi.fn(() => mockLogger),
 };
 
+/** These accounts hold no stored GitHub connection, so a link removes none. */
+const noDropped = vi.fn(async () => {});
+
 function seedUser(raw: ReturnType<typeof makeSqliteD1>["raw"], id: string): void {
   raw
     .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
@@ -143,6 +146,7 @@ describe("signInGitHubUser with a frozen account", () => {
       db,
       { githubId: "4242", email: "usr_1@example.com", username: "gh-usr" },
       mockLogger,
+      noDropped,
     );
 
     // Returned (so the callback can refuse it) but never linked: a link would
@@ -163,6 +167,7 @@ describe("signInGitHubUser with a frozen account", () => {
       db,
       { githubId: "4243", email: "usr_1@example.com", username: "gh-usr" },
       mockLogger,
+      noDropped,
     );
     expect(githubIdOf(raw, "usr_1")).toBeNull();
   });
@@ -175,6 +180,7 @@ describe("signInGitHubUser with a frozen account", () => {
       db,
       { githubId: "4244", email: "usr_1@example.com", username: "gh-usr" },
       mockLogger,
+      noDropped,
     );
     expect(result.success).toBe(true);
     expect(githubIdOf(raw, "usr_1")).toBe("4244");

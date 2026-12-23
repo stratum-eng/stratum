@@ -540,9 +540,12 @@ export async function checkInstallationAccess(
 }
 
 /**
- * Asks GitHub to invalidate the user token now that the check is done, so it
- * is as short-lived on GitHub's side as it is on ours. Best effort: a failure
- * leaves a token nobody holds, which expires on GitHub's own schedule.
+ * Asks GitHub to invalidate a user token Stratum no longer holds: one whose
+ * check is done, so it is as short-lived on GitHub's side as it is on ours, or
+ * one whose stored connection was removed (SI-441). Best effort: a failure
+ * leaves a token nobody holds, which expires on GitHub's own schedule. A 404
+ * or 422 is GitHub saying the token is already invalid (revoked, expired, or
+ * never its), which is what was asked for, so it counts as done.
  *
  * @param config - The app's OAuth credentials
  * @param token - The user-to-server token to revoke
@@ -569,6 +572,10 @@ export async function revokeGitHubAppUserToken(
         signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
       },
     );
+    if (response.status === 404 || response.status === 422) {
+      logger.info("GitHub reports a user token already invalid", { status: response.status });
+      return;
+    }
     if (!response.ok) {
       logger.warn("GitHub did not revoke a user token", { status: response.status });
     }

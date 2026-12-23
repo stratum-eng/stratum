@@ -12,7 +12,11 @@ import {
   mintFactorColumns,
   unmetPolicyOrgsSql,
 } from "./credential-factors";
-import { staleConnectionDelete } from "./github-user-connections";
+import {
+  type DroppedConnectionsHandler,
+  handOverDroppedFromBatch,
+  staleConnectionDelete,
+} from "./github-user-connections";
 
 export interface CreateUserResult {
   user: User;
@@ -617,26 +621,39 @@ export async function getUserByUsername(
   return ok(rowToUser(row));
 }
 
+/**
+ * Links a GitHub identity to an account.
+ *
+ * @param db - D1 database
+ * @param userId - The Stratum user
+ * @param githubId - The GitHub user id
+ * @param username - The GitHub login
+ * @param logger - Request logger
+ * @param onDropped - Receives a stored GitHub connection the link ended, once
+ *   the batch has committed, so its token is revoked at GitHub (SI-441)
+ * @returns A storage error when the write failed
+ */
 export async function linkGitHub(
   db: D1Database,
   userId: string,
   githubId: string,
   username: string,
   logger: Logger,
+  onDropped: DroppedConnectionsHandler,
 ): Promise<Result<void, AppError>> {
   logger.debug("Linking GitHub account", { userId, githubId, username });
+  let removed: { results?: unknown[] } | undefined;
   try {
     // A stored GitHub connection made as another GitHub account ends with the
     // link to it, in the same batch: the account must not keep tokens for a
     // GitHub account it no longer signs in as.
-    await db.batch([
+    [, removed] = await db.batch([
       db
         .prepare("UPDATE users SET github_id = ?, github_username = ? WHERE id = ?")
         .bind(githubId, username, userId),
       staleConnectionDelete(db, userId, githubId),
     ]);
     logger.info("GitHub account linked", { userId, githubId });
-    return ok(undefined);
   } catch (error) {
     logger.error("Failed to link GitHub account", error instanceof Error ? error : undefined, {
       userId,
@@ -649,6 +666,8 @@ export async function linkGitHub(
       }),
     );
   }
+  await handOverDroppedFromBatch(removed, onDropped, logger);
+  return ok(undefined);
 }
 
 /**
@@ -664,11 +683,15 @@ export async function linkGitHub(
  * SSO-shaped way around that gate, guarded only by the caller remembering to
  * check first — so instead a first-time identity comes back as `null` and the
  * callback parks it for that form.
+ *
+ * A link that ends a stored GitHub connection hands it to `onDropped`, so its
+ * token is revoked at GitHub (SI-441).
  */
 export async function signInGitHubUser(
   db: D1Database,
   opts: { githubId: string; email: string; username: string },
   logger: Logger,
+  onDropped: DroppedConnectionsHandler,
 ): Promise<Result<User | null, AppError>> {
   logger.debug("Resolving GitHub identity", {
     githubId: opts.githubId,
@@ -693,7 +716,14 @@ export async function signInGitHubUser(
       return ok(byEmail.data);
     }
     logger.debug("Found existing user by email, linking GitHub", { userId: byEmail.data.id });
-    const linkResult = await linkGitHub(db, byEmail.data.id, opts.githubId, opts.username, logger);
+    const linkResult = await linkGitHub(
+      db,
+      byEmail.data.id,
+      opts.githubId,
+      opts.username,
+      logger,
+      onDropped,
+    );
     if (!linkResult.success) {
       return err(linkResult.error);
     }

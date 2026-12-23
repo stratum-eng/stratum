@@ -28,6 +28,111 @@ export interface ConnectionTokens {
   refreshExpiresAt?: number;
 }
 
+/**
+ * A connection a write has just removed, as it was stored: its access token is
+ * still ciphertext. Every statement that removes connections reads them back
+ * with `RETURNING`, in the statement that deletes them, so the token to revoke
+ * is in hand once the write commits and the row is gone (SI-441).
+ */
+export interface DroppedConnection {
+  userId: string;
+  encryptedAccessToken: string;
+}
+
+/**
+ * What a write that removes connections hands them to once it has committed:
+ * revocation at GitHub, in production (`revokeDroppedConnections`). It is only
+ * called with rows that are already gone, never with one still stored, and a
+ * failure in it never undoes or fails the write.
+ */
+export type DroppedConnectionsHandler = (dropped: DroppedConnection[]) => Promise<void>;
+
+/** The columns a removing statement reads back. */
+const RETURNING_DROPPED = "RETURNING user_id, access_token";
+
+/**
+ * The connections a removing statement read back.
+ *
+ * @param rows - The statement's `results`
+ * @returns One entry per removed row
+ */
+function droppedRows(rows: unknown[] | undefined): DroppedConnection[] {
+  return ((rows ?? []) as Array<{ user_id: string; access_token: string }>).map((row) => ({
+    userId: row.user_id,
+    encryptedAccessToken: row.access_token,
+  }));
+}
+
+/**
+ * Hands removed connections over, after the write that removed them has
+ * committed. Nothing to hand over is not a call; a handler that throws is
+ * logged, with no token, and goes no further.
+ *
+ * @param onDropped - The handler
+ * @param dropped - What the write removed
+ * @param logger - Request logger
+ */
+async function handOver(
+  onDropped: DroppedConnectionsHandler,
+  dropped: DroppedConnection[],
+  logger: Logger,
+): Promise<void> {
+  if (dropped.length === 0) return;
+  try {
+    await onDropped(dropped);
+  } catch (error) {
+    logger.warn("Could not hand over removed GitHub connections for revocation", {
+      removed: dropped.length,
+      error: error instanceof Error ? error.name : typeof error,
+    });
+  }
+}
+
+/**
+ * The access tokens of removed connections, decrypted for revocation. One that
+ * no longer decrypts (the secret was rotated) is left out and counted in a log
+ * line that names no token.
+ *
+ * @param dropped - What a write removed
+ * @param secret - `GITHUB_USER_TOKEN_SECRET`
+ * @param logger - Request logger
+ * @returns The tokens that decrypted
+ */
+export async function decryptDroppedTokens(
+  dropped: DroppedConnection[],
+  secret: string,
+  logger: Logger,
+): Promise<string[]> {
+  const tokens: string[] = [];
+  for (const connection of dropped) {
+    const token = await decryptToken(connection.encryptedAccessToken, secret, CONNECTION_SALT);
+    if (token === null) {
+      logger.warn("A removed GitHub connection does not decrypt; its token cannot be revoked", {
+        userId: connection.userId,
+      });
+      continue;
+    }
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+/**
+ * The connections a batch's removing statement read back, handed over: for the
+ * writes elsewhere that put {@link staleConnectionDelete} in their own batch.
+ *
+ * @param result - That statement's entry in the batch's results
+ * @param onDropped - The handler
+ * @param logger - Request logger
+ */
+export async function handOverDroppedFromBatch(
+  result: { results?: unknown[] } | undefined,
+  onDropped: DroppedConnectionsHandler,
+  logger: Logger,
+): Promise<void> {
+  await handOver(onDropped, droppedRows(result?.results), logger);
+}
+
 /** What may be shown about a connection: never a token. */
 export interface ConnectionSummary {
   githubUserId: string;
@@ -81,10 +186,15 @@ async function encryptTokens(
  * account's link changed, is removed in the same batch: it is no longer
  * usable, and only the linked account may hold one.
  *
+ * Every row the batch removes, that stale row and the person's own earlier
+ * connection alike, is handed to `onDropped` once the batch has committed, so
+ * its token can be revoked: neither is on record any more (SI-441).
+ *
  * @param db - D1 database
  * @param secret - `GITHUB_USER_TOKEN_SECRET`
  * @param connection - Whose it is on both sides, and the tokens GitHub issued
  * @param logger - Request logger
+ * @param onDropped - Receives the connections the batch removed
  * @returns A `CONFLICT` error, storing nothing, when the GitHub account is not
  *   the one this Stratum account is linked to
  */
@@ -93,10 +203,12 @@ export async function saveConnection(
   secret: string,
   connection: { userId: string; githubUserId: string; githubLogin: string } & ConnectionTokens,
   logger: Logger,
+  onDropped: DroppedConnectionsHandler,
 ): Promise<Result<void, AppError>> {
+  let dropped: DroppedConnection[];
   try {
     const encrypted = await encryptTokens(connection, secret);
-    const [cleared, saved] = await db.batch([
+    const [cleared, replaced, saved] = await db.batch([
       db
         .prepare(
           `DELETE FROM github_user_connections
@@ -105,9 +217,21 @@ export async function saveConnection(
                SELECT 1 FROM users u
                WHERE u.id = github_user_connections.user_id
                  AND u.github_id = github_user_connections.github_user_id
-             )`,
+             )
+           ${RETURNING_DROPPED}`,
         )
         .bind(connection.githubUserId, connection.userId),
+      // The person's own earlier connection, removed here rather than
+      // overwritten so its token is read back for revocation; only when the
+      // insert below will take its place, so a refused connect keeps it.
+      db
+        .prepare(
+          `DELETE FROM github_user_connections
+           WHERE user_id = ?
+             AND EXISTS (SELECT 1 FROM users WHERE id = ? AND github_id = ?)
+           ${RETURNING_DROPPED}`,
+        )
+        .bind(connection.userId, connection.userId, connection.githubUserId),
       db
         .prepare(
           `INSERT INTO github_user_connections
@@ -138,12 +262,14 @@ export async function saveConnection(
           connection.githubUserId,
         ),
     ]);
-    if ((cleared?.meta.changes ?? 0) > 0) {
+    const stale = droppedRows(cleared?.results);
+    dropped = [...stale, ...droppedRows(replaced?.results)];
+    if (stale.length > 0) {
       logger.info(
         "Removed GitHub connections left by accounts no longer linked to that GitHub account",
         {
           userId: connection.userId,
-          removed: cleared?.meta.changes,
+          removed: stale.length,
         },
       );
     }
@@ -154,13 +280,13 @@ export async function saveConnection(
           userId: connection.userId,
         },
       );
+      await handOver(onDropped, dropped, logger);
       return err(
         new ConflictError(
           "This GitHub account is not the one linked to this Stratum account, so it cannot be connected",
         ),
       );
     }
-    return ok(undefined);
   } catch (error) {
     logger.error("Failed to store a GitHub connection", undefined, {
       userId: connection.userId,
@@ -168,13 +294,17 @@ export async function saveConnection(
     });
     return err(storageError("Failed to store the GitHub connection"));
   }
+  await handOver(onDropped, dropped, logger);
+  return ok(undefined);
 }
 
 /**
  * The statement that ends a person's connection unless it was made as the
  * GitHub account they are now linked to: for every write that sets or clears
  * `users.github_id`, to run in the same batch. Tokens for a GitHub account the
- * Stratum account no longer signs in as must not stay usable by it.
+ * Stratum account no longer signs in as must not stay usable by it. It reads
+ * back the row it removes: pass its batch result to
+ * {@link handOverDroppedFromBatch} so the token is revoked at GitHub.
  *
  * @param db - D1 database
  * @param userId - The Stratum user
@@ -188,7 +318,8 @@ export function staleConnectionDelete(
 ): D1PreparedStatement {
   return db
     .prepare(
-      "DELETE FROM github_user_connections WHERE user_id = ? AND (? IS NULL OR github_user_id <> ?)",
+      `DELETE FROM github_user_connections WHERE user_id = ? AND (? IS NULL OR github_user_id <> ?)
+       ${RETURNING_DROPPED}`,
     )
     .bind(userId, githubUserId, githubUserId);
 }
@@ -202,6 +333,7 @@ export function staleConnectionDelete(
  * @param userId - The Stratum user
  * @param githubUserId - Their current GitHub id, or null when they have none
  * @param logger - Request logger
+ * @param onDropped - Receives the connection, once removed
  * @returns True when there was one to remove
  */
 export async function deleteStaleConnection(
@@ -209,10 +341,12 @@ export async function deleteStaleConnection(
   userId: string,
   githubUserId: string | null,
   logger: Logger,
+  onDropped: DroppedConnectionsHandler,
 ): Promise<Result<boolean, AppError>> {
+  let dropped: DroppedConnection[];
   try {
-    const removed = await staleConnectionDelete(db, userId, githubUserId).run();
-    return ok((removed.meta.changes ?? 0) > 0);
+    const removed = await staleConnectionDelete(db, userId, githubUserId).all();
+    dropped = droppedRows(removed.results);
   } catch (error) {
     logger.error("Failed to remove a stale GitHub connection", undefined, {
       userId,
@@ -220,6 +354,8 @@ export async function deleteStaleConnection(
     });
     return err(storageError("Failed to remove the GitHub connection"));
   }
+  await handOver(onDropped, dropped, logger);
+  return ok(dropped.length > 0);
 }
 
 /**
@@ -447,24 +583,29 @@ export async function releaseRefresh(
 }
 
 /**
- * Removes a person's connection.
+ * Removes a person's connection. The row goes whether or not its token can be
+ * revoked: a row that no longer decrypts, or a deployment whose secret has
+ * since been unset, must still be removable.
  *
  * @param db - D1 database
  * @param userId - The Stratum user
  * @param logger - Request logger
+ * @param onDropped - Receives the connection, once removed
  * @returns True when there was one to remove
  */
 export async function deleteConnection(
   db: D1Database,
   userId: string,
   logger: Logger,
+  onDropped: DroppedConnectionsHandler,
 ): Promise<Result<boolean, AppError>> {
+  let dropped: DroppedConnection[];
   try {
     const removed = await db
-      .prepare("DELETE FROM github_user_connections WHERE user_id = ?")
+      .prepare(`DELETE FROM github_user_connections WHERE user_id = ? ${RETURNING_DROPPED}`)
       .bind(userId)
-      .run();
-    return ok((removed.meta.changes ?? 0) > 0);
+      .all();
+    dropped = droppedRows(removed.results);
   } catch (error) {
     logger.error("Failed to remove a GitHub connection", undefined, {
       userId,
@@ -472,11 +613,14 @@ export async function deleteConnection(
     });
     return err(storageError("Failed to remove the GitHub connection"));
   }
+  await handOver(onDropped, dropped, logger);
+  return ok(dropped.length > 0);
 }
 
 /**
  * Removes every connection made by one GitHub account, when GitHub reports that
- * the account revoked its authorization of the app.
+ * the account revoked its authorization of the app. Nothing is revoked here:
+ * GitHub has already invalidated every token of that authorization.
  *
  * @param db - D1 database
  * @param githubUserId - The GitHub user id, as a string

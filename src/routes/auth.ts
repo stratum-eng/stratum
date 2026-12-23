@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { MAX_VERIFIED_EMAILS } from "../beta/signup-access";
+import { revokeDroppedConnections } from "../services/github-pr-author";
 import { ssoRefusalForAssertedEmail } from "../services/org-sso-required";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { getIdentityByIssuerSubject, upsertIdentity } from "../storage/identities";
@@ -9,6 +10,7 @@ import { getUser, getUserByEmail, getUserByGitHubId, signInGitHubUser } from "..
 import type { Env } from "../types";
 import { constantTimeEqual } from "../utils/crypto";
 import { NotFoundError } from "../utils/errors";
+import { getWaitUntil } from "../utils/execution-ctx";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 import { consumePostLoginRedirect, isSafeRedirectTarget } from "../utils/post-login-redirect";
@@ -315,6 +317,7 @@ app.get("/github/callback", async (c) => {
     c.env.DB,
     { githubId, email: signInEmail, username: githubUser.login },
     logger,
+    revokeDroppedConnections(c.env, logger, getWaitUntil(c)),
   );
 
   if (!userResult.success) {
