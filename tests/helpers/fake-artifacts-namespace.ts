@@ -327,20 +327,47 @@ function assertHash(hash: unknown): asserts hash is string {
   }
 }
 
+/**
+ * A cursor is base64 of the JSON's UTF-8 bytes: `btoa` alone takes only
+ * Latin-1, and a ref name (which a `listRefs` cursor holds) may be any text.
+ */
 function encodeCursor(value: unknown): string {
-  return btoa(JSON.stringify(value));
+  let binary = "";
+  for (const byte of new TextEncoder().encode(JSON.stringify(value))) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
 }
 
 function decodeCursor<T>(cursor: string): T {
   try {
-    return JSON.parse(atob(cursor)) as T;
+    const bytes = Uint8Array.from(atob(cursor), (char) => char.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
   } catch {
     throw new FakeArtifactsError("INVALID_INPUT", "Invalid cursor.");
   }
 }
 
-const byName = (a: { name: string }, b: { name: string }) =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+const utf8 = new TextEncoder();
+
+/**
+ * Orders two names by their UTF-8 bytes, as production's `listRefs` does
+ * ("refs in ascending UTF-8 order"). JavaScript's own `<` compares UTF-16 code
+ * units, which puts a character outside the Basic Multilingual Plane (a
+ * surrogate pair, 0xD800 up) before U+E000 to U+FFFF; in UTF-8 it comes after.
+ */
+function compareUtf8(a: string, b: string): number {
+  const x = utf8.encode(a);
+  const y = utf8.encode(b);
+  const length = Math.min(x.length, y.length);
+  for (let i = 0; i < length; i++) {
+    const diff = (x[i] as number) - (y[i] as number);
+    if (diff !== 0) return diff;
+  }
+  return x.length - y.length;
+}
+
+const byName = (a: { name: string }, b: { name: string }) => compareUtf8(a.name, b.name);
 
 /** One page of `listRefs`, as the binding documents it. */
 async function listRefsPage(
@@ -364,7 +391,10 @@ async function listRefsPage(
     after = cursor.after;
   }
   const matching = (await objects.refs())
-    .filter((ref) => ref.name.startsWith(prefix) && (after === undefined || ref.name > after))
+    .filter(
+      (ref) =>
+        ref.name.startsWith(prefix) && (after === undefined || compareUtf8(ref.name, after) > 0),
+    )
     .sort(byName);
   const page = matching.slice(0, limit);
   const refs: ArtifactsRef[] = [];

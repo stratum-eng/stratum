@@ -12,7 +12,7 @@ import { createLogger, type Logger } from "./logger";
 const responseLogger = createLogger({ component: "Response" });
 
 /** The body every 500 sends whose detail came from a failure, not from us. */
-const INTERNAL_ERROR_BODY = "Internal error";
+export const INTERNAL_ERROR_BODY = "Internal error";
 
 export function ok<T>(data: T, status = 200): Response {
   return Response.json(data, { status });

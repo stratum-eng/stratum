@@ -49,8 +49,10 @@ function loggableIdentifier(text: string): boolean {
 
 /** The name and code of a thrown value, never its message. */
 export function errorKind(error: unknown): ErrorKind {
-  if (!(error instanceof Error)) return { errorName: typeof error };
   try {
+    // Inside the try too: `instanceof` reads the prototype, which throws for
+    // a revoked proxy or one with a throwing `getPrototypeOf` trap.
+    if (!(error instanceof Error)) return { errorName: typeof error };
     const name = error.name;
     const errorName = typeof name === "string" && loggableIdentifier(name) ? name : "Error";
     const code = (error as { code?: unknown }).code;
@@ -59,7 +61,8 @@ export function errorKind(error: unknown): ErrorKind {
       ? { errorName, errorCode: text }
       : { errorName };
   } catch {
-    // A getter on `name` or `code` threw: logging the failure must not fail.
+    // A getter on `name` or `code`, or a proxy trap, threw: logging the
+    // failure must not fail.
     return { errorName: "Error" };
   }
 }

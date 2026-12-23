@@ -133,6 +133,7 @@ import {
   appError,
   badRequest,
   created,
+  INTERNAL_ERROR_BODY,
   internalError,
   internalErrorFrom,
   notFound,
@@ -2313,7 +2314,10 @@ app.post("/changes/:id/import", async (c) => {
         : statusCode >= 500 && statusCode !== 502
           ? 500
           : statusCode;
-    return refuse(code, message, status);
+    // A 500's message is the failure's own text (storage, Artifacts or token
+    // output), logged above. Like every other 500, the caller gets the fixed
+    // words and the code.
+    return refuse(code, status === 500 ? INTERNAL_ERROR_BODY : message, status);
   }
 
   if (isForm) return c.redirect(`/changes/${id}`, 302);

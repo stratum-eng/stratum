@@ -202,6 +202,7 @@ import { createAgent } from "../src/storage/agents";
 import { supersedeImportedChange } from "../src/storage/external-pull-requests";
 import {
   buildUnifiedDiff,
+  freshRepoToken,
   scanForSubmoduleContent,
   submoduleUnsupportedError,
 } from "../src/storage/git-ops";
@@ -1667,6 +1668,31 @@ describe("importing", () => {
         "SELECT actor_id, subject FROM audit_log WHERE action = 'external_change.imported'",
       ),
     ).toEqual([{ actor_id: "usr_writer", subject: changeId }]);
+  });
+
+  it("answers a failure on our side with the fixed 500 words, not the failure's own text (SI-426)", async () => {
+    await configureMirror();
+    const { changeId } = await openPullRequest(7);
+    const { ExternalServiceError } = await import("../src/utils/errors");
+    // What the token helper really answers for a remote it cannot read: the
+    // remote, which names the account and the workspace's repository.
+    const remote = "https://acct-1234.artifacts.example/git/ws-hidden-name.git";
+    vi.mocked(freshRepoToken).mockResolvedValueOnce({
+      success: false,
+      error: new ExternalServiceError(
+        "Artifacts",
+        `Could not derive repo name from remote: ${remote}`,
+      ),
+    });
+
+    const res = await importChange(changeId);
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string; code: string };
+    // The code is ours and stays, for a caller to branch on.
+    expect(body).toEqual({ error: "Internal error", code: "EXTERNAL_SERVICE_ERROR" });
+    expect(JSON.stringify(body)).not.toContain("acct-1234");
+    // Nothing was left behind: the change still waits to be imported.
+    expect((await getChange(changeId)).change.status).toBe("external");
   });
 
   it("merges the pull request with the default branch when it is behind", async () => {

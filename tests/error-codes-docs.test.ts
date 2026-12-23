@@ -22,11 +22,12 @@
  *   is not one;
  * - a member of a string-literal union type whose name ends in `Code`.
  *
- * Codes collected in `src/routes`, `src/services`, `src/middleware` and
- * `src/utils` must be on the errors page or in {@link NOT_DOCUMENTED} with a
- * reason. A code on the errors page must be collected somewhere in `src/`,
- * which also takes in the storage and GitHub layers whose errors routes pass
- * on. A code counts as listed on the errors page when it opens a bullet under
+ * Codes collected anywhere in `src/` must be on the errors page or in
+ * {@link NOT_DOCUMENTED} with a reason: besides the routes and services, that
+ * takes in the storage, GitHub, backup, evaluation and deploy layers, whose
+ * errors reach clients through `handleError` and routes that pass them on. A
+ * code on the errors page must be collected somewhere in `src/`. A code
+ * counts as listed on the errors page when it opens a bullet under
  * "Machine-readable error codes" (several may open one, joined by ` / `). The
  * import job failure categories, named there in prose, are not response codes
  * and do not count.
@@ -47,11 +48,25 @@ import { parse } from "yaml";
 
 const ROOT = new URL("../", import.meta.url);
 
-/** Where codes are collected that must be on the errors page. */
-const RETURNED_DIRS = ["src/routes/", "src/services/", "src/middleware/", "src/utils/"];
+/** Where codes are collected that must be on the errors page: all of `src/` (SI-426). */
+const RETURNED_DIRS = ["src/"];
 
 /** A machine-readable error code: upper case, digits and underscores. */
 const CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+
+/** Reasons several {@link NOT_DOCUMENTED} codes share. */
+const ERRNO =
+  "The in-memory file system's errno code, read by isomorphic-git; git operations wrap a failure in their own error before a route sees it";
+const ISSUE_IMPORT =
+  "The issue import route answers with its settings notice vocabulary (`active`, `private`, `github`, `failed`), and the import queue records the rest on the run";
+const OAUTH =
+  "Raised for the OAuth server, which answers it with OAuth's own lower-case error (`invalid_scope`, `invalid_redirect_uri`, `invalid_client_metadata`)";
+const EVALUATOR =
+  "Raised by a model call inside an evaluator; runEvaluators turns any evaluator error into a failing run's reason, never a code";
+const BACKUP =
+  "Raised by backups (a cron) and restores; the admin restore routes answer any 500 with the fixed `Internal error` and no code";
+const CLONE_FREE_COMMIT =
+  "Raised by the clone-free commit builder, which no route calls yet (SI-46); document it when one does";
 
 /**
  * Codes the collector finds in {@link RETURNED_DIRS} that no API client ever
@@ -69,6 +84,46 @@ const NOT_DOCUMENTED: Record<string, string> = {
     "Raised by a background sync, which records the message on the sync status; no request waits on it",
   INVALID_PROJECT:
     "A guard for a project record with no namespace or slug, which no request can name: routes find a project by both",
+  AI_LIMIT_REACHED: EVALUATOR,
+  LLM_PROVIDER_RESPONSE: EVALUATOR,
+  ARTIFACTS_FILE_TOO_LARGE:
+    "File reads, the API's included, show the file as too large to display; listings and logs fall back to a clone",
+  NATIVE_DIFF_UNAVAILABLE: "Its only caller reads it as 'build the diff from clones instead'",
+  BACKUP_ERROR: BACKUP,
+  CONFIG_ERROR: BACKUP,
+  KV_ERROR: "A failed repository snapshot write, which its only caller logs and carries on from",
+  INVALID_REMOTE:
+    "A guard against storing a workspace whose remote is not an Artifacts remote; workspace creation answers its failure with a code-less 500",
+  PASSKEY_EXISTS: "Passkey registration answers it as a 409 with its message and no code",
+  MIRROR_TARGET_TAKEN: "The mirror settings route answers it with its notice vocabulary (`taken`)",
+  DEPLOY_CONFIG_TOO_LARGE:
+    "Raised by the deploy runner, a queue consumer, which records it on the deployment",
+  GITHUB_BRANCH_NOT_FOUND:
+    "Raised by background imports, which record it on the import, and by resync, which answers RESYNC_UPSTREAM_UNAVAILABLE",
+  PR_FETCH_TOO_LARGE: "Its only caller, the pull request import, answers PR_TOO_LARGE in its place",
+  INVALID_STATE:
+    "Reaches no client: the sync route that passed it on is shadowed by the projects router's own POST .../sync, which answers a code-less 500; GitHub verdict posting only logs it, and import status writes take only valid statuses",
+  SYNC_ERROR:
+    "Reaches no client: the sync route that passed it on is shadowed by the projects router's own POST .../sync, which answers a code-less 500",
+  EEXIST: ERRNO,
+  EINVAL: ERRNO,
+  EISDIR: ERRNO,
+  ELOOP: ERRNO,
+  ENOENT: ERRNO,
+  ENOTDIR: ERRNO,
+  ENOTEMPTY: ERRNO,
+  GITHUB_PRIVATE_ISSUES_NOT_LINKED: ISSUE_IMPORT,
+  GITHUB_VISIBILITY_UNCHECKED: ISSUE_IMPORT,
+  IMPORT_ACTIVE: ISSUE_IMPORT,
+  QUEUE_UNAVAILABLE: ISSUE_IMPORT,
+  QUEUE_SEND_FAILED: ISSUE_IMPORT,
+  INVALID_CLIENT_METADATA: OAUTH,
+  INVALID_REDIRECT_URI: OAUTH,
+  INVALID_SCOPE: OAUTH,
+  FILE_TOO_LARGE: CLONE_FREE_COMMIT,
+  NOTHING_TO_COMMIT: CLONE_FREE_COMMIT,
+  PUSH_TOO_LARGE: CLONE_FREE_COMMIT,
+  TOO_MANY_TREES: CLONE_FREE_COMMIT,
 };
 
 /** One source file, by its path from the repository root. */
@@ -587,25 +642,24 @@ describe("the comparison itself", () => {
     expect(result.stale).toEqual(["PAIR_ONE", "PAIR_TWO", "REMOVED"]);
   });
 
-  it("counts a code returned outside the checked directories as existing, not as returned", () => {
+  it("fails on an undocumented code raised in the storage layer, not only in routes", () => {
     const sites = collectCodes([
       {
         path: "src/storage/fixture.ts",
-        text: `export const x = new AppError("gone", "REMOVED", 409);`,
+        text: `
+          export function read() {
+            return err(new AppError("too big", "STORAGE_ONLY_CODE", 413));
+          }
+        `,
       },
     ]);
     const result = compareCodes({
       returned: returnedIn(sites, RETURNED_DIRS),
       existing: sites.keys(),
-      documented: ["REMOVED"],
+      documented: ["KEPT"],
       excluded: [],
     });
-    expect(result).toEqual({
-      undocumented: [],
-      stale: [],
-      excludedButDocumented: [],
-      excludedButGone: [],
-    });
+    expect(result.undocumented).toEqual(["STORAGE_ONLY_CODE"]);
   });
 
   it("follows the ways a code reaches a response, and skips the ones that do not", () => {
