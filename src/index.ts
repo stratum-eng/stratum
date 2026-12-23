@@ -115,6 +115,12 @@ import { notFoundResponse, serverErrorResponse } from "./ui/pages/error";
 import { CSS } from "./ui/styles";
 import { CSS_VERSION } from "./ui/stylesheet";
 import { createLogger } from "./utils/logger";
+import {
+  installFetchTiming,
+  serverTimingMiddleware,
+  timedEnv,
+  withServerTiming,
+} from "./utils/server-timing";
 
 export { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
 export { MergeQueue } from "./queue/merge-queue";
@@ -143,6 +149,12 @@ function errorRoute(c: Context<{ Bindings: Env }>): string {
   }
 }
 
+// Server-Timing (SI-453): GitHub and Artifacts git fetches are timed on the
+// request they run for; outside a request the wrapper calls straight through.
+installFetchTiming();
+// First, so it times every `c.html` render and records the route pattern after
+// every other middleware has answered.
+app.use("*", serverTimingMiddleware);
 // Request-scoped context for code with no handle on it — read by the org
 // second-factor check in src/utils/authz.ts (#256).
 app.use("*", contextStorage());
@@ -485,7 +497,11 @@ export default {
     setNativeReadSink(env?.ANALYTICS, env?.STRATUM_ENVIRONMENT);
     // And so are its Artifacts operations, by kind (SI-357).
     const [request, , ctx] = args;
-    return app.fetch(request, meteredEnv(env) as Parameters<typeof app.fetch>[1], ctx);
+    // Each request times its own D1, Artifacts, GitHub and render work and
+    // answers with a Server-Timing header (SI-453).
+    return withServerTiming(request, (timing) =>
+      app.fetch(request, timedEnv(meteredEnv(env), timing) as Parameters<typeof app.fetch>[1], ctx),
+    );
   },
   async scheduled(event: ScheduledEvent, rawEnv: Env, ctx: ExecutionContext) {
     setNativeReadSink(rawEnv.ANALYTICS, rawEnv.STRATUM_ENVIRONMENT);

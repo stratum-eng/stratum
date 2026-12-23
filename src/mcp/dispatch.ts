@@ -42,6 +42,7 @@ import { reviewsRouter } from "../routes/reviews";
 import { usersRouter } from "../routes/users";
 import { workspacesRouter } from "../routes/workspaces";
 import type { Env } from "../types";
+import { shareServerTiming } from "../utils/server-timing";
 
 const api = new Hono<{ Bindings: Env }>();
 
@@ -153,5 +154,7 @@ export async function dispatchApiRequest(
   clientIp: string,
 ): Promise<Response> {
   subRequestClientIps.set(request, clientIp);
+  // Its fetches count toward the /mcp request's Server-Timing (SI-453).
+  shareServerTiming(request);
   return api.fetch(request, env, ctx);
 }

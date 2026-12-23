@@ -725,6 +725,17 @@ nearly full. At the limit, storage refuses pushes: remove large files from the
 history, or move them out of the repository. (An import always creates a new
 repository, so it is checked against 1 GB whatever the project's age.)
 
+## A page or API call is slow
+
+Every response carries a `Server-Timing` header that splits its time into `d1`
+(the database), `artifacts` (repository storage), `github` (calls to GitHub),
+`render` (building the page) and `total`, in milliseconds. In your browser's
+devtools, open **Network**, pick the request and look under its **Timing** tab,
+or run `curl -sI <url> | grep -i server-timing`. Error responses carry only
+`total`. MCP tool calls count toward the `/mcp` request that made them. Quote
+the header when you report a slow page; developers can read more in
+[Server-Timing and slow-request logs](../developer/server-timing.md).
+
 ## Getting help
 
 Include the machine-readable `code` where there is one, the project path, and
