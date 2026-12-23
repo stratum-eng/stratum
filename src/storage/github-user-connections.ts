@@ -7,9 +7,9 @@
  * nothing here logs a token, a ciphertext, or an error that could carry one.
  */
 
-import type { D1Database } from "@cloudflare/workers-types";
+import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import { decryptToken, encryptToken } from "../utils/crypto";
-import { AppError } from "../utils/errors";
+import { AppError, ConflictError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { err, ok, type Result } from "../utils/result";
 
@@ -73,10 +73,20 @@ async function encryptTokens(
 /**
  * Stores a person's connection, replacing any they had.
  *
+ * A connection is only ever stored for the GitHub account the Stratum account
+ * is linked to (`users.github_id`, which is unique), so no two Stratum
+ * accounts hold tokens for one GitHub account. The check and the write are
+ * one statement, so a link that changes in between cannot slip past it. A row
+ * another account still holds for the same GitHub account, made before that
+ * account's link changed, is removed in the same batch: it is no longer
+ * usable, and only the linked account may hold one.
+ *
  * @param db - D1 database
  * @param secret - `GITHUB_USER_TOKEN_SECRET`
  * @param connection - Whose it is on both sides, and the tokens GitHub issued
  * @param logger - Request logger
+ * @returns A `CONFLICT` error, storing nothing, when the GitHub account is not
+ *   the one this Stratum account is linked to
  */
 export async function saveConnection(
   db: D1Database,
@@ -86,33 +96,70 @@ export async function saveConnection(
 ): Promise<Result<void, AppError>> {
   try {
     const encrypted = await encryptTokens(connection, secret);
-    await db
-      .prepare(
-        `INSERT INTO github_user_connections
-           (user_id, github_user_id, github_login, access_token, refresh_token,
-            access_expires_at, refresh_expires_at, refresh_lease_until)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
-         ON CONFLICT(user_id) DO UPDATE SET
-           github_user_id = excluded.github_user_id,
-           github_login = excluded.github_login,
-           access_token = excluded.access_token,
-           refresh_token = excluded.refresh_token,
-           access_expires_at = excluded.access_expires_at,
-           refresh_expires_at = excluded.refresh_expires_at,
-           refresh_lease_until = NULL,
-           created_at = datetime('now'),
-           updated_at = datetime('now')`,
-      )
-      .bind(
-        connection.userId,
-        connection.githubUserId,
-        connection.githubLogin,
-        encrypted.access,
-        encrypted.refresh,
-        connection.accessExpiresAt ?? null,
-        connection.refreshExpiresAt ?? null,
-      )
-      .run();
+    const [cleared, saved] = await db.batch([
+      db
+        .prepare(
+          `DELETE FROM github_user_connections
+           WHERE github_user_id = ? AND user_id <> ?
+             AND NOT EXISTS (
+               SELECT 1 FROM users u
+               WHERE u.id = github_user_connections.user_id
+                 AND u.github_id = github_user_connections.github_user_id
+             )`,
+        )
+        .bind(connection.githubUserId, connection.userId),
+      db
+        .prepare(
+          `INSERT INTO github_user_connections
+             (user_id, github_user_id, github_login, access_token, refresh_token,
+              access_expires_at, refresh_expires_at, refresh_lease_until)
+           SELECT ?, ?, ?, ?, ?, ?, ?, NULL
+           WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND github_id = ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             github_user_id = excluded.github_user_id,
+             github_login = excluded.github_login,
+             access_token = excluded.access_token,
+             refresh_token = excluded.refresh_token,
+             access_expires_at = excluded.access_expires_at,
+             refresh_expires_at = excluded.refresh_expires_at,
+             refresh_lease_until = NULL,
+             created_at = datetime('now'),
+             updated_at = datetime('now')`,
+        )
+        .bind(
+          connection.userId,
+          connection.githubUserId,
+          connection.githubLogin,
+          encrypted.access,
+          encrypted.refresh,
+          connection.accessExpiresAt ?? null,
+          connection.refreshExpiresAt ?? null,
+          connection.userId,
+          connection.githubUserId,
+        ),
+    ]);
+    if ((cleared?.meta.changes ?? 0) > 0) {
+      logger.info(
+        "Removed GitHub connections left by accounts no longer linked to that GitHub account",
+        {
+          userId: connection.userId,
+          removed: cleared?.meta.changes,
+        },
+      );
+    }
+    if ((saved?.meta.changes ?? 0) === 0) {
+      logger.warn(
+        "Refused a GitHub connection for a GitHub account this account is not linked to",
+        {
+          userId: connection.userId,
+        },
+      );
+      return err(
+        new ConflictError(
+          "This GitHub account is not the one linked to this Stratum account, so it cannot be connected",
+        ),
+      );
+    }
     return ok(undefined);
   } catch (error) {
     logger.error("Failed to store a GitHub connection", undefined, {
@@ -120,6 +167,87 @@ export async function saveConnection(
       error: reason(error),
     });
     return err(storageError("Failed to store the GitHub connection"));
+  }
+}
+
+/**
+ * The statement that ends a person's connection unless it was made as the
+ * GitHub account they are now linked to: for every write that sets or clears
+ * `users.github_id`, to run in the same batch. Tokens for a GitHub account the
+ * Stratum account no longer signs in as must not stay usable by it.
+ *
+ * @param db - D1 database
+ * @param userId - The Stratum user
+ * @param githubUserId - Their GitHub id after the write, or null when cleared
+ * @returns A bound statement; it removes nothing when the connection matches
+ */
+export function staleConnectionDelete(
+  db: D1Database,
+  userId: string,
+  githubUserId: string | null,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      "DELETE FROM github_user_connections WHERE user_id = ? AND (? IS NULL OR github_user_id <> ?)",
+    )
+    .bind(userId, githubUserId, githubUserId);
+}
+
+/**
+ * Removes a person's connection if it was made as a GitHub account other than
+ * the one they are linked to now. A connection made since, as the linked
+ * account, is left alone.
+ *
+ * @param db - D1 database
+ * @param userId - The Stratum user
+ * @param githubUserId - Their current GitHub id, or null when they have none
+ * @param logger - Request logger
+ * @returns True when there was one to remove
+ */
+export async function deleteStaleConnection(
+  db: D1Database,
+  userId: string,
+  githubUserId: string | null,
+  logger: Logger,
+): Promise<Result<boolean, AppError>> {
+  try {
+    const removed = await staleConnectionDelete(db, userId, githubUserId).run();
+    return ok((removed.meta.changes ?? 0) > 0);
+  } catch (error) {
+    logger.error("Failed to remove a stale GitHub connection", undefined, {
+      userId,
+      error: reason(error),
+    });
+    return err(storageError("Failed to remove the GitHub connection"));
+  }
+}
+
+/**
+ * The GitHub account a person's connection must have been made as: the one
+ * their Stratum account is linked to.
+ *
+ * @param db - D1 database
+ * @param userId - The Stratum user
+ * @param logger - Request logger
+ * @returns Their GitHub id, or null when they have none (or no account)
+ */
+export async function linkedGitHubId(
+  db: D1Database,
+  userId: string,
+  logger: Logger,
+): Promise<Result<string | null, AppError>> {
+  try {
+    const row = await db
+      .prepare("SELECT github_id FROM users WHERE id = ?")
+      .bind(userId)
+      .first<{ github_id: string | null }>();
+    return ok(row?.github_id ?? null);
+  } catch (error) {
+    logger.error("Failed to read an account's linked GitHub id", undefined, {
+      userId,
+      error: reason(error),
+    });
+    return err(storageError("Failed to read the account's GitHub identity"));
   }
 }
 

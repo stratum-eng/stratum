@@ -784,7 +784,13 @@ async function finishConnect(
     },
     logger,
   );
-  if (!saved.success) return abandon("github-connect-failed");
+  if (!saved.success) {
+    // CONFLICT: the account's linked GitHub identity changed since the check
+    // above, so the authorization is no longer for the account it signs in as.
+    return abandon(
+      saved.error.code === "CONFLICT" ? "github-connect-mismatch" : "github-connect-failed",
+    );
+  }
   if (previous.success && previous.data && previous.data.accessToken !== tokens.accessToken) {
     await revokeInBackground(c, config.oauth, previous.data.accessToken, logger);
   }

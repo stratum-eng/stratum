@@ -66,8 +66,20 @@ function rowFor(userId: string): Record<string, unknown> | undefined {
     | undefined;
 }
 
+/** A Stratum account linked to a GitHub account, as signing in with GitHub leaves it. */
+function seedUser(id: string, githubId: string | null): void {
+  raw
+    .prepare(
+      "INSERT INTO users (id, email, username, token_hash, github_id) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(id, `${id}@example.com`, id.replace(/_/g, "-"), `hash_${id}`, githubId);
+}
+
 beforeEach(() => {
   ({ db, raw } = makeSqliteD1());
+  // Each person connects as the GitHub account their Stratum account is linked to.
+  seedUser(ALICE, aliceConnection.githubUserId);
+  seedUser(BOB, "5151");
 });
 
 afterEach(() => {
@@ -144,10 +156,9 @@ describe("connecting", () => {
     expect(count.n).toBe(1);
   });
 
-  // users.github_id is UNIQUE and the connect callback refuses a token for any
-  // GitHub account but the person's own, but this table itself takes a second
-  // row for the same GitHub account (no unique index on github_user_id).
-  it.skip("refuses a GitHub account already connected to another Stratum account (storage accepts it today)", async () => {
+  // users.github_id is UNIQUE, and storage stores a connection only for the
+  // account linked to that GitHub id, so a second account cannot hold one.
+  it("refuses a GitHub account already connected to another Stratum account", async () => {
     await save(aliceConnection);
     const second = await saveConnection(
       db,
@@ -156,6 +167,9 @@ describe("connecting", () => {
       logger,
     );
     expect(second.success).toBe(false);
+    if (second.success) return;
+    expect(second.error.code).toBe("CONFLICT");
+    expect(rowFor(BOB)).toBeUndefined();
     const rows = raw
       .prepare("SELECT user_id FROM github_user_connections WHERE github_user_id = ?")
       .all("4242");
