@@ -733,6 +733,90 @@ export async function deleteConnection(
   return ok(dropped.length > 0);
 }
 
+/** A stored connection for one GitHub account, its access token still ciphertext. */
+export interface GitHubUserConnectionRow {
+  userId: string;
+  encryptedAccessToken: string;
+}
+
+/**
+ * The connections stored for one GitHub account, for the check after a grant
+ * revoke (SI-451): a connection made while the revoke ran holds a token GitHub
+ * may have just ended.
+ *
+ * @param db - D1 database
+ * @param githubUserId - The GitHub user id, as a string
+ * @param logger - Request logger
+ * @returns Each connection's owner and encrypted access token
+ */
+export async function connectionsForGitHubUser(
+  db: D1Database,
+  githubUserId: string,
+  logger: Logger,
+): Promise<Result<GitHubUserConnectionRow[], AppError>> {
+  try {
+    const rows = await db
+      .prepare("SELECT user_id, access_token FROM github_user_connections WHERE github_user_id = ?")
+      .bind(githubUserId)
+      .all<{ user_id: string; access_token: string }>();
+    return ok(
+      (rows.results ?? []).map((row) => ({
+        userId: row.user_id,
+        encryptedAccessToken: row.access_token,
+      })),
+    );
+  } catch (error) {
+    logger.error("Failed to read the GitHub connections of a GitHub account", undefined, {
+      error: reason(error),
+    });
+    return err(storageError("Failed to read the GitHub connections"));
+  }
+}
+
+/**
+ * The plaintext access token of a connection {@link connectionsForGitHubUser}
+ * read, or null when it no longer decrypts.
+ *
+ * @param row - The connection
+ * @param secret - `GITHUB_USER_TOKEN_SECRET`
+ */
+export async function decryptConnectionAccessToken(
+  row: GitHubUserConnectionRow,
+  secret: string,
+): Promise<string | null> {
+  return decryptToken(row.encryptedAccessToken, secret, CONNECTION_SALT);
+}
+
+/**
+ * Removes a person's connection only while it still holds the access token the
+ * caller checked, so one they made again since is left alone. Nothing is handed
+ * on for revocation: GitHub has already ended the token.
+ *
+ * @param db - D1 database
+ * @param row - The connection as it was read
+ * @param logger - Request logger
+ * @returns True when it was removed
+ */
+export async function deleteConnectionIfUnchanged(
+  db: D1Database,
+  row: GitHubUserConnectionRow,
+  logger: Logger,
+): Promise<Result<boolean, AppError>> {
+  try {
+    const removed = await db
+      .prepare("DELETE FROM github_user_connections WHERE user_id = ? AND access_token = ?")
+      .bind(row.userId, row.encryptedAccessToken)
+      .run();
+    return ok((removed.meta?.changes ?? 0) > 0);
+  } catch (error) {
+    logger.error("Failed to remove a GitHub connection GitHub no longer honours", undefined, {
+      userId: row.userId,
+      error: reason(error),
+    });
+    return err(storageError("Failed to remove the GitHub connection"));
+  }
+}
+
 /**
  * Removes every connection made by one GitHub account, when GitHub reports that
  * the account's authorization of the app was revoked (by the person, or by

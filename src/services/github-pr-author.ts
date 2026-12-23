@@ -19,19 +19,25 @@
  */
 
 import {
+  checkGitHubUserToken,
   type GitHubAppOAuthConfig,
   type GitHubAppUserTokens,
   githubAppOAuthConfig,
   refreshGitHubAppUserTokens,
   revokeGitHubAppUserAuthorization,
+  revokeGitHubAppUserGrant,
+  revokeGitHubAppUserToken,
 } from "../github/user-access";
 import {
   type ConnectionTokens,
   claimRefresh,
+  connectionsForGitHubUser,
   type DecryptedDroppedConnection,
   type DroppedConnectionsHandler,
+  decryptConnectionAccessToken,
   decryptDroppedTokens,
   deleteConnection,
+  deleteConnectionIfUnchanged,
   deleteStaleConnection,
   githubUsersWithConnections,
   linkedGitHubId,
@@ -41,6 +47,13 @@ import {
 } from "../storage/github-user-connections";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
+import {
+  clearGrantRevoking,
+  grantRevokedSince,
+  markGrantRevoking,
+  noteConnectionReset,
+  noteGrantRevoked,
+} from "./github-grant-revoke-guard";
 
 /**
  * A token this close to expiry is refreshed first: the pull request call that
@@ -96,8 +109,15 @@ export function userConnectionConfig(env: ConnectionEnv): UserConnectionConfig |
 /** Where work runs after the response: a request's `waitUntil`. */
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
-/** What revoking a removed connection needs from the deployment. */
-type RevocationEnv = ConnectionEnv & Pick<Env, "DB" | "GITHUB_CLIENT_ID">;
+/**
+ * What revoking a removed connection needs from the deployment. `STATE` holds
+ * the marker a reconnect waits on and the notice a reset connection leaves
+ * (SI-451); every Worker has it, and only a caller built without it, such as a
+ * test, revokes with neither.
+ */
+type RevocationEnv = ConnectionEnv &
+  Pick<Env, "DB" | "GITHUB_CLIENT_ID"> &
+  Partial<Pick<Env, "STATE">>;
 
 /**
  * Which removed connections' whole authorization may be revoked at GitHub, by
@@ -112,9 +132,8 @@ type RevocationEnv = ConnectionEnv & Pick<Env, "DB" | "GITHUB_CLIENT_ID">;
  *
  * When either cannot be shown, nobody's grant is revoked: only access tokens.
  * The check runs after the removing write has committed, so a connection made
- * in the moment between it and GitHub's answer can still lose its tokens; that
- * person's next use of it is refused by GitHub, the connection is dropped, and
- * the promotion falls back to the app.
+ * in the moment between it and GitHub's answer could still lose its tokens.
+ * {@link revokeDroppedConnection} guards that moment (SI-451).
  */
 async function grantRevocableAccounts(
   env: RevocationEnv,
@@ -143,37 +162,136 @@ async function grantRevocableAccounts(
  * access token has already expired is refreshed first: the refresh token is
  * still good for months, and is exactly what revoking the grant is for. The
  * refresh spends it, and the new pair is revoked with the grant.
+ *
+ * A grant revoke ends every token of the app for that GitHub user, including
+ * one issued to a reconnect that slipped in after the safety check (SI-451).
+ * So while it runs, a marker tells the connect callback to wait; without one,
+ * only the access token is revoked. Once the grant is revoked, any connection
+ * stored for that GitHub user since is checked: see
+ * {@link resetConnectionsEndedByGrantRevoke}.
  */
 async function revokeDroppedConnection(
+  env: RevocationEnv,
   config: UserConnectionConfig,
   connection: DecryptedDroppedConnection,
   wholeGrant: boolean,
   nowSeconds: number,
   logger: Logger,
 ): Promise<void> {
-  let token = connection.accessToken;
-  if (
-    wholeGrant &&
-    connection.refreshToken !== undefined &&
-    connection.accessExpiresAt !== undefined &&
-    connection.accessExpiresAt <= nowSeconds
-  ) {
-    const refreshed = await refreshGitHubAppUserTokens(
-      config.oauth,
-      connection.refreshToken,
-      logger,
-    );
-    // Refused: the refresh token is dead too, so nothing of it is left to
-    // revoke. Not answered: try the grant with the old token all the same.
-    if (refreshed.success && refreshed.data === null) return;
-    if (refreshed.success && refreshed.data) token = refreshed.data.accessToken;
+  const marked =
+    wholeGrant && env.STATE !== undefined
+      ? await markGrantRevoking(env.STATE, connection.githubUserId, logger)
+      : wholeGrant;
+  if (!marked) {
+    await revokeGitHubAppUserAuthorization(config.oauth, connection.accessToken, logger, "token");
+    return;
   }
-  await revokeGitHubAppUserAuthorization(
-    config.oauth,
-    token,
-    logger,
-    wholeGrant ? "grant" : "token",
-  );
+  let grant: "revoked" | "already_invalid" | "failed" | "refused_refresh" = "failed";
+  try {
+    let token = connection.accessToken;
+    if (
+      connection.refreshToken !== undefined &&
+      connection.accessExpiresAt !== undefined &&
+      connection.accessExpiresAt <= nowSeconds
+    ) {
+      const refreshed = await refreshGitHubAppUserTokens(
+        config.oauth,
+        connection.refreshToken,
+        logger,
+      );
+      // Refused: the refresh token is dead too, so nothing of it is left to
+      // revoke. Not answered: try the grant with the old token all the same.
+      if (refreshed.success && refreshed.data === null) grant = "refused_refresh";
+      else if (refreshed.success && refreshed.data) token = refreshed.data.accessToken;
+    }
+    if (grant !== "refused_refresh") {
+      grant = await revokeGitHubAppUserGrant(config.oauth, token, logger);
+      if (grant === "failed") await revokeGitHubAppUserToken(config.oauth, token, logger);
+    }
+  } finally {
+    // Cleared however the revoke ended, a failure included: a reconnect from
+    // now on gets a token the revoke can no longer reach.
+    if (env.STATE !== undefined)
+      await clearGrantRevoking(env.STATE, connection.githubUserId, logger);
+  }
+  if (grant === "revoked") {
+    // Recorded before the check below, so a connect that stores its connection
+    // after the check has run still knows to check its own token.
+    if (env.STATE !== undefined)
+      await noteGrantRevoked(env.STATE, connection.githubUserId, Date.now(), logger);
+    await resetConnectionsEndedByGrantRevoke(env, config, connection.githubUserId, logger);
+  }
+}
+
+/**
+ * Run by the connect callback once it has stored a connection. When a grant
+ * revoke for the same GitHub user ended after the callback began trading its
+ * code, the new token may have been ended with it, and the revoke's own check
+ * may have run before the connection was stored (SI-451). The token is then
+ * checked at GitHub. If GitHub rejects it, the connection is removed (only
+ * while it still holds that token) and its person gets the reset notice.
+ * Never throws, and logs no token.
+ *
+ * @param startedAt - When the callback began trading its code, epoch ms
+ * @returns True when the new connection was reset
+ */
+export async function resetIfEndedByGrantRevoke(
+  env: RevocationEnv,
+  config: UserConnectionConfig,
+  connection: { userId: string; githubUserId: string; accessToken: string },
+  startedAt: number,
+  logger: Logger,
+): Promise<boolean> {
+  if (env.STATE === undefined) return false;
+  if (!(await grantRevokedSince(env.STATE, connection.githubUserId, startedAt, logger))) {
+    return false;
+  }
+  if ((await checkGitHubUserToken(connection.accessToken, logger)) !== "rejected") return false;
+  const stored = await connectionsForGitHubUser(env.DB, connection.githubUserId, logger);
+  if (!stored.success) return false;
+  for (const row of stored.data) {
+    if (row.userId !== connection.userId) continue;
+    if ((await decryptConnectionAccessToken(row, config.secret)) !== connection.accessToken) {
+      continue;
+    }
+    const removed = await deleteConnectionIfUnchanged(env.DB, row, logger);
+    if (!removed.success || !removed.data) return false;
+    await noteConnectionReset(env.STATE, row.userId, logger);
+    logger.info("A GitHub connection stored after a grant revoke ended was reset", {
+      userId: row.userId,
+    });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * After a grant revoke: removes any connection for that GitHub user whose
+ * token GitHub no longer honours, and leaves its person a notice to connect
+ * again (SI-451). Only a connection stored after the safety check can be here,
+ * since the revoke ran only when none was. One GitHub still honours, made
+ * after the revoke ended, is left alone, and so is one GitHub could not be
+ * asked about: its next use finds out. Never throws, and logs no token.
+ */
+async function resetConnectionsEndedByGrantRevoke(
+  env: RevocationEnv,
+  config: UserConnectionConfig,
+  githubUserId: string,
+  logger: Logger,
+): Promise<void> {
+  const stored = await connectionsForGitHubUser(env.DB, githubUserId, logger);
+  if (!stored.success) return;
+  for (const row of stored.data) {
+    const token = await decryptConnectionAccessToken(row, config.secret);
+    if (token === null) continue;
+    if ((await checkGitHubUserToken(token, logger)) !== "rejected") continue;
+    const removed = await deleteConnectionIfUnchanged(env.DB, row, logger);
+    if (!removed.success || !removed.data) continue;
+    if (env.STATE !== undefined) await noteConnectionReset(env.STATE, row.userId, logger);
+    logger.info("A GitHub connection made during a grant revoke was reset", {
+      userId: row.userId,
+    });
+  }
 }
 
 /**
@@ -223,6 +341,7 @@ export function revokeDroppedConnections(
         await Promise.all(
           connections.map((connection) =>
             revokeDroppedConnection(
+              env,
               config,
               connection,
               grantable.has(connection.githubUserId),
