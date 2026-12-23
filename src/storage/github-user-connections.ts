@@ -188,7 +188,9 @@ async function encryptTokens(
  *
  * Every row the batch removes, that stale row and the person's own earlier
  * connection alike, is handed to `onDropped` once the batch has committed, so
- * its token can be revoked: neither is on record any more (SI-441).
+ * its token can be revoked: neither is on record any more (SI-441). A removed
+ * row holding the very access token just stored is left out, since revoking
+ * it would revoke the new connection.
  *
  * @param db - D1 database
  * @param secret - `GITHUB_USER_TOKEN_SECRET`
@@ -294,8 +296,32 @@ export async function saveConnection(
     });
     return err(storageError("Failed to store the GitHub connection"));
   }
-  await handOver(onDropped, dropped, logger);
+  await handOver(onDropped, await withoutToken(dropped, connection.accessToken, secret), logger);
   return ok(undefined);
+}
+
+/**
+ * The removed connections whose access token is not the one just stored.
+ * GitHub can hand back the same access token on a reconnect; revoking the
+ * replaced row's token then would revoke the new connection's too. A row that
+ * no longer decrypts is kept, so the handler logs it as it does elsewhere.
+ *
+ * @param dropped - What the write removed
+ * @param storedAccessToken - The access token the write stored
+ * @param secret - `GITHUB_USER_TOKEN_SECRET`
+ * @returns The rows safe to revoke
+ */
+async function withoutToken(
+  dropped: DroppedConnection[],
+  storedAccessToken: string,
+  secret: string,
+): Promise<DroppedConnection[]> {
+  const kept: DroppedConnection[] = [];
+  for (const connection of dropped) {
+    const token = await decryptToken(connection.encryptedAccessToken, secret, CONNECTION_SALT);
+    if (token !== storedAccessToken) kept.push(connection);
+  }
+  return kept;
 }
 
 /**

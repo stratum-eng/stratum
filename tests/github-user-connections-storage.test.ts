@@ -160,6 +160,24 @@ describe("connecting", () => {
     expect(count.n).toBe(1);
   });
 
+  it("hands over the replaced connection's token for revocation", async () => {
+    await save(aliceConnection);
+    dropped.mockClear();
+    await save({ ...aliceConnection, accessToken: "ghu_second" });
+    expect(dropped).toHaveBeenCalledTimes(1);
+    const [rows] = dropped.mock.calls[0] as [DroppedConnection[]];
+    expect(rows.map((row) => row.userId)).toEqual([ALICE]);
+  });
+
+  it("does not hand over a replaced connection holding the same access token it stores", async () => {
+    await save(aliceConnection);
+    dropped.mockClear();
+    await save({ ...aliceConnection, refreshToken: "ghr_new_refresh" });
+    expect(dropped).not.toHaveBeenCalled();
+    const read = await readConnection(db, SECRET, ALICE, logger);
+    expect(read.success && read.data?.accessToken).toBe(aliceConnection.accessToken);
+  });
+
   // users.github_id is UNIQUE, and storage stores a connection only for the
   // account linked to that GitHub id, so a second account cannot hold one.
   it("refuses a GitHub account already connected to another Stratum account", async () => {

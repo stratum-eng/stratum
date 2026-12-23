@@ -102,7 +102,7 @@ function connections(raw: Raw): Array<{ user_id: string; github_user_id: string 
     .all() as Array<{ user_id: string; github_user_id: string }>;
 }
 
-async function connect(db: D1Database, userId: string, githubUserId: string) {
+async function connect(db: D1Database, userId: string, githubUserId: string, round = "") {
   return saveConnection(
     db,
     SECRET,
@@ -110,8 +110,8 @@ async function connect(db: D1Database, userId: string, githubUserId: string) {
       userId,
       githubUserId,
       githubLogin: `user${githubUserId}`,
-      accessToken: `ghu_token_for_${userId}_${githubUserId}`,
-      refreshToken: `ghr_refresh_for_${userId}_${githubUserId}`,
+      accessToken: `ghu_token_for_${userId}_${githubUserId}${round}`,
+      refreshToken: `ghr_refresh_for_${userId}_${githubUserId}${round}`,
       accessExpiresAt: 2_000_000_000,
     },
     logger,
@@ -373,8 +373,19 @@ describe("revoking removed connections at GitHub (SI-441)", () => {
     github.revoked = [];
 
     // usr_b connects again: its own earlier pair is replaced.
-    expect((await connect(db, "usr_b", "2002")).success).toBe(true);
+    expect((await connect(db, "usr_b", "2002", "_second")).success).toBe(true);
     expect(github.revoked).toEqual(["ghu_token_for_usr_b_2002"]);
+  });
+
+  it("does not revoke a replaced connection when GitHub hands back the same access token", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, "usr_b", "2002");
+    expect((await connect(db, "usr_b", "2002")).success).toBe(true);
+    github.revoked = [];
+
+    expect((await connect(db, "usr_b", "2002")).success).toBe(true);
+    expect(github.revoked).toEqual([]);
+    expect(connections(raw)).toHaveLength(1);
   });
 
   it("keeps the removal and logs no token when GitHub fails or cannot be reached", async () => {
