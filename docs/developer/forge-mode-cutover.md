@@ -494,7 +494,7 @@ there before a new freeze.
 own parser. From a clean checkout of `main` at the commit from step 2:
 
 ```bash
-stratum policy check @stratum/stratum      # exits 0 and lists the evaluators
+stratum policy check "$PROJECT"           # exits 0 and lists the evaluators
 ```
 
 **Rollback:** nothing to undo. This step changes nothing.
@@ -806,9 +806,9 @@ today in the [cutover log](#cutover-log).
    # Add today's row to the "Cutover log" table in this file, then:
    "${EDITOR:-vi}" docs/developer/forge-mode-cutover.md
    git add docs/developer/forge-mode-cutover.md
-   stratum workspace create @stratum/stratum --name cutover-log
-   stratum commit --project @stratum/stratum --workspace cutover-log -m "Record the forge mode cutover"
-   stratum change create --project @stratum/stratum --workspace cutover-log --wait
+   stratum workspace create "$PROJECT" --name cutover-log
+   stratum commit --project "$PROJECT" --workspace cutover-log -m "Record the forge mode cutover"
+   stratum change create --project "$PROJECT" --workspace cutover-log --wait
    ```
 
 2. Once accepted, it reads **Ready to merge**, not Ready to promote. While
@@ -991,9 +991,69 @@ own policy file, and fails if the project's file differs. It ends with the two
 `cutover:dry-run-setup` commands for that scratch repository and project;
 `--apply` puts those entries in place before you import it.
 
+### One command per step
+
+Once the scratch project is imported, `scripts/cutover-dry-run-run.ts` sends
+each step's Stratum calls for you, so nobody copies the `curl` calls above one
+by one. Name the staging project and the scratch repository once, in
+`ops/cutover-staging.json`: names only, never a token. It holds the runbook's
+placeholders until the first dry run puts the real names in. Then, from a
+checkout of `main`, in the shell from [Set up the shell](#set-up-the-shell):
+
+```bash
+npm run cutover:dry-run -- 1 --plan
+npm run cutover:dry-run -- 1 --token-file "$STRATUM_AUTH"
+npm run cutover:dry-run -- 2 --token-file "$STRATUM_AUTH"
+```
+
+The steps are `1` to `7`, `rollback-5` and `rollback-7`. Steps 0 and the
+preflight have none: run their checks with `npm run cutover:check`.
+
+- Steps 1, 2, 3, 5 and 7 send that step's Stratum calls, written out above,
+  with the same bodies and the JSON content type. Step 2 repeats the sync, 10
+  seconds apart, until `"hasUpdates": false`, and fails after 12 tries. Step 5
+  waits for the mirror to be `ok` and not `pending`, then sends the sync that
+  must answer `409 PUSH_MIRROR_ENABLED`. Step 7 waits the same way for the
+  mirror's push of the merge.
+- The GitHub items (step 1's items 1 to 5, steps 4 and 6, and the rollbacks'
+  rulesets and variables) and the browser ones (step 7's approval and merge)
+  are printed with this runbook's commands, for you to run in this shell. The
+  step waits for Enter; `q` stops it. At step 7, item 1, paste the change id
+  that `stratum change create` printed, or pass `--change <change id>`, so the
+  step 7 check finds its checks pull request.
+- `rollback-5` and `rollback-7` run
+  [Rolling back the whole cutover](#rolling-back-the-whole-cutover) from the
+  state after step 5 and after step 7. They freeze again, then check that the
+  mirror is `ok`, not `pending`, and at Stratum's `main`; if it is not, they
+  stop before disabling it, as step 5's rollback says. Then they disable the
+  mirror, sync until `"hasUpdates": false`, check that Stratum's `main` did not
+  move, and list any `external` change to reject. After step 7 one `true`
+  answer for Stratum's own `main` is expected (gap 16); after step 5 a `true`
+  answer fails. Step 4's and step 1's GitHub rollbacks wait for Enter, and the
+  freeze is lifted last.
+- After the calls it runs that step's `cutover:check`, in-process (the
+  rollbacks run `preflight`), and prints `pass` or `fail` for the step. A step
+  that fails or stops exits 1.
+- `--plan` prints every call the step would make, with its URL and body, and
+  the GitHub items, and makes none. It needs no token.
+- It is for staging only. Before any call, `--plan` included, it refuses
+  production's URL, `@stratum/stratum` and `stratum-eng/stratum` in any case,
+  the placeholders, and any URL but `https://staging.app.usestratum.dev`. It
+  takes no `--production`, `--project`, `--repo` or `--stratum-url`. The token
+  is read as `cutover:check` reads it, from `--token-file` or `STRATUM_TOKEN`,
+  and is never printed.
+- Each step's result is kept in `cutover-dry-run-results.json` in the current
+  directory, names and results only. Every run ends with the cutover log row:
+  the date, `Dry run`, your `gh` login, the project and repository, `Pass`
+  once every step has passed (`Fail` or `Incomplete` until then), and each
+  step's result. `npm run cutover:dry-run -- log` prints it again.
+
+The commands written out in each step stay the reference: the driver sends the
+same calls, and the runbook command check keeps them right.
+
 Record the result as a row in the cutover log, with the staging project and
-the scratch repository you used. Fix anything this runbook got wrong before the
-cutover.
+the scratch repository you used: paste the row `npm run cutover:dry-run`
+printed. Fix anything this runbook got wrong before the cutover.
 
 ## Cutover log
 
@@ -1075,9 +1135,10 @@ cutover.
     only show the ruleset; the App's first real push happens in step 7. The
     App's id is read from the existing ruleset because the repository records it
     nowhere else.
-13. **The staging project and scratch repository are not named anywhere in the
-    repository.** The dry run needs both. Record them in the cutover log's
-    column for them the first time (SI-318).
+13. **The staging project and scratch repository are named in
+    `ops/cutover-staging.json` (SI-437).** The dry run needs both. Put the
+    real names in that file the first time, in place of the placeholders, and
+    record them in the cutover log's column for them (SI-318).
 14. **Step 2's sync sent no `Content-Type`: fixed (SI-408).** The route took
     it for the settings page's form and answered `302` with an empty body, so
     "repeat until `hasUpdates: false`" could not be read. Every sync `curl`
