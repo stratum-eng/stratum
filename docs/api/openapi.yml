@@ -7779,7 +7779,9 @@ paths:
         Who the credential acts as. A user credential gets its account with
         `actingAs: user`. An MCP OAuth grant bound to an agent gets
         `actingAs: agent`, the agent, and the owner it acts for (no email). A
-        bare agent token gets 401.
+        bare agent token gets 401. Both carry `credential`, the calling
+        credential's kind, scope, expiry and binding (SI-448), never its
+        secret or id.
       responses:
         "200":
           description: Current identity
@@ -7820,6 +7822,21 @@ paths:
                       properties:
                         slug: { type: string }
                         role: { type: string }
+                  credential:
+                    type: object
+                    description: |
+                      The credential this request was made with: only the
+                      calling one, never its secret, hash or id.
+                    required: [kind]
+                    properties:
+                      kind: { type: string, enum: [api_token, legacy_key, oauth_grant, session] }
+                      scope: { type: string, enum: [read, read_write], description: "Every kind but session" }
+                      expiresAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+                        description: "api_token and legacy_key: when it expires, null for never. Left out for the others."
+                      binding: { type: string, enum: [unbound, project, org], description: "api_token only" }
         "401":
           $ref: "#/components/responses/Unauthorized"
     delete:

@@ -27,6 +27,23 @@ the agent and the owner it acts for instead. The owner's email is not included:
 
 A bare agent token (`stratum_agent_…`) gets `401`.
 
+Both answers carry `credential`: the credential the request was made with, so
+a script can tell before long work whether it will outlast it (the cutover
+preflight reads it, SI-448). It describes only the calling credential, never
+its secret, hash or id, and the account's other tokens are not listed:
+
+| `kind` | Also has |
+|---|---|
+| `api_token` | `scope` (`read` or `read_write`), `expiresAt` (null for a token that never expires), `binding` (`unbound`, `project` or `org`) |
+| `legacy_key` | `scope: read_write`, `expiresAt: null` (the legacy key never expires) |
+| `oauth_grant` | `scope` |
+| `session` | nothing more |
+
+```json
+{ "id": "usr_…", "username": "alice", "actingAs": "user",
+  "credential": { "kind": "api_token", "scope": "read_write", "expiresAt": "2027-01-30T15:00:00.000Z", "binding": "unbound" } }
+```
+
 ## Get Current Usage
 
 `GET /api/users/me/usage`

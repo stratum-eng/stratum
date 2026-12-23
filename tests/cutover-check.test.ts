@@ -373,6 +373,26 @@ function world(target: Target): World {
       [`${project}/mirror`]: [200, { mirror: null }],
       [`${project}/approvers`]: approversReply([OPERATOR, MAINTAINER]),
       [DRILL_PATH]: drillReply(3),
+      // The operator's own token (SI-448): a person's, read_write, a week left.
+      "/api/users/me": [
+        200,
+        {
+          id: "usr_jordan",
+          username: "jordan",
+          actingAs: "user",
+          orgs: [{ slug: target.namespace.slice(1), role: "admin" }],
+          credential: {
+            kind: "api_token",
+            scope: "read_write",
+            expiresAt: new Date(NOW + 7 * DAY_MS).toISOString(),
+            binding: "unbound",
+          },
+        },
+      ],
+      [`/api/orgs/${target.namespace.slice(1)}/security`]: [
+        200,
+        { requireSecondFactor: true, ipAllowlist: [], maxTokenLifetimeDays: null },
+      ],
     },
     files: {
       ".stratum/policy.yaml": POLICY,
@@ -3082,5 +3102,216 @@ describe("preflight: scheduled jobs in the cutover window (SI-447)", () => {
     expect(report.results.find((r) => r.check === "Cutover window")).toMatchObject({
       detail: expect.stringMatching(/^2026-12-23 12:00 UTC to 2026-12-23 16:00 UTC \(4 hours/),
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// preflight: the operator's token and the release token's lifetime (SI-448)
+// ---------------------------------------------------------------------------
+
+describe("preflight: the operator's token and the org's token lifetime (SI-448)", () => {
+  const HOUR = 60 * 60 * 1000;
+  function me(overrides: Record<string, unknown> = {}, credential: Record<string, unknown> = {}) {
+    return {
+      id: "usr_jordan",
+      email: "jordan@example.com",
+      username: "jordan",
+      actingAs: "user",
+      orgs: [
+        { slug: "scratch", role: "admin" },
+        { slug: "stratum", role: "owner" },
+      ],
+      credential: {
+        kind: "api_token",
+        scope: "read_write",
+        expiresAt: new Date(NOW + 7 * DAY_MS).toISOString(),
+        binding: "unbound",
+        ...credential,
+      },
+      ...overrides,
+    };
+  }
+  function tokenWorld(
+    target: Target,
+    reply: unknown = me(),
+    maxTokenLifetimeDays: number | null = null,
+  ): World {
+    const w = world(target);
+    w.stratum["/api/users/me"] = [200, reply];
+    w.stratum[`/api/orgs/${target.namespace.slice(1)}/security`] = [
+      200,
+      {
+        requireSecondFactor: true,
+        ipAllowlist: [],
+        maxTokenLifetimeDays,
+        requireSsoForVerifiedDomains: false,
+      },
+    ];
+    return w;
+  }
+  async function lines(target: Target, w: World, extra: Partial<CheckDeps> = {}) {
+    const { report, text, calls } = await run("preflight", target, w, extra);
+    expect(calls.unknown).toEqual([]);
+    const find = (check: string) => report.results.find((r) => r.check === check);
+    return { operator: find("Operator token"), release: find("Release token lifetime"), text };
+  }
+
+  it("passes a person's admin token that expires in a week", async () => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const { operator, release } = await lines(target, tokenWorld(target));
+      expect(operator).toMatchObject({
+        status: "pass",
+        detail: expect.stringMatching(
+          /^@jordan's personal API token, read_write, admin on .*, expires 2026-12-30 12:00 UTC/,
+        ),
+      });
+      expect(release).toMatchObject({
+        status: "pass",
+        detail: expect.stringMatching(/no maximum token lifetime/),
+      });
+    }
+  });
+
+  it("passes the legacy key and a token that never expires", async () => {
+    const target = productionTarget();
+    const never = await lines(target, tokenWorld(target, me({}, { expiresAt: null })));
+    expect(never.operator).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/never expires/),
+    });
+    const legacy = await lines(
+      target,
+      tokenWorld(target, me({}, { kind: "legacy_key", expiresAt: null, binding: undefined })),
+    );
+    expect(legacy.operator?.status).toBe("pass");
+  });
+
+  it("fails an agent credential, an OAuth grant and a read-only token, saying which", async () => {
+    const target = productionTarget();
+    const agent = await lines(
+      target,
+      tokenWorld(target, {
+        actingAs: "agent",
+        agent: { id: "agt_1", name: "builder" },
+        owner: { id: "usr_jordan", username: "jordan" },
+        credential: { kind: "oauth_grant", scope: "read_write" },
+      }),
+    );
+    expect(agent.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/an agent's credential \(builder\), not a person's/),
+    });
+    const grant = await lines(
+      target,
+      tokenWorld(target, me({}, { kind: "oauth_grant", expiresAt: undefined })),
+    );
+    expect(grant.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/an OAuth grant, not a personal API token/),
+    });
+    const read = await lines(target, tokenWorld(target, me({}, { scope: "read" })));
+    expect(read.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/scope read, not read_write/),
+    });
+  });
+
+  it("fails a token without admin on the project", async () => {
+    const target = productionTarget();
+    const w = tokenWorld(target);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/approvers`] = [
+      403,
+      { error: "Forbidden", code: "FORBIDDEN" },
+    ];
+    expect((await lines(target, w)).operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(/no admin on @stratum\/stratum/),
+    });
+  });
+
+  it("fails a token that expires inside the window, or within 24 hours of its end", async () => {
+    const target = productionTarget();
+    const inside = await lines(
+      target,
+      tokenWorld(target, me({}, { expiresAt: new Date(NOW + 2 * HOUR).toISOString() })),
+    );
+    expect(inside.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(
+        /expires 2026-12-23 14:00 UTC, before the window ends at 2026-12-23 16:00 UTC: make a new one/,
+      ),
+    });
+    const soon = await lines(
+      target,
+      tokenWorld(target, me({}, { expiresAt: new Date(NOW + 20 * HOUR).toISOString() })),
+    );
+    expect(soon.operator).toMatchObject({
+      status: "fail",
+      detail: expect.stringMatching(
+        /expires 2026-12-24 08:00 UTC, less than 24 hours after the window ends/,
+      ),
+    });
+    // A later window, from --window: a week's token no longer lasts it.
+    const later = await lines(target, tokenWorld(target), {
+      window: { start: NOW + 6 * DAY_MS, hours: 4 },
+    });
+    expect(later.operator?.status).toBe("fail");
+  });
+
+  it("warns when the org's lifetime is under 30 days, with the date to renew by", async () => {
+    const target = productionTarget();
+    const { release } = await lines(target, tokenWorld(target, me(), 14), {
+      window: { start: Date.parse("2027-01-04T15:00:00Z"), hours: 4 },
+      // The operator's token must outlast that window too.
+      now: () => NOW,
+    });
+    expect(release).toMatchObject({
+      status: "warn",
+      detail: expect.stringMatching(
+        /maximum token lifetime is 14 days: a STRATUM_API_TOKEN made on cutover day \(2027-01-04\) expires by 2027-01-18, inside the 30 days after step 7\. Renew it by 2027-01-18.*Releases/,
+      ),
+    });
+  });
+
+  it("passes no lifetime, 30 days or 90 days", async () => {
+    const target = productionTarget();
+    for (const days of [null, 30, 90]) {
+      const { release } = await lines(target, tokenWorld(target, me(), days));
+      expect(release?.status, String(days)).toBe("pass");
+    }
+  });
+
+  it("passes a personal project, which no org's lifetime covers, without reading an org", async () => {
+    const target = stagingTarget();
+    const personal = resolveTarget({
+      project: "@jordan/stratum-dry-run",
+      repo: target.repo,
+      stratumUrl: STAGING_URL,
+      production: false,
+    });
+    if (!personal.ok) throw new Error(personal.message);
+    const { "/api/orgs/jordan/security": _unread, ...stratum } = tokenWorld(personal.value).stratum;
+    const w = { ...tokenWorld(personal.value), stratum };
+    const { release } = await lines(personal.value, w);
+    expect(release).toMatchObject({
+      status: "pass",
+      detail: expect.stringMatching(/personal project/),
+    });
+  });
+
+  it("leaves both to a person when the instance doesn't report them, never a pass", async () => {
+    const target = productionTarget();
+    const { credential: _old, ...older } = me();
+    const w = tokenWorld(target, older);
+    w.stratum["/api/orgs/stratum/security"] = [404, { error: "Org not found" }];
+    const { operator, release } = await lines(target, w);
+    expect(operator).toMatchObject({ status: "by hand", detail: expect.stringMatching(/SI-448/) });
+    expect(release?.status).toBe("by hand");
+  });
+
+  it("never prints the token", async () => {
+    const target = productionTarget();
+    const { text } = await lines(target, tokenWorld(target, me({ username: `jordan ${TOKEN}` })));
+    expect(text).not.toContain(TOKEN);
   });
 });

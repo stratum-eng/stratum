@@ -1006,6 +1006,76 @@ describe("whoami", () => {
   it("refuses an unauthenticated caller", async () => {
     expect(await whoami({})).toBe(401);
   });
+
+  describe("the caller's own credential (SI-448)", () => {
+    type Credential = Record<string, unknown>;
+    async function credentialOf(auth: Auth): Promise<Credential | undefined> {
+      const res = await call("GET", "/api/users/me", auth);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { credential?: Credential }).credential;
+    }
+
+    it("describes a scoped token: its kind, scope, expiry and binding, never its secret or id", async () => {
+      const { id, plaintext } = await mintOk({
+        name: "release",
+        scope: "read_write",
+        expiresInDays: 7,
+      });
+      const row = w.raw
+        .prepare("SELECT expires_at, token_hash FROM api_tokens WHERE id = ?")
+        .get(id) as { expires_at: string; token_hash: string };
+      const res = await call("GET", "/api/users/me", bearer(plaintext));
+      const text = await res.text();
+      expect(JSON.parse(text).credential).toEqual({
+        kind: "api_token",
+        scope: "read_write",
+        expiresAt: row.expires_at,
+        binding: "unbound",
+      });
+      expect(text).not.toContain(plaintext);
+      expect(text).not.toContain(row.token_hash);
+      expect(text).not.toContain(id);
+    });
+
+    it("says a token with no expiry never expires, and names a read scope and a binding", async () => {
+      const read = await seedToken("usr_owner", { scope: "read" });
+      expect(await credentialOf(bearer(read.plaintext))).toEqual({
+        kind: "api_token",
+        scope: "read",
+        expiresAt: null,
+        binding: "unbound",
+      });
+      const bound = await mintOk({ name: "p", project: "@owner/mine", scope: "read_write" });
+      expect(await credentialOf(bearer(bound.plaintext))).toMatchObject({
+        kind: "api_token",
+        binding: "project",
+      });
+    });
+
+    it("names the legacy key, which never expires, and a browser session", async () => {
+      expect(await credentialOf(bearer(w.legacy))).toEqual({
+        kind: "legacy_key",
+        scope: "read_write",
+        expiresAt: null,
+      });
+      expect(await credentialOf(session())).toEqual({ kind: "session" });
+    });
+
+    it("describes only the credential that called, not the account's others", async () => {
+      await mintOk({ name: "short", scope: "read_write", expiresInDays: 1 });
+      const long = await mintOk({ name: "long", scope: "read", expiresInDays: 90 });
+      expect(await credentialOf(bearer(long.plaintext))).toMatchObject({
+        scope: "read",
+        expiresAt: long.token.expiresAt,
+      });
+    });
+
+    it("still refuses an agent token, which learns nothing", async () => {
+      const agent = await createAgent(w.env.DB, "usr_owner", "bot", logger);
+      if (!agent.success) throw agent.error;
+      expect(await whoami(bearer(agent.data.plaintext))).toBe(401);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

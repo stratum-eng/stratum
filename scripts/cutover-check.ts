@@ -1928,6 +1928,7 @@ async function preflight(ctx: Context): Promise<void> {
   await checkFreeze(ctx, false, BEFORE);
   await checkLayerMode(ctx);
   await checkCutoverWindow(ctx);
+  await checkTokens(ctx);
   ctx.emit(
     ctx.target.production ? "by hand" : "to do",
     "End-to-end checks pull request",
@@ -3235,6 +3236,192 @@ async function checkCutoverWindow(ctx: Context): Promise<void> {
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// The operator's token and the release token's lifetime (SI-448)
+// ---------------------------------------------------------------------------
+
+/** How long after the window's end the operator's token must still work. */
+export const OPERATOR_TOKEN_MARGIN_HOURS = 24;
+/** The days after step 7 that every merge goes through Stratum (SI-167). */
+export const AFTER_SWITCH_DAYS = 30;
+
+function dateOnly(t: number): string {
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+/**
+ * The operator's token (SI-448), from `GET /api/users/me`'s `credential`
+ * (the calling credential's kind, scope and expiry, never its secret) and
+ * the project's approvers route, which only the project's admins can read: a
+ * person's API token or legacy key, `read_write`, admin on the project, and
+ * good for `OPERATOR_TOKEN_MARGIN_HOURS` past the window's end.
+ */
+async function checkOperatorToken(ctx: Context, me: Reply): Promise<void> {
+  const check = "Operator token";
+  const source = "Set up the shell";
+  const body = asObject(me.body);
+  if (me.status !== 200 || !body) {
+    ctx.emit("fail", check, describeFailure(me, "the token's own details"), source);
+    return;
+  }
+  const window = windowOf(ctx);
+  const windowEnd = window.start + window.hours * HOUR_MS;
+  const missing: string[] = [];
+  const unknown: string[] = [];
+  const credential = asObject(body.credential);
+  const username = asString(body.username);
+  if (body.actingAs !== "user") {
+    const agent = asString(field(body.agent, "name"));
+    missing.push(
+      `it is an agent's credential${agent ? ` (${clip(agent, 40)})` : ""}, not a person's: use your own API token`,
+    );
+  } else if (!credential) {
+    unknown.push(
+      "the instance doesn't report the token's kind, scope or expiry (GET /api/users/me has no credential, so it predates SI-448): check them on the token's settings page",
+    );
+  } else if (credential.kind === "oauth_grant" || credential.kind === "session") {
+    missing.push(
+      `it is ${credential.kind === "oauth_grant" ? "an OAuth grant" : "a browser session"}, not a personal API token: the merge freeze takes a personal token`,
+    );
+  } else if (credential.kind !== "api_token" && credential.kind !== "legacy_key") {
+    missing.push(
+      `it is a ${clip(String(credential.kind), 30)} credential, not a personal API token`,
+    );
+  }
+  if (credential && credential.scope !== "read_write" && body.actingAs === "user") {
+    missing.push(
+      `scope ${clip(String(credential.scope ?? "unknown"), 20)}, not read_write: steps 1, 2, 5 and 7 write`,
+    );
+  }
+  const approvers = await ctx.read.stratum("/approvers");
+  if (approvers.status === 403 || approvers.status === 404) {
+    missing.push(`no admin on ${ctx.target.project}: steps 1, 5 and 7 need a project admin`);
+  } else if (approvers.status === 401) {
+    missing.push(
+      `no admin on ${ctx.target.project}: the instance answers 401 for its admins' route`,
+    );
+  } else if (approvers.status !== 200) {
+    unknown.push(`${describeFailure(approvers, "whether it is an admin of the project")}`);
+  }
+  let expiry = "";
+  if (credential && body.actingAs === "user") {
+    const expiresAt = credential.expiresAt;
+    if (expiresAt === null) expiry = "never expires";
+    else if (typeof expiresAt === "string" && !Number.isNaN(Date.parse(expiresAt))) {
+      const at = Date.parse(expiresAt);
+      if (at <= windowEnd) {
+        missing.push(
+          `expires ${utcTime(at)}, before the window ends at ${utcTime(windowEnd)}: make a new one`,
+        );
+      } else if (at - windowEnd < OPERATOR_TOKEN_MARGIN_HOURS * HOUR_MS) {
+        missing.push(
+          `expires ${utcTime(at)}, less than ${OPERATOR_TOKEN_MARGIN_HOURS} hours after the window ends at ${utcTime(windowEnd)}: make one that lasts past the day`,
+        );
+      } else {
+        const days = Math.floor((at - windowEnd) / (24 * HOUR_MS));
+        expiry = `expires ${utcTime(at)}, ${days} ${days === 1 ? "day" : "days"} after the window ends`;
+      }
+    } else if (credential.kind !== "oauth_grant") {
+      unknown.push(
+        "the instance doesn't say when it expires: check it on the token's settings page",
+      );
+    }
+  }
+  if (missing.length > 0) {
+    ctx.emit("fail", check, missing.join("; "), source);
+    return;
+  }
+  if (unknown.length > 0) {
+    ctx.emit("by hand", check, unknown.join("; "), source);
+    return;
+  }
+  const kind = credential?.kind === "legacy_key" ? "legacy account key" : "personal API token";
+  ctx.emit(
+    "pass",
+    check,
+    `${username ? `@${clip(username, 40)}'s ` : ""}${kind}, read_write, admin on ${ctx.target.project}, ${expiry}`,
+    source,
+  );
+}
+
+/**
+ * The release token's lifetime (SI-448): the maximum token lifetime of the
+ * org that owns the project (SI-403), from `GET /api/orgs/:slug/security`.
+ * Under `AFTER_SWITCH_DAYS`, a `STRATUM_API_TOKEN` made on cutover day expires
+ * inside the 30 days and releases stop, so this warns with the date to renew
+ * it by. A personal project has no org, so no limit.
+ */
+async function checkReleaseTokenLifetime(ctx: Context, me: Reply): Promise<void> {
+  const check = "Release token lifetime";
+  const source = "Releases";
+  const slug = ctx.target.namespace.slice(1);
+  const username = asString(field(me.body, "username"));
+  const orgs = asArray(field(me.body, "orgs")).map((org) => asString(field(org, "slug")));
+  if (username !== undefined && username.toLowerCase() === slug && !orgs.includes(slug)) {
+    ctx.emit(
+      "pass",
+      check,
+      `${ctx.target.project} is a personal project: no org's maximum token lifetime applies to STRATUM_API_TOKEN`,
+      source,
+    );
+    return;
+  }
+  const reply = await stratumGet(ctx.deps, ctx.target, `/api/orgs/${slug}/security`);
+  const policy = asObject(reply.body);
+  if (reply.status !== 200 || !policy || !("maxTokenLifetimeDays" in policy)) {
+    ctx.emit(
+      "by hand",
+      check,
+      `${describeFailure(reply, `@${slug}'s security settings`)}; check the org's maximum token lifetime on its security settings page: under ${AFTER_SWITCH_DAYS} days, STRATUM_API_TOKEN expires inside the ${AFTER_SWITCH_DAYS} days after step 7`,
+      source,
+    );
+    return;
+  }
+  const days = policy.maxTokenLifetimeDays;
+  if (days === null) {
+    ctx.emit(
+      "pass",
+      check,
+      `@${slug} sets no maximum token lifetime: STRATUM_API_TOKEN can outlast the ${AFTER_SWITCH_DAYS} days after step 7`,
+      source,
+    );
+    return;
+  }
+  if (typeof days !== "number" || !Number.isFinite(days) || days <= 0) {
+    ctx.emit(
+      "by hand",
+      check,
+      `@${slug}'s maximum token lifetime reads ${clip(JSON.stringify(days), 40)}; check it on its security settings page`,
+      source,
+    );
+    return;
+  }
+  if (days >= AFTER_SWITCH_DAYS) {
+    ctx.emit(
+      "pass",
+      check,
+      `@${slug}'s maximum token lifetime is ${days} days: a STRATUM_API_TOKEN made on cutover day lasts the ${AFTER_SWITCH_DAYS} days after step 7`,
+      source,
+    );
+    return;
+  }
+  const cutoverDay = windowOf(ctx).start;
+  const renewBy = dateOnly(cutoverDay + days * 24 * HOUR_MS);
+  ctx.emit(
+    "warn",
+    check,
+    `@${slug}'s maximum token lifetime is ${days} days: a STRATUM_API_TOKEN made on cutover day (${dateOnly(cutoverDay)}) expires by ${renewBy}, inside the ${AFTER_SWITCH_DAYS} days after step 7. Renew it by ${renewBy}, and every ${days} days after, and add the date to SI-167's tracking: see the runbook's Releases section`,
+    source,
+  );
+}
+
+/** The two token lines, from one read of the token's own details. */
+async function checkTokens(ctx: Context): Promise<void> {
+  const me = await stratumGet(ctx.deps, ctx.target, "/api/users/me");
+  await checkOperatorToken(ctx, me);
+  await checkReleaseTokenLifetime(ctx, me);
 }
 
 // ---------------------------------------------------------------------------

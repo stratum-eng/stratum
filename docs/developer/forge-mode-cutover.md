@@ -87,6 +87,12 @@ For 30 days after step 7, every merge to `main` goes through Stratum and nothing
 else. SI-167 tracks this. Record there any merge that had to happen another way,
 for example a [break-glass resync](../runbooks/break-glass-self-hosting.md).
 
+If the preflight's **Release token lifetime** line warned, the organization's
+maximum token lifetime is shorter than those 30 days, so the
+`STRATUM_API_TOKEN` made for releases expires inside them. Add the renewal
+date it printed to SI-167's tracking, and renew the token by then (see
+[Releases](#releases)), or releases stop at the merge.
+
 What keeps running on GitHub, and needs watching there:
 
 - **Checks.** Each change's `pr-checks.yml` and `security.yml` jobs run on a
@@ -277,6 +283,20 @@ For production add `--production`. For step 7 add `--change <change id>`.
   of its own. A `warn` doesn't fail the check: it is for you to weigh before
   step 0. In a dry run, Release Autopilot's jobs skip outside
   `stratum-eng/stratum` and staging starts no Workshop, so those lines pass.
+- `preflight` checks the token you run it with (SI-448), from
+  `GET /api/users/me`, which reports the calling credential's kind, scope and
+  expiry, never the token itself, and the project's approvers route, which
+  only its admins can read. **Operator token** passes when it is a person's
+  API token (or legacy key), `read_write`, with admin on the project, and
+  expires more than 24 hours after the window's end (`--window`, or four hours
+  from now). Otherwise it fails and says which part is missing: an agent's
+  credential or an OAuth grant, a read-only scope, no admin, or an expiry
+  inside the window or within 24 hours of its end. **Release token lifetime**
+  reads the owning organization's maximum token lifetime
+  (from the organization's security settings, SI-403). None, or 30 days or more,
+  passes. Under 30 days it warns with the date by which a `STRATUM_API_TOKEN`
+  made on cutover day must be renewed: see [Releases](#releases). An instance
+  that doesn't report these leaves both lines by hand.
 - `rolled-back` checks that [Rolling back the whole cutover](#rolling-back-the-whole-cutover)
   is complete (SI-446). It reads step 1's `protect-main-before.json` and
   `repo-variables-before.txt` from the directory you started `npm run` in, or
@@ -846,6 +866,12 @@ change and waits for it to be `accepted`. Then:
 - Merging takes a person's token. If `STRATUM_API_TOKEN` is an agent credential,
   or has no write access to the project, the merge is refused and the run stops
   saying so. Nothing widens merge rights for releases.
+- An organization's maximum token lifetime (SI-403) applies to
+  `STRATUM_API_TOKEN` too. If it is under 30 days, a token made on cutover day
+  expires inside the 30 days after step 7: the preflight warns with the date
+  to renew it by. Make the new token before that date, set it as the
+  repository secret, and record the next date in SI-167's tracking, as
+  [After the switch](#after-the-switch) says.
 - If `main` moves after the change is evaluated, the merge is refused as stale,
   the script rejects the change and deletes its workspace, and the next run cuts
   the release again.

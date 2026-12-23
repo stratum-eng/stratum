@@ -87,6 +87,40 @@ async function orgsField(
   return { orgs: visible.map(({ slug, role }) => ({ slug, role })) };
 }
 
+/**
+ * The credential this request authenticated with (SI-448), for `whoami`: its
+ * kind, scope, expiry and binding, so a caller can tell before starting long
+ * work (the cutover's preflight, say) whether the credential in hand will
+ * outlast it. Only the calling credential, from what the auth middleware has
+ * already resolved: no read, and never its secret, hash or id. `expiresAt` is
+ * null for a credential that never expires and left out where it isn't known
+ * here (an OAuth grant's access token).
+ */
+export interface CallerCredential {
+  kind: "api_token" | "legacy_key" | "oauth_grant" | "session";
+  scope?: ApiTokenScope;
+  expiresAt?: string | null;
+  binding?: "unbound" | "project" | "org";
+}
+
+function callerCredential(c: Context<{ Bindings: Env }>): CallerCredential {
+  if (c.get("authVia") === "session") return { kind: "session" };
+  const scope = c.get("tokenScope");
+  if (c.get("oauthGrantId") !== undefined) {
+    return { kind: "oauth_grant", ...(scope !== undefined ? { scope } : {}) };
+  }
+  if (c.get("apiTokenId") !== undefined) {
+    return {
+      kind: "api_token",
+      ...(scope !== undefined ? { scope } : {}),
+      expiresAt: c.get("apiTokenLifetime")?.expiresAt ?? null,
+      binding: credentialBindingFrom(c).kind,
+    };
+  }
+  // The legacy account key: full account power, and it never expires.
+  return { kind: "legacy_key", scope: scope ?? "read_write", expiresAt: null };
+}
+
 app.get("/me", async (c) => {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
@@ -116,6 +150,7 @@ app.get("/me", async (c) => {
       actingAs: "agent",
       agent: { id: agent.data.id, name: agent.data.name },
       owner: { id: owner.data.id, username: owner.data.username },
+      credential: callerCredential(c),
       ...(await orgsField(c, owner.data.id, logger)),
     });
   }
@@ -145,6 +180,7 @@ app.get("/me", async (c) => {
     username: user.username,
     createdAt: user.createdAt,
     actingAs: "user",
+    credential: callerCredential(c),
     ...(await orgsField(c, user.id, logger)),
   });
 });
