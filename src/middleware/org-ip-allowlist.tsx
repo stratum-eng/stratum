@@ -23,9 +23,11 @@ type AppContext = Context<{ Bindings: Env }>;
  *
  * Two halves, mirroring `orgSecondFactorMiddleware`:
  * - Before routing: `/api/orgs/:slug/*` (members, teams, SSO config,
- *   security policy, audit log, …) is refused for a member of a restricted
- *   org calling from outside its ranges. One exit stays open: a member may
- *   always leave the org (`DELETE …/members/<own id>`), since an org grants
+ *   security policy, audit log, …), and the org's pages and their forms
+ *   under `/orgs/:slug/*`, which change the same things, are refused for a
+ *   member of a restricted org calling from outside its ranges. One exit
+ *   stays open: a member may always leave the org
+ *   (`DELETE /api/orgs/:slug/members/<own id>`), since an org grants
  *   membership without asking. A caller who is not a member is let through to
  *   the route, which answers with its usual 404 — so the refusal never tells a
  *   stranger that an org exists or is restricted.
@@ -55,19 +57,22 @@ export const orgIpAllowlistMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
 };
 
 async function guardOrgAdminRoute(c: AppContext): Promise<Response | undefined> {
-  const match = /^\/api\/orgs\/([^/]+)(\/.*)?$/.exec(c.req.path);
+  const match = /^\/(api\/)?orgs\/([^/]+)(\/.*)?$/.exec(c.req.path);
   if (!match) return undefined;
   const actor = c.get("userId") ?? c.get("agentOwnerId");
   if (actor === undefined) return undefined;
   let slug: string;
   try {
-    slug = decodeURIComponent(match[1] ?? "");
+    slug = decodeURIComponent(match[2] ?? "");
   } catch {
     // A malformed escape names no org; the route answers it.
     return undefined;
   }
-  const rest = match[2] ?? "";
-  if (c.req.method === "DELETE" && rest === `/members/${c.get("userId") ?? ""}`) return undefined;
+  const api = match[1] !== undefined;
+  const rest = match[3] ?? "";
+  if (api && c.req.method === "DELETE" && rest === `/members/${c.get("userId") ?? ""}`) {
+    return undefined;
+  }
 
   const logger = createLogger({ component: "OrgIpAllowlist", path: c.req.path });
   const orgResult = await getOrgBySlug(c.env.DB, logger, slug);

@@ -546,17 +546,24 @@ function reset(): void {
 /**
  * Everything a route could write, as one string: every D1 table and every KV
  * entry. Left out: the audit row a refused credential leaves (`auth.failed`),
- * a token's last-used time, and the rate limiter's counters.
+ * the sampled record of a request an org's IP allowlist refused
+ * (`org.ip_access_denied` and its `ip-deny-audit:` marker), a token's
+ * last-used time, and the rate limiter's counters.
  */
+const REFUSAL_AUDITS = ["auth.failed", "org.ip_access_denied"];
+
 function snapshot(): string {
   const parts: string[] = [];
   for (const table of tableNames()) {
     let rows = raw.prepare(`SELECT * FROM "${table}"`).all() as Record<string, unknown>[];
-    if (table === "audit_log") rows = rows.filter((row) => row.action !== "auth.failed");
+    if (table === "audit_log")
+      rows = rows.filter((row) => !REFUSAL_AUDITS.includes(String(row.action)));
     if (table === "api_tokens") rows = rows.map(({ last_used_at: _lastUsed, ...row }) => row);
     parts.push(`${table} ${JSON.stringify(rows)}`);
   }
-  const entries = [...kv.store.entries()].filter(([key]) => !key.startsWith("ratelimit:")).sort();
+  const entries = [...kv.store.entries()]
+    .filter(([key]) => !key.startsWith("ratelimit:") && !key.startsWith("ip-deny-audit:"))
+    .sort();
   parts.push(`kv ${JSON.stringify(entries)}`);
   return parts.join("\n");
 }
@@ -1202,3 +1209,80 @@ describe("the role matrix for page forms", () => {
     },
   );
 });
+
+// An org's "require a second factor" policy and its IP allowlist refuse an
+// admin who doesn't meet them on /api/orgs/:slug/*. The org's pages, and the
+// forms on them, change the same things, so they are refused too, and nothing
+// is written.
+describe("an org policy the caller doesn't meet, on the org's pages", () => {
+  const policies = {
+    "require a second factor": "UPDATE orgs SET require_second_factor = 1 WHERE slug = 'acme'",
+    "an IP allowlist": `UPDATE orgs SET ip_allowlist = '["10.0.0.0/8"]' WHERE slug = 'acme'`,
+  };
+  const adminForms = MATRIX.filter((row) => row[0].includes(" /orgs/") && row[1] === "admin");
+
+  it.each(
+    Object.entries(policies).flatMap(([policy, sql]) =>
+      adminForms.map((row) => [row[0], policy, sql, row] as const),
+    ),
+  )("%s with %s", async (route, _policy, sql, row) => {
+    const options = (row[2 + COLUMNS.length] ?? {}) as RowOptions;
+    const apiRoute = PAGE_TO_API[route] ?? "";
+    const apiRow = MATRIX.find((r) => r[0] === apiRoute);
+    const failures: string[] = [];
+    for (const who of ["owner", "admin"] as const) {
+      for (const [target, page, rowOptions] of [
+        [route, true, options],
+        [apiRoute, false, (apiRow?.[2 + COLUMNS.length] ?? {}) as RowOptions],
+      ] as const) {
+        const [method, pattern] = target.split(" ") as [string, string];
+        reset();
+        raw.prepare(sql).run();
+        const before = snapshot();
+        const res = await call(who, method, concrete(pattern), { ...rowOptions, page });
+        const print = await fingerprint(res);
+        if (res.status !== 403) failures.push(`${who} ${target}: expected 403, got ${print}`);
+        const after = snapshot();
+        if (after !== before)
+          failures.push(`${who} ${target}: refused, but changed ${changedTables(before, after)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  // The pages themselves, read with a browser session.
+  it.each(Object.entries(policies))(
+    "every org page refuses the owner under %s",
+    async (_policy, sql) => {
+      const failures: string[] = [];
+      for (const pattern of orgPagePaths()) {
+        reset();
+        raw.prepare(sql).run();
+        const res = await app.fetch(
+          new Request(`http://localhost${concrete(pattern)}`, {
+            headers: { Cookie: creds.owner?.cookie ?? "", Accept: "text/html" },
+            redirect: "manual",
+          }),
+          env(),
+          ctx,
+        );
+        if (res.status !== 403) failures.push(`GET ${pattern}: expected 403, got ${res.status}`);
+      }
+      expect(failures).toEqual([]);
+    },
+  );
+});
+
+/** Every page under `/orgs/:slug/` a browser can GET, from the router. */
+function orgPagePaths(): string[] {
+  const root = honoInstances.find((instance) =>
+    instance.routes.some((route) => route.path === "/api/projects/:namespace/:slug"),
+  );
+  return [
+    ...new Set(
+      (root?.routes ?? [])
+        .filter((route) => route.method === "GET" && route.path.startsWith("/orgs/:slug/"))
+        .map((route) => route.path),
+    ),
+  ];
+}
