@@ -168,6 +168,13 @@ Organizations. See the
 Every add, removal, and role change of a member, and every team created,
 deleted, joined, or left, is recorded in the org's audit log below.
 
+Who may call each write route of an org and its projects is listed in one
+table, in
+[`tests/role-matrix.test.ts`](https://github.com/stratum-eng/stratum/blob/main/tests/role-matrix.test.ts):
+for every route, the lowest caller it lets in (org admin, a member with write
+through a team, any member, an admin's agent) and the answer everyone else
+gets. The test fails when an answer changes or a new write route has no row.
+
 ## AI review usage (org admins)
 `GET /api/orgs/:slug/usage`
 
