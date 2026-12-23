@@ -24,6 +24,7 @@
     "cutover:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/cutover-check-run.ts",
     "cutover:dry-run-setup": "vite-node --config vitest.config.ts scripts/cutover-dry-run-setup-run.ts --",
     "cutover:dry-run": "vite-node --config vitest.config.ts scripts/cutover-dry-run-run.ts --",
+    "cutover:dry-run-prepare": "vite-node --config vitest.config.ts scripts/cutover-dry-run-prepare-run.ts --",
     "break-glass:check": "vite-node --config vitest.config.ts scripts/break-glass-check-run.ts --",
     "test:watch": "vitest",
     "test:integration": "vitest run tests/integration/",

@@ -22,6 +22,11 @@
  * No token is read or printed: `gh` uses its own sign-in, and the import
  * command reads the runbook's `$STRATUM_AUTH` file.
  *
+ * Without `--scratch-repo`, the scratch repository (and the project, unless
+ * `--project` is given) come from the staging names file the dry run reads:
+ * `ops/cutover-staging.local.json` when it exists, otherwise
+ * `ops/cutover-staging.json`, under the dry run's own rules (SI-444).
+ *
  * No I/O of its own, so tests/cutover-dry-run-setup.test.ts drives it with a
  * fake `gh`. The runner is scripts/cutover-dry-run-setup-run.ts.
  */
@@ -50,9 +55,12 @@ import {
   scratchPolicyEntries,
   TOKEN_OPTIONS,
 } from "./cutover-check";
+import { readStagingConfig, resolveStagingTarget } from "./cutover-dry-run";
 
-export const SETUP_USAGE = `usage: npm run cutover:dry-run-setup -- --scratch-repo OWNER/NAME --staging-app-id N [--project @namespace/slug] [--stratum-url ${STAGING_URL}] [--apply]
+export const SETUP_USAGE = `usage: npm run cutover:dry-run-setup -- [--scratch-repo OWNER/NAME] --staging-app-id N [--project @namespace/slug] [--stratum-url ${STAGING_URL}] [--apply]
 
+Without --scratch-repo, the scratch repository and project come from
+ops/cutover-staging.local.json when it exists, otherwise ops/cutover-staging.json.
 Without --apply it prints the plan and writes nothing. With --apply it makes the
 GitHub changes under your own gh sign-in. It never reads a token: the staging
 import is printed for you to run with the runbook's $STRATUM_AUTH file.`;
@@ -62,6 +70,9 @@ export const RULESET_NAME = "Protect Main";
 export const POLICY_PATH = ".stratum/policy.yaml";
 /** The scratch repository's branch that carries the policy commit. */
 export const POLICY_BRANCH = "cutover-dry-run-policy";
+/** The message of the commit `--apply` makes on `POLICY_BRANCH`. */
+export const POLICY_COMMIT_MESSAGE =
+  "Copy production's github_checks and merge.requiredChecks for the cutover dry run";
 const SOURCE = "Dry run on staging";
 
 // ---------------------------------------------------------------------------
@@ -69,7 +80,8 @@ const SOURCE = "Dry run on staging";
 // ---------------------------------------------------------------------------
 
 export interface SetupOptions {
-  scratchRepo: string;
+  /** Absent: taken from the staging names file by `runSetupCommand`. */
+  scratchRepo?: string;
   stagingAppId: number;
   project?: string;
   stratumUrl: string;
@@ -110,15 +122,15 @@ export function parseSetupArgs(argv: readonly string[]): Parsed<SetupOptions> {
   }
   const scratchRepo = values.get("scratch-repo");
   const appId = values.get("staging-app-id");
-  if (scratchRepo === undefined || appId === undefined) {
-    return { ok: false, message: "--scratch-repo and --staging-app-id are both required" };
+  if (appId === undefined) {
+    return { ok: false, message: "--staging-app-id is required" };
   }
   const stagingAppId = Number(appId);
   if (!APP_ID_RE.test(appId) || !Number.isSafeInteger(stagingAppId)) {
     return { ok: false, message: "--staging-app-id must be the App's numeric id" };
   }
   const options: SetupOptions = {
-    scratchRepo,
+    ...(scratchRepo === undefined ? {} : { scratchRepo }),
     stagingAppId,
     stratumUrl: values.get("stratum-url") ?? STAGING_URL,
     apply,
@@ -145,6 +157,9 @@ export interface SetupTarget {
  */
 export function resolveSetupTarget(options: SetupOptions): Parsed<SetupTarget> {
   const stratumUrl = options.stratumUrl.replace(/\/+$/, "");
+  if (options.scratchRepo === undefined) {
+    return { ok: false, message: "--scratch-repo is required" };
+  }
   if (sameName(options.scratchRepo, PRODUCTION_REPO)) {
     return {
       ok: false,
@@ -591,6 +606,25 @@ function readRuleset(
   return { ruleset };
 }
 
+/**
+ * Production's App id, from the `stratum/evaluation` check of production's
+ * Protect Main: two GETs of production, nothing else.
+ */
+export function readProductionAppId(deps: Pick<SetupDeps, "gh">): {
+  appId?: number;
+  error?: string;
+} {
+  const prod = readRuleset({ gh: deps.gh, readWorkingFile: () => undefined }, PRODUCTION_REPO);
+  if (!prod.ruleset) {
+    return { error: prod.error ?? `${PRODUCTION_REPO} has no ruleset named ${RULESET_NAME}` };
+  }
+  const appId = evaluationAppId(prod.ruleset);
+  if (appId === undefined) {
+    return { error: "its required stratum/evaluation check names no integration_id" };
+  }
+  return { appId };
+}
+
 /** A file on a branch: its text and blob sha, `missing` on a 404. */
 function readFile(
   deps: SetupDeps,
@@ -874,7 +908,7 @@ function applyPolicy(
       return false;
     }
     const body: Record<string, unknown> = {
-      message: "Copy production's github_checks and merge.requiredChecks for the cutover dry run",
+      message: POLICY_COMMIT_MESSAGE,
       content: toBase64(patched),
       branch: POLICY_BRANCH,
     };
@@ -945,6 +979,32 @@ export interface SetupOutcome {
   error?: string;
 }
 
+/**
+ * With no `--scratch-repo`, the scratch repository and, unless `--project` was
+ * given, the project from the staging names file, under the dry run's rules:
+ * names only, no placeholder, nothing of production's, staging's URL.
+ */
+function withStagingNames(options: SetupOptions, deps: SetupDeps): Parsed<SetupOptions> {
+  if (options.scratchRepo !== undefined) return { ok: true, value: options };
+  const { path, config } = readStagingConfig(deps.readWorkingFile);
+  if (!config.ok) {
+    return {
+      ok: false,
+      message: `give --scratch-repo, or name the scratch repository in a staging names file: ${config.message}`,
+    };
+  }
+  const staged = resolveStagingTarget(config.value, path);
+  if (!staged.ok) return staged;
+  return {
+    ok: true,
+    value: {
+      ...options,
+      scratchRepo: staged.value.repo,
+      project: options.project ?? staged.value.project,
+    },
+  };
+}
+
 /** The whole command: arguments, guards, then the run. The runner only does I/O. */
 export function runSetupCommand(argv: readonly string[], deps: SetupDeps): SetupOutcome {
   const parsed = parseSetupArgs(argv);
@@ -955,7 +1015,15 @@ export function runSetupCommand(argv: readonly string[], deps: SetupDeps): Setup
       error: `cutover:dry-run-setup: ${parsed.message}\n\n${SETUP_USAGE}`,
     };
   }
-  const target = resolveSetupTarget(parsed.value);
+  const options = withStagingNames(parsed.value, deps);
+  if (!options.ok) {
+    return {
+      code: 2,
+      output: "",
+      error: `cutover:dry-run-setup: ${options.message}\n\n${SETUP_USAGE}`,
+    };
+  }
+  const target = resolveSetupTarget(options.value);
   if (!target.ok) {
     return {
       code: 2,
@@ -963,7 +1031,7 @@ export function runSetupCommand(argv: readonly string[], deps: SetupDeps): Setup
       error: `cutover:dry-run-setup: ${target.message}\n\n${SETUP_USAGE}`,
     };
   }
-  const report = runSetup(target.value, deps, parsed.value.apply);
+  const report = runSetup(target.value, deps, options.value.apply);
   return {
     code: setupExitCode(report),
     output: formatSetupReport(target.value, parsed.value.apply, report),

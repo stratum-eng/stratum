@@ -18,3 +18,6 @@ tests/review-eval/candidates/*.json
 # The cutover dry run's step results (SI-437): names and results only, kept
 # where `npm run cutover:dry-run` runs.
 cutover-dry-run-results.json
+# The dry run's staging names, written by `npm run cutover:dry-run-prepare`
+# (SI-444) and read in place of ops/cutover-staging.json. Names only.
+ops/cutover-staging.local.json
