@@ -1,0 +1,2 @@
+### Changed
+- **A GitHub connection now ends when the account's linked GitHub account changes.** The authorization stored under **Settings → GitHub** belongs to the GitHub account your Stratum account signs in with. When that link changes, for example when signing in with GitHub links a different GitHub account by verified email, the stored authorization is removed and promoted pull requests are opened by the instance's own GitHub identity until you connect again. A GitHub account can now be connected to only one Stratum account, the one it is linked to.

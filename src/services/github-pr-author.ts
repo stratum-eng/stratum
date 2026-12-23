@@ -29,6 +29,8 @@ import {
   type ConnectionTokens,
   claimRefresh,
   deleteConnection,
+  deleteStaleConnection,
+  linkedGitHubId,
   readConnection,
   releaseRefresh,
   storeRefreshedTokens,
@@ -136,6 +138,21 @@ export async function resolvePrAuthor(
   const connection = stored.data;
   if (!connection) return { kind: "app", reason: "not_connected" };
 
+  // Only a connection made as the GitHub account the person is linked to now.
+  // One made as an account they were linked to before is not theirs to open
+  // pull requests with any more: it is removed and its token revoked.
+  const linked = await linkedGitHubId(env.DB, actingUserId, logger);
+  if (!linked.success) return { kind: "app", reason: "unavailable" };
+  const linkedId = linked.data;
+  if (connection.githubUserId !== linkedId) {
+    await deleteStaleConnection(env.DB, actingUserId, linkedId, logger);
+    await revokeGitHubAppUserToken(config.oauth, connection.accessToken, logger);
+    logger.warn("GitHub connection was made as an account no longer linked; removed", {
+      userId: actingUserId,
+    });
+    return { kind: "app", reason: "not_connected" };
+  }
+
   const asUser = (token: string): PrAuthor => ({
     kind: "user",
     userId: actingUserId,
@@ -168,6 +185,7 @@ export async function resolvePrAuthor(
     const fresh = current.success ? current.data : null;
     if (
       fresh &&
+      fresh.githubUserId === linkedId &&
       (fresh.accessExpiresAt === undefined ||
         fresh.accessExpiresAt - nowSeconds > EXPIRY_MARGIN_SECONDS)
     ) {
