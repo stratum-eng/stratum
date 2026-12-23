@@ -1,0 +1,2 @@
+### Fixed
+- **The org credentials listing no longer leaves out a credential that reaches the org when a member has many unrelated tokens.** Its row cap now counts only live credentials that reach the org: API tokens bound to other orgs or personal projects are filtered out first, and expired API tokens and connected-app grants no longer use up the cap. `truncated` now means more such credentials exist than were listed.
