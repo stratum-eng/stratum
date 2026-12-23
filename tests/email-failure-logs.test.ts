@@ -67,6 +67,31 @@ afterEach(() => {
 });
 
 describe("errorKind", () => {
+  it("drops a code or name shaped like a hash, key or token", () => {
+    const withCode = (code: string, name = "Error") =>
+      Object.assign(new Error("boom"), { code, name });
+    const hex = "ab12".repeat(16);
+    const keyLike = ["AKIA", "Q7".repeat(8)].join("");
+    expect(errorKind(withCode(hex))).toEqual({ errorName: "Error" });
+    expect(errorKind(withCode(keyLike))).toEqual({ errorName: "Error" });
+    expect(errorKind(withCode("ENOTFOUND", hex))).toEqual({
+      errorName: "Error",
+      errorCode: "ENOTFOUND",
+    });
+    expect(errorKind(withCode("ERR_INVALID_URL", "TypeError"))).toEqual({
+      errorName: "TypeError",
+      errorCode: "ERR_INVALID_URL",
+    });
+    expect(errorKind(withCode("SQLITE_BUSY"))).toEqual({
+      errorName: "Error",
+      errorCode: "SQLITE_BUSY",
+    });
+    expect(errorKind(withCode("E_ROUTE", "ArtifactsRepoNotFoundError"))).toEqual({
+      errorName: "ArtifactsRepoNotFoundError",
+      errorCode: "E_ROUTE",
+    });
+  });
+
   it("keeps an Error's name and code, never its message", () => {
     const error = Object.assign(new TypeError(`no route to ${ADDRESS}`), { code: "E_ROUTE" });
     expect(errorKind(error)).toEqual({ errorName: "TypeError", errorCode: "E_ROUTE" });

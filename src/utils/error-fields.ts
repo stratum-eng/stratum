@@ -18,7 +18,16 @@ import { redactSecretLike } from "../evaluation/secret-scanner";
 const MAX_MESSAGE_CHARS = 300;
 
 /** A name or code is kept only when it looks like one: short, no spaces, no `@`. */
-const IDENTIFIER = /^[A-Za-z0-9_.:-]{1,64}$/;
+const IDENTIFIER = /^[A-Za-z0-9_.:-]{1,48}$/;
+
+/**
+ * Real names and codes (`ENOTFOUND`, `ERR_INVALID_URL`, `SQLITE_BUSY`,
+ * `ArtifactsRepoNotFoundError`) are words; a hash, key or token is a long run
+ * that mixes in digits, or a very long run of any kind.
+ */
+function looksLikeSecretRun(text: string): boolean {
+  return (text.match(/[A-Za-z0-9]{20,}/g) ?? []).some((run) => run.length >= 32 || /\d/.test(run));
+}
 
 /** Anything shaped like an email address. Broad on purpose: a false hit costs nothing. */
 const EMAIL_ADDRESS = /[^\s@<>"'(),;:[\]]+@[^\s@<>"'(),;:[\]]+\.[^\s@<>"'(),;:[\]]+/g;
@@ -29,13 +38,22 @@ export type ErrorKind = {
   errorCode?: string;
 };
 
+/**
+ * Whether a name or code may go into a log line as it is: identifier-shaped,
+ * and nothing in it that the secret scanner would redact (a long hex string,
+ * an access key), since a thrower can put anything in `code`.
+ */
+function loggableIdentifier(text: string): boolean {
+  return IDENTIFIER.test(text) && !looksLikeSecretRun(text) && redactSecretLike(text, "") === text;
+}
+
 /** The name and code of a thrown value, never its message. */
 export function errorKind(error: unknown): ErrorKind {
   if (!(error instanceof Error)) return { errorName: typeof error };
-  const errorName = IDENTIFIER.test(error.name) ? error.name : "Error";
+  const errorName = loggableIdentifier(error.name) ? error.name : "Error";
   const code = (error as { code?: unknown }).code;
   const text = typeof code === "string" || typeof code === "number" ? String(code) : undefined;
-  return text !== undefined && IDENTIFIER.test(text)
+  return text !== undefined && loggableIdentifier(text)
     ? { errorName, errorCode: text }
     : { errorName };
 }
@@ -45,7 +63,8 @@ export function errorKind(error: unknown): ErrorKind {
  * credential or query string in a URL, no secret-shaped value, and short.
  */
 export function safeErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
+  // Cut before the patterns run, so a huge message costs nothing to scrub.
+  const raw = (error instanceof Error ? error.message : String(error)).slice(0, 4000);
   const cleaned = redactSecretLike(
     raw
       // URL userinfo first, so `https://user:pass@host` loses the pair
