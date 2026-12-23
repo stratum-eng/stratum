@@ -70,6 +70,10 @@ const ctx = {
   },
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
+/** A request's `waitUntil`, for calls made outside a request. */
+const inBackground = (promise: Promise<unknown>): void => {
+  background.push(promise);
+};
 
 const ALICE: GitHubPersona = { id: 4242, installations: [] };
 const MALLORY: GitHubPersona = { id: 6666, installations: [] };
@@ -132,7 +136,8 @@ beforeEach(async () => {
   }
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(background.splice(0));
   stub.restore();
   vi.restoreAllMocks();
 });
@@ -321,8 +326,12 @@ describe("connecting a GitHub account", () => {
     await connectAs("alice", ALICE);
     expect(rows()).toHaveLength(1);
     expect(rows()[0]?.access_token).not.toBe(first);
-    // The replaced pair is revoked: nothing on record could do it later.
+    // The replaced pair is revoked: nothing on record could do it later. Only
+    // its access token: the new connection is the same GitHub account's, and
+    // revoking the whole authorization would end it too (SI-443).
     expect(stub.revoked).toEqual([stub.tokens[0]]);
+    expect(stub.grantsRevoked).toEqual([]);
+    expect(stub.callsTo(`/applications/${STUB_CLIENT_ID}/grant`)).toEqual([]);
     expect(await resolvePrAuthor(env, "usr_alice", logger)).toMatchObject({
       kind: "user",
       token: stub.tokens[1],
@@ -366,6 +375,9 @@ describe("disconnecting", () => {
     expect(settingsNotice(res)).toBe("github-disconnected");
     expect(rows()).toEqual([]);
     expect(stub.revoked).toEqual(stub.tokens);
+    // The whole authorization, so its refresh token dies with it (SI-443).
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    expect(stub.callsTo(`/applications/${STUB_CLIENT_ID}/token`)).toEqual([]);
     expect(auditActions()).toEqual(["github.account_connected", "github.account_disconnected"]);
     expect(await resolvePrAuthor(env, "usr_alice", logger)).toEqual({
       kind: "app",
@@ -389,9 +401,14 @@ describe("disconnecting", () => {
     });
     expect(settingsNotice(res)).toBe("github-disconnected");
     expect(rows()).toEqual([]);
-    expect(stub.callsTo("/applications/")).toHaveLength(1);
+    // The grant revoke is refused, and so is the access-token revoke after it.
+    expect(stub.callsTo("/applications/").map((call) => new URL(call.url).pathname)).toEqual([
+      `/applications/${STUB_CLIENT_ID}/grant`,
+      `/applications/${STUB_CLIENT_ID}/token`,
+    ]);
     expect(stub.revoked).toEqual([]);
     const log = recorded.lines.join("\n");
+    expect(log).toContain("GitHub did not revoke a user authorization");
     expect(log).toContain("GitHub did not revoke a user token");
     for (const secret of issuedSecrets()) expect(log).not.toContain(secret);
   });
@@ -460,7 +477,7 @@ describe("the token a promotion is given", () => {
   it("is the stored one while it has life left, with no call to GitHub", async () => {
     await connectAs("alice", ALICE);
     const before = stub.calls.length;
-    const author = await resolvePrAuthor(env, "usr_alice", logger, Date.now() + HOUR);
+    const author = await resolvePrAuthor(env, "usr_alice", logger, { nowMs: Date.now() + HOUR });
     expect(author).toEqual({
       kind: "user",
       userId: "usr_alice",
@@ -475,7 +492,7 @@ describe("the token a promotion is given", () => {
     const before = rows()[0];
     const later = Date.now() + 9 * HOUR;
 
-    const author = await resolvePrAuthor(env, "usr_alice", logger, later);
+    const author = await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later });
     expect(author).toMatchObject({ kind: "user", token: stub.tokens[1] });
     const after = rows()[0];
     expect(after?.access_token).not.toBe(before?.access_token);
@@ -484,7 +501,7 @@ describe("the token a promotion is given", () => {
     expect(after?.access_expires_at).toBe(Math.floor(later / 1000) + 28800);
 
     // The stored pair is the live one: the next expiry refreshes again.
-    const again = await resolvePrAuthor(env, "usr_alice", logger, later + 9 * HOUR);
+    const again = await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later + 9 * HOUR });
     expect(again).toMatchObject({ kind: "user", token: stub.tokens[2] });
 
     const everything = `${dumpDatabase()}\n${recorded.lines.join("\n")}`;
@@ -495,8 +512,8 @@ describe("the token a promotion is given", () => {
     await connectAs("alice", ALICE);
     const later = Date.now() + 9 * HOUR;
     const [one, two] = await Promise.all([
-      resolvePrAuthor(env, "usr_alice", logger, later),
-      resolvePrAuthor(env, "usr_alice", logger, later),
+      resolvePrAuthor(env, "usr_alice", logger, { nowMs: later }),
+      resolvePrAuthor(env, "usr_alice", logger, { nowMs: later }),
     ]);
     const kinds = [one, two].map((a) => (a.kind === "user" ? "user" : a.reason)).sort();
     // Which one sees what depends on how the two interleave: the loser either
@@ -547,9 +564,9 @@ describe("the token a promotion is given", () => {
       },
     }) as D1Database;
 
-    const slow = resolvePrAuthor({ ...env, DB: slowDb }, "usr_alice", logger, later);
+    const slow = resolvePrAuthor({ ...env, DB: slowDb }, "usr_alice", logger, { nowMs: later });
     await atClaim;
-    const fast = await resolvePrAuthor(env, "usr_alice", logger, later);
+    const fast = await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later });
     release();
     const late = await slow;
 
@@ -567,12 +584,12 @@ describe("the token a promotion is given", () => {
     raw
       .prepare("UPDATE github_user_connections SET refresh_lease_until = ?")
       .run(laterSeconds + REFRESH_LEASE_SECONDS);
-    expect(await resolvePrAuthor(env, "usr_alice", logger, later)).toEqual({
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later })).toEqual({
       kind: "app",
       reason: "refresh_in_progress",
     });
     const afterLease = later + (REFRESH_LEASE_SECONDS + 1) * 1000;
-    expect(await resolvePrAuthor(env, "usr_alice", logger, afterLease)).toMatchObject({
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { nowMs: afterLease })).toMatchObject({
       kind: "user",
     });
   });
@@ -586,22 +603,28 @@ describe("the token a promotion is given", () => {
       headers: { Authorization: `Basic ${btoa(`${STUB_CLIENT_ID}:${STUB_CLIENT_SECRET}`)}` },
       body: JSON.stringify({ access_token: revoked }),
     });
-    expect(await resolvePrAuthor(env, "usr_alice", logger, Date.now() + 9 * HOUR)).toEqual({
+    expect(
+      await resolvePrAuthor(env, "usr_alice", logger, {
+        nowMs: Date.now() + 9 * HOUR,
+        waitUntil: inBackground,
+      }),
+    ).toEqual({
       kind: "app",
       reason: "connection_expired",
     });
     expect(rows()).toEqual([]);
+    await Promise.all(background.splice(0));
     // Its revocation is still asked for; GitHub's 404 counts as done.
     expect(stub.callsTo("/applications/")).toHaveLength(2);
     expect(stub.revoked).toEqual([revoked]);
-    expect(recorded.lines.join("\n")).toContain("GitHub reports a user token already invalid");
+    expect(recorded.lines.join("\n")).toContain("GitHub reports a user authorization already gone");
   });
 
   it("keeps the connection when GitHub could not be asked", async () => {
     await connectAs("alice", ALICE);
     stub.refreshOutage = 503;
     const later = Date.now() + 9 * HOUR;
-    expect(await resolvePrAuthor(env, "usr_alice", logger, later)).toEqual({
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later })).toEqual({
       kind: "app",
       reason: "unavailable",
     });
@@ -609,7 +632,9 @@ describe("the token a promotion is given", () => {
     expect(rows()[0]?.refresh_lease_until).toBeNull();
 
     stub.refreshOutage = undefined;
-    expect(await resolvePrAuthor(env, "usr_alice", logger, later)).toMatchObject({ kind: "user" });
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later })).toMatchObject({
+      kind: "user",
+    });
   });
 
   it("keeps every connection when GitHub rejects the app's own credentials", async () => {
@@ -617,7 +642,7 @@ describe("the token a promotion is given", () => {
     // The operator rotated the client secret and the deployment has the old one.
     env = { ...env, GITHUB_APP_CLIENT_SECRET: "no-longer-the-secret" } as unknown as Env;
     const later = Date.now() + 9 * HOUR;
-    expect(await resolvePrAuthor(env, "usr_alice", logger, later)).toEqual({
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later })).toEqual({
       kind: "app",
       reason: "unavailable",
     });
@@ -625,17 +650,25 @@ describe("the token a promotion is given", () => {
     expect(rows()[0]?.refresh_lease_until).toBeNull();
 
     env = { ...env, GITHUB_APP_CLIENT_SECRET: STUB_CLIENT_SECRET } as unknown as Env;
-    expect(await resolvePrAuthor(env, "usr_alice", logger, later)).toMatchObject({ kind: "user" });
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { nowMs: later })).toMatchObject({
+      kind: "user",
+    });
   });
 
   it("removes a connection whose refresh token has itself expired", async () => {
     await connectAs("alice", ALICE);
     const muchLater = Date.now() + 200 * 24 * HOUR;
-    expect(await resolvePrAuthor(env, "usr_alice", logger, muchLater)).toEqual({
+    expect(
+      await resolvePrAuthor(env, "usr_alice", logger, {
+        nowMs: muchLater,
+        waitUntil: inBackground,
+      }),
+    ).toEqual({
       kind: "app",
       reason: "connection_expired",
     });
     expect(rows()).toEqual([]);
+    await Promise.all(background.splice(0));
     expect(stub.callsTo("/login/oauth/access_token")).toHaveLength(1);
     // The access token may still have minutes of life at GitHub: revoked.
     expect(stub.revoked).toEqual([stub.tokens[0]]);
@@ -645,7 +678,9 @@ describe("the token a promotion is given", () => {
     setUp({ expiring: false });
     await connectAs("alice", ALICE);
     expect(rows()[0]).toMatchObject({ refresh_token: null, access_expires_at: null });
-    const author = await resolvePrAuthor(env, "usr_alice", logger, Date.now() + 5000 * HOUR);
+    const author = await resolvePrAuthor(env, "usr_alice", logger, {
+      nowMs: Date.now() + 5000 * HOUR,
+    });
     expect(author).toMatchObject({ kind: "user", token: stub.tokens[0] });
   });
 
@@ -655,12 +690,18 @@ describe("the token a promotion is given", () => {
     raw.prepare("UPDATE users SET github_id = '7777' WHERE id = 'usr_alice'").run();
     const before = stub.callsTo("/login/oauth/access_token").length;
 
-    expect(await resolvePrAuthor(env, "usr_alice", logger, Date.now() + HOUR)).toEqual({
+    expect(
+      await resolvePrAuthor(env, "usr_alice", logger, {
+        nowMs: Date.now() + HOUR,
+        waitUntil: inBackground,
+      }),
+    ).toEqual({
       kind: "app",
       reason: "not_connected",
     });
     // The stale row is removed and its token revoked, never refreshed or used.
     expect(rows()).toEqual([]);
+    await Promise.all(background.splice(0));
     expect(stub.revoked).toEqual([stub.tokens[0]]);
     expect(stub.callsTo("/login/oauth/access_token")).toHaveLength(before);
     for (const secret of issuedSecrets()) expect(recorded.lines.join("\n")).not.toContain(secret);
@@ -670,11 +711,13 @@ describe("the token a promotion is given", () => {
     await connectAs("alice", ALICE);
     raw.prepare("UPDATE users SET github_id = NULL WHERE id = 'usr_alice'").run();
 
-    expect(await resolvePrAuthor(env, "usr_alice", logger)).toEqual({
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { waitUntil: inBackground })).toEqual({
       kind: "app",
       reason: "not_connected",
     });
     expect(rows()).toEqual([]);
+    // Settled here: a revocation left running would reach the next test's GitHub.
+    await Promise.all(background.splice(0));
   });
 
   it("is the app's for someone who never connected, or for nobody", async () => {
@@ -686,6 +729,115 @@ describe("the token a promotion is given", () => {
       kind: "app",
       reason: "not_connected",
     });
+  });
+});
+
+describe("revoking a dropped connection's whole authorization (SI-443)", () => {
+  /** Alice's connection, left by an old path after her link moved to 7777: the next promotion drops it. */
+  async function staleConnection(): Promise<void> {
+    await connectAs("alice", ALICE);
+    raw.prepare("UPDATE users SET github_id = '7777' WHERE id = 'usr_alice'").run();
+  }
+
+  it("refreshes an expired access token first, so GitHub can name the authorization", async () => {
+    await connectAs("alice", ALICE);
+    // The access token lapsed hours ago; the refresh token is still good.
+    raw
+      .prepare("UPDATE github_user_connections SET access_expires_at = ?")
+      .run(Math.floor(Date.now() / 1000) - 3600);
+    const spareRefresh = stub.refreshTokens[0] ?? "";
+
+    await call("/github/app/disconnect", { method: "POST", cookie: cookies.alice ?? "" });
+
+    expect(rows()).toEqual([]);
+    expect(stub.callsTo("/login/oauth/access_token")).toHaveLength(2);
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    expect(stub.revoked).toEqual([stub.tokens[1]]);
+    // Nothing from that authorization can be refreshed any more.
+    for (const refresh of [spareRefresh, stub.refreshTokens[1] ?? ""]) {
+      const answer = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        body: JSON.stringify({
+          client_id: STUB_CLIENT_ID,
+          client_secret: STUB_CLIENT_SECRET,
+          grant_type: "refresh_token",
+          refresh_token: refresh,
+        }),
+      });
+      expect(await answer.json()).toEqual({ error: "bad_refresh_token" });
+    }
+    for (const secret of issuedSecrets()) expect(recorded.lines.join("\n")).not.toContain(secret);
+  });
+
+  it("revokes only the access token while another stored connection holds the same GitHub account", async () => {
+    await connectAs("alice", ALICE);
+    // A row an old path left: frank's, made as Alice's GitHub account.
+    raw
+      .prepare(
+        `INSERT INTO github_user_connections (user_id, github_user_id, github_login, access_token)
+         VALUES ('usr_frank', '4242', 'user4242', 'ciphertext')`,
+      )
+      .run();
+
+    await call("/github/app/disconnect", { method: "POST", cookie: cookies.alice ?? "" });
+
+    expect(rows().map((row) => row.user_id)).toEqual(["usr_frank"]);
+    expect(stub.grantsRevoked).toEqual([]);
+    expect(stub.callsTo(`/applications/${STUB_CLIENT_ID}/grant`)).toEqual([]);
+    expect(stub.revoked).toEqual([stub.tokens[0]]);
+  });
+
+  it("does not hold a promotion's author lookup for the revocation: it goes to waitUntil", async () => {
+    await staleConnection();
+    let release: () => void = () => {};
+    stub.revokeGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const author = await resolvePrAuthor(env, "usr_alice", logger, { waitUntil: inBackground });
+
+    expect(author).toEqual({ kind: "app", reason: "not_connected" });
+    expect(rows()).toEqual([]);
+    // GitHub has not answered, and the lookup did not wait for it.
+    expect(background).toHaveLength(1);
+    expect(stub.revoked).toEqual([]);
+    release();
+    await Promise.all(background.splice(0));
+    expect(stub.grantsRevoked).toEqual([ALICE.id]);
+    expect(stub.revoked).toEqual([stub.tokens[0]]);
+  });
+
+  it("does not wait for the revocation without an execution context either", async () => {
+    await staleConnection();
+    let release: () => void = () => {};
+    stub.revokeGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    expect(await resolvePrAuthor(env, "usr_alice", logger)).toEqual({
+      kind: "app",
+      reason: "not_connected",
+    });
+    expect(stub.revoked).toEqual([]);
+    release();
+    await vi.waitFor(() => expect(stub.revoked).toEqual([stub.tokens[0]]));
+  });
+
+  it("logs a failed background revocation with its status and no token", async () => {
+    await staleConnection();
+    stub.revokeAnswer = 500;
+
+    expect(await resolvePrAuthor(env, "usr_alice", logger, { waitUntil: inBackground })).toEqual({
+      kind: "app",
+      reason: "not_connected",
+    });
+    await Promise.all(background.splice(0));
+
+    const log = recorded.lines.join("\n");
+    expect(log).toContain("GitHub did not revoke a user authorization");
+    expect(log).toContain("GitHub did not revoke a user token");
+    for (const secret of issuedSecrets()) expect(log).not.toContain(secret);
+    expect(log).not.toContain(STUB_CLIENT_SECRET);
   });
 });
 

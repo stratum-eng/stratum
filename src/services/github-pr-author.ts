@@ -23,15 +23,17 @@ import {
   type GitHubAppUserTokens,
   githubAppOAuthConfig,
   refreshGitHubAppUserTokens,
-  revokeGitHubAppUserToken,
+  revokeGitHubAppUserAuthorization,
 } from "../github/user-access";
 import {
   type ConnectionTokens,
   claimRefresh,
+  type DecryptedDroppedConnection,
   type DroppedConnectionsHandler,
   decryptDroppedTokens,
   deleteConnection,
   deleteStaleConnection,
+  githubUsersWithConnections,
   linkedGitHubId,
   readConnection,
   releaseRefresh,
@@ -91,10 +93,96 @@ export function userConnectionConfig(env: ConnectionEnv): UserConnectionConfig |
   return { oauth, secret };
 }
 
+/** Where work runs after the response: a request's `waitUntil`. */
+export type WaitUntil = (promise: Promise<unknown>) => void;
+
+/** What revoking a removed connection needs from the deployment. */
+type RevocationEnv = ConnectionEnv & Pick<Env, "DB" | "GITHUB_CLIENT_ID">;
+
+/**
+ * Which removed connections' whole authorization may be revoked at GitHub, by
+ * GitHub account. A grant revoke ends every token of that GitHub user for the
+ * app, so it is safe only when nothing Stratum still holds is one of them:
+ *
+ * - no stored connection still holds a token for that GitHub user (another
+ *   account's row, or the very connection that just replaced this one);
+ * - GitHub sign-in is not the same GitHub App (`GITHUB_CLIENT_ID` equal to
+ *   `GITHUB_APP_CLIENT_ID`), since the sign-in token kept on the account
+ *   would then be one of that grant's tokens too.
+ *
+ * When either cannot be shown, nobody's grant is revoked: only access tokens.
+ * The check runs after the removing write has committed, so a connection made
+ * in the moment between it and GitHub's answer can still lose its tokens; that
+ * person's next use of it is refused by GitHub, the connection is dropped, and
+ * the promotion falls back to the app.
+ */
+async function grantRevocableAccounts(
+  env: RevocationEnv,
+  config: UserConnectionConfig,
+  connections: DecryptedDroppedConnection[],
+  logger: Logger,
+): Promise<ReadonlySet<string>> {
+  if (env.GITHUB_CLIENT_ID?.trim() === config.oauth.clientId) {
+    logger.info(
+      "Revoking removed GitHub connections' access tokens only: sign-in uses the same GitHub App",
+      { removed: connections.length },
+    );
+    return new Set();
+  }
+  const ids = connections.map((connection) => connection.githubUserId);
+  const held = await githubUsersWithConnections(env.DB, ids, logger);
+  if (!held.success) return new Set();
+  return new Set(ids.filter((id) => !held.data.has(id)));
+}
+
+/**
+ * Revokes one removed connection at GitHub: its whole authorization when that
+ * is safe, its access token otherwise.
+ *
+ * GitHub names an authorization by a valid access token of it, so one whose
+ * access token has already expired is refreshed first: the refresh token is
+ * still good for months, and is exactly what revoking the grant is for. The
+ * refresh spends it, and the new pair is revoked with the grant.
+ */
+async function revokeDroppedConnection(
+  config: UserConnectionConfig,
+  connection: DecryptedDroppedConnection,
+  wholeGrant: boolean,
+  nowSeconds: number,
+  logger: Logger,
+): Promise<void> {
+  let token = connection.accessToken;
+  if (
+    wholeGrant &&
+    connection.refreshToken !== undefined &&
+    connection.accessExpiresAt !== undefined &&
+    connection.accessExpiresAt <= nowSeconds
+  ) {
+    const refreshed = await refreshGitHubAppUserTokens(
+      config.oauth,
+      connection.refreshToken,
+      logger,
+    );
+    // Refused: the refresh token is dead too, so nothing of it is left to
+    // revoke. Not answered: try the grant with the old token all the same.
+    if (refreshed.success && refreshed.data === null) return;
+    if (refreshed.success && refreshed.data) token = refreshed.data.accessToken;
+  }
+  await revokeGitHubAppUserAuthorization(
+    config.oauth,
+    token,
+    logger,
+    wholeGrant ? "grant" : "token",
+  );
+}
+
 /**
  * The handler every write that removes stored connections is given: it asks
- * GitHub to revoke each removed connection's access token, so a token Stratum
- * no longer holds does not stay valid at GitHub until it expires (SI-441).
+ * GitHub to revoke each removed connection, so a token Stratum no longer holds
+ * does not stay valid at GitHub until it expires (SI-441). Where no other
+ * stored connection holds a token for the same GitHub user, the whole
+ * authorization is revoked, refresh token included; otherwise, or when GitHub
+ * will not revoke the grant, the access token alone (SI-443).
  *
  * It is called only after the write has committed, with the rows it removed,
  * so a token still on record is never revoked. Revocation is best effort and
@@ -110,9 +198,9 @@ export function userConnectionConfig(env: ConnectionEnv): UserConnectionConfig |
  * @returns The handler
  */
 export function revokeDroppedConnections(
-  env: ConnectionEnv,
+  env: RevocationEnv,
   logger: Logger,
-  waitUntil?: (promise: Promise<unknown>) => void,
+  waitUntil?: WaitUntil,
 ): DroppedConnectionsHandler {
   return async (dropped) => {
     if (dropped.length === 0) return;
@@ -128,9 +216,20 @@ export function revokeDroppedConnections(
           );
           return;
         }
-        const tokens = await decryptDroppedTokens(dropped, config.secret, logger);
+        const connections = await decryptDroppedTokens(dropped, config.secret, logger);
+        if (connections.length === 0) return;
+        const grantable = await grantRevocableAccounts(env, config, connections, logger);
+        const nowSeconds = Math.floor(Date.now() / 1000);
         await Promise.all(
-          tokens.map((token) => revokeGitHubAppUserToken(config.oauth, token, logger)),
+          connections.map((connection) =>
+            revokeDroppedConnection(
+              config,
+              connection,
+              grantable.has(connection.githubUserId),
+              nowSeconds,
+              logger,
+            ),
+          ),
         );
       } catch (error) {
         // Nothing above should throw; if it does, the name alone is logged,
@@ -143,6 +242,26 @@ export function revokeDroppedConnections(
     })();
     if (waitUntil) waitUntil(revoking);
     else await revoking;
+  };
+}
+
+/**
+ * Runs work after the response without holding it: the request's `waitUntil`
+ * when there is one, and otherwise a promise left running with its failure
+ * caught and logged, for a caller with no ExecutionContext.
+ *
+ * @param logger - Request logger
+ * @param waitUntil - The request's `waitUntil`, if any
+ * @returns A `waitUntil` that never makes its caller wait
+ */
+function inBackground(logger: Logger, waitUntil: WaitUntil | undefined): WaitUntil {
+  if (waitUntil) return waitUntil;
+  return (promise) => {
+    promise.catch((error: unknown) => {
+      logger.warn("Background revocation of removed GitHub connections failed", {
+        error: error instanceof Error ? error.name : typeof error,
+      });
+    });
   };
 }
 
@@ -173,23 +292,34 @@ export function toConnectionTokens(
  * Decides who opens a promoted pull request, and returns their token when it
  * is a person.
  *
+ * A connection this removes (stale, or lapsed) is revoked at GitHub in the
+ * background: through `waitUntil` when the request has one, otherwise left
+ * running with its failure logged. The answer never waits on GitHub's, and
+ * never depends on it (SI-443).
+ *
  * @param env - Worker environment
  * @param actingUserId - The person promoting, or the owner of the agent
  *   promoting; undefined when the caller is neither
  * @param logger - Request logger
- * @param nowMs - The current time; a parameter so tests can move it
+ * @param options - `nowMs`, the current time, a parameter so tests can move
+ *   it; `waitUntil`, the request's, for revoking a removed connection
  * @returns The person and a usable token, or the app and why
  */
 export async function resolvePrAuthor(
-  env: ConnectionEnv & Pick<Env, "DB">,
+  env: RevocationEnv,
   actingUserId: string | undefined,
   logger: Logger,
-  nowMs: number = Date.now(),
+  options: { nowMs?: number; waitUntil?: WaitUntil | undefined } = {},
 ): Promise<PrAuthor> {
   const config = userConnectionConfig(env);
   if (!config) return { kind: "app", reason: "not_configured" };
   if (actingUserId === undefined) return { kind: "app", reason: "not_connected" };
-  const revokeDropped = revokeDroppedConnections(env, logger);
+  const nowMs = options.nowMs ?? Date.now();
+  const revokeDropped = revokeDroppedConnections(
+    env,
+    logger,
+    inBackground(logger, options.waitUntil),
+  );
 
   const stored = await readConnection(env.DB, config.secret, actingUserId, logger);
   if (!stored.success) return { kind: "app", reason: "unavailable" };
@@ -292,10 +422,10 @@ export async function resolvePrAuthor(
  * @param waitUntil - Where the revocation runs after the response, when there is one
  */
 export async function dropRejectedConnection(
-  env: ConnectionEnv & Pick<Env, "DB">,
+  env: RevocationEnv,
   userId: string,
   logger: Logger,
-  waitUntil?: (promise: Promise<unknown>) => void,
+  waitUntil?: WaitUntil,
 ): Promise<void> {
   await deleteConnection(env.DB, userId, logger, revokeDroppedConnections(env, logger, waitUntil));
   logger.info("GitHub rejected a stored user token; connection removed", { userId });
@@ -312,7 +442,7 @@ export async function dropRejectedConnection(
  * @returns False only when the row could not be removed
  */
 export async function forgetConnection(
-  env: ConnectionEnv & Pick<Env, "DB">,
+  env: RevocationEnv,
   userId: string,
   logger: Logger,
 ): Promise<boolean> {

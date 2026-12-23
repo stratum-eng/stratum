@@ -3239,7 +3239,9 @@ describe("POST /api/changes/:id/github-pr", () => {
 
       const res = await promote();
       expect(res.status).toBe(200);
-      expect(resolvePrAuthor).toHaveBeenCalledWith(env, "user_test", expect.anything());
+      expect(resolvePrAuthor).toHaveBeenCalledWith(env, "user_test", expect.anything(), {
+        waitUntil: undefined,
+      });
       // Their token opens the pull request; the app's still pushed the branch.
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(tokenOf(fetchMock.mock.calls[0])).toBe("Bearer ghu_tess");
@@ -3610,7 +3612,9 @@ describe("POST /api/changes/:id/github-pr", () => {
       const res = await promoteAsAgent();
       expect(res.status).toBe(200);
       // The owner, not the agent, is whose connection is looked for.
-      expect(resolvePrAuthor).toHaveBeenLastCalledWith(env, "user_test", expect.anything());
+      expect(resolvePrAuthor).toHaveBeenLastCalledWith(env, "user_test", expect.anything(), {
+        waitUntil: undefined,
+      });
       expect(
         new Headers((prCalls()[0]?.[1] as RequestInit | undefined)?.headers).get("authorization"),
       ).toBe("Bearer ghu_tess");
@@ -6691,7 +6695,9 @@ describe("POST /api/changes/:id/github-pr/ready", () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ ready: true, markedAs: "person" });
-      expect(resolvePrAuthor).toHaveBeenCalledWith(env, "user_test", expect.anything());
+      expect(resolvePrAuthor).toHaveBeenCalledWith(env, "user_test", expect.anything(), {
+        waitUntil: undefined,
+      });
       expect(tokensUsed()).toEqual(["Bearer ghu_person", "Bearer ghu_person"]);
     });
 

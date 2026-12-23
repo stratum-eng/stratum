@@ -377,9 +377,16 @@ same settings card, or by revoking the app in your GitHub settings; pull
 requests already opened as you stay yours. Whenever Stratum removes a stored
 authorization (you disconnect or connect again, the GitHub account your
 Stratum account is linked to changes, or your account is deleted), it also asks
-GitHub to revoke that token, so it does not stay valid until it expires. When
-you revoke the app in your GitHub settings, GitHub has already ended the token,
-so Stratum only removes its copy.
+GitHub to revoke it, so it does not stay valid until it expires. Where nothing
+else Stratum keeps belongs to that GitHub account, it revokes your whole
+authorization of the Stratum app, so the refresh token that renews it stops
+working too. An authorization whose short-lived token has already expired is
+renewed once first, since GitHub only accepts a current token to name it. Only
+the old token is revoked, so the authorization in use keeps working, when you
+connect again, when another Stratum account still holds an authorization for
+the same GitHub account, or when GitHub sign-in on your instance uses the same
+GitHub App. When you revoke the app in your GitHub settings, GitHub has already
+ended the authorization, so Stratum only removes its copy.
 
 Stratum creates the pull request with the instance's own GitHub credential
 instead, exactly as it would have if you had never connected, when:
