@@ -23,12 +23,16 @@ import {
   PRODUCTION_PROJECT,
   PRODUCTION_REPO,
   PRODUCTION_URL,
+  PROTECT_MAIN_BEFORE,
   parseArgs,
   parseGhInclude,
+  parseVariableList,
+  REPO_VARIABLES_BEFORE,
   readToken,
   refPatternMatchesMain,
   resolveTarget,
   rulesetCoversMain,
+  rulesetDifferences,
   runChecks,
   STAGING_URL,
   sameName,
@@ -45,6 +49,8 @@ const MAIN = "a".repeat(40);
 const OLD = "b".repeat(40);
 const APP_ID = 4242;
 const CHANGE = "chg_0123abcd4567";
+/** Where the operator kept step 1's saved files, for the rolled-back check's messages. */
+const SAVED_DIR = "/home/operator/cutover";
 
 // This working tree's own files: production's policy and today's workflows.
 // fileURLToPath, not .pathname: a checkout path with a space stays a space.
@@ -179,6 +185,8 @@ interface World {
   stratum: Record<string, Answer>;
   files: Record<string, string | undefined>;
   workflowFiles: string[];
+  /** Step 1's saved files, by name, for the rolled-back check (SI-446). */
+  saved?: Record<string, string | undefined>;
 }
 
 function stagingTarget(): Target {
@@ -395,6 +403,8 @@ function deps(w: World, calls: Calls, extra: Partial<CheckDeps> = {}): CheckDeps
     },
     readWorkingFile: (path) => w.files[path],
     listWorkflowFiles: () => w.workflowFiles,
+    readSavedFile: (name) => w.saved?.[name],
+    savedDir: SAVED_DIR,
     token: TOKEN,
     now: () => NOW,
     ...extra,
@@ -2405,5 +2415,347 @@ describe("step checks", () => {
     };
     const report = await runChecks("step-2", target, d);
     expect(failures(report)[0]).toMatch(/request failed: getaddrinfo ENOTFOUND/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// rolled-back: the whole cutover's rollback left the project in layer mode (SI-446)
+// ---------------------------------------------------------------------------
+
+describe("rolled-back (SI-446)", () => {
+  const SAVED_VARIABLES = [
+    "RELEASE_AUTOPILOT\ton\t2026-12-01T10:00:00Z",
+    "WORKSHOP\ton\t2026-12-02T10:00:00Z",
+    "CVE_SCAN\ton\t2026-11-30T10:00:00Z",
+    "",
+  ].join("\n");
+  const LIVE_VARIABLES = [
+    { name: "CVE_SCAN", value: "on" },
+    { name: "RELEASE_AUTOPILOT", value: "on" },
+    { name: "WORKSHOP", value: "on" },
+  ];
+
+  /** The state a complete rollback leaves, with step 1's saved files beside it. */
+  function rolledBackWorld(target: Target): World {
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const project = `/api/projects/${target.namespace}/${target.slug}`;
+    w.stratum[`${project}/mirror`] = [
+      200,
+      {
+        mirror: {
+          repo: target.repo,
+          enabled: false,
+          state: "ok",
+          pending: false,
+          lastPushedSha: MAIN,
+          acceptPullRequests: true,
+          requireContributorAgreement: true,
+        },
+      },
+    ];
+    w.stratum[`${project}/changes?status=external&limit=500`] = [200, { changes: [] }];
+    w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+      200,
+      { total_count: LIVE_VARIABLES.length, variables: LIVE_VARIABLES },
+    ];
+    // What `gh api repos/$REPO/rulesets/$RULESET_ID > protect-main-before.json`
+    // kept: GitHub's whole answer, links and all.
+    const saved = {
+      ...protectMain(),
+      source_type: "Repository",
+      source: target.repo,
+      _links: { self: { href: `https://api.github.com/${repo}/rulesets/1` } },
+    };
+    w.saved = {
+      [PROTECT_MAIN_BEFORE]: `${JSON.stringify(saved, null, 2)}\n`,
+      [REPO_VARIABLES_BEFORE]: SAVED_VARIABLES,
+    };
+    return w;
+  }
+
+  it("needs the token and takes --saved-dir, which no other point takes", () => {
+    expect(needsToken("rolled-back")).toBe(true);
+    const base = [
+      "--project",
+      "@scratch/stratum-dry-run",
+      "--repo",
+      "acme-scratch/stratum-copy",
+      "--stratum-url",
+      STAGING_URL,
+    ];
+    expect(parseArgs(["rolled-back", ...base, "--saved-dir", "/home/operator/cutover"])).toEqual({
+      ok: true,
+      value: expect.objectContaining({ point: "rolled-back", savedDir: "/home/operator/cutover" }),
+    });
+    const refused = parseArgs(["step-1", ...base, "--saved-dir", "/tmp"]);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.message).toMatch(/--saved-dir is only for rolled-back/);
+  });
+
+  it("passes a complete rollback, reading only, in a dry run and in production", async () => {
+    for (const target of [stagingTarget(), productionTarget()]) {
+      const { report, calls, text } = await run("rolled-back", target, rolledBackWorld(target));
+      expect(failures(report)).toEqual([]);
+      expect(calls.unknown).toEqual([]);
+      expect(exitCodeFor(report.results)).toBe(0);
+      const status = (check: string) => report.results.find((r) => r.check === check)?.status;
+      for (const check of [
+        "Push mirror disabled",
+        "Mirror's last push",
+        "Merge freeze",
+        "Protect Main matches protect-main-before.json",
+        "Block force pushes on main ruleset",
+        "Variable RELEASE_AUTOPILOT",
+        "Variable WORKSHOP",
+        "Other repository variables",
+        "CI - Main Branch workflow",
+        "Release Autopilot workflow",
+        "Sync hasUpdates",
+        "External changes",
+      ]) {
+        expect(status(check), check).toBe("pass");
+      }
+      expect(text).toMatch(/^\[pass\] {4}Variable RELEASE_AUTOPILOT: "on", as saved/m);
+    }
+  });
+
+  type Breakage = [string, (w: World, repo: string, project: string) => void, string];
+  const breakages: Breakage[] = [
+    [
+      "the mirror still on",
+      (w, _repo, project) => {
+        const mirror = (w.stratum[`${project}/mirror`] as Answer)[1] as {
+          mirror: Record<string, unknown>;
+        };
+        mirror.mirror.enabled = true;
+      },
+      "Push mirror disabled: still enabled, so the project is still in forge mode: step 5's rollback disables it",
+    ],
+    [
+      "the mirror behind Stratum's main",
+      (w, _repo, project) => {
+        const mirror = (w.stratum[`${project}/mirror`] as Answer)[1] as {
+          mirror: Record<string, unknown>;
+        };
+        mirror.mirror.lastPushedSha = OLD;
+      },
+      "Mirror's last push: lastPushedSha bbbbbbbbbbbb, Stratum main aaaaaaaaaaaa: GitHub may lack merges made in Stratum",
+    ],
+    [
+      "the freeze left on",
+      (w, _repo, project) => {
+        w.stratum[`${project}/merge-freeze`] = [
+          200,
+          { frozen: true, frozenBy: "jordan", frozenAt: "2026-12-28T16:00:00Z" },
+        ];
+      },
+      "Merge freeze: frozen by jordan at 2026-12-28T16:00:00Z; expected open",
+    ],
+    [
+      "Protect Main still locked to the App",
+      (w, repo) => {
+        w.github[`${repo}/rulesets/1`] = [
+          200,
+          protectMain({
+            bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+            rules: [
+              ...(protectMain().rules as unknown[]),
+              { type: "update", parameters: { update_allows_fetch_and_merge: false } },
+            ],
+          }),
+        ];
+      },
+      `Protect Main matches protect-main-before.json: rules: on GitHub but not saved: update; bypass_actors: saved [], on GitHub [{"actor_id":${APP_ID},"actor_type":"Integration","bypass_mode":"always"}]`,
+    ],
+    [
+      "a variable left off",
+      (w, repo) => {
+        w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+          200,
+          {
+            total_count: 3,
+            variables: [
+              { name: "CVE_SCAN", value: "on" },
+              { name: "RELEASE_AUTOPILOT", value: "on" },
+              { name: "WORKSHOP", value: "off" },
+            ],
+          },
+        ];
+      },
+      'Variable WORKSHOP: "off", saved "on": gh variable set WORKSHOP --body VALUE -R "$REPO" with the saved value',
+    ],
+    [
+      "an open external change",
+      (w, _repo, project) => {
+        w.stratum[`${project}/changes?status=external&limit=500`] = [
+          200,
+          { changes: [{ id: "chg_external1", status: "external" }] },
+        ];
+      },
+      "External changes: chg_external1 still open: reject each on its change page (its pull request stays open on GitHub)",
+    ],
+  ];
+
+  it.each(breakages)("fails with its own line: %s", async (_name, breakIt, line) => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    breakIt(
+      w,
+      `repos/${target.owner}/${target.name}`,
+      `/api/projects/${target.namespace}/${target.slug}`,
+    );
+    const { report } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([line]);
+    expect(exitCodeFor(report.results)).toBe(1);
+  });
+
+  it("fails a variable set now that was not set before, or gone now, and names other variables", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.saved = {
+      ...w.saved,
+      [REPO_VARIABLES_BEFORE]:
+        "WORKSHOP\ton\t2026-12-02T10:00:00Z\nCVE_SCAN\ton\t2026-11-30T10:00:00Z\n",
+    };
+    w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+      200,
+      { total_count: 1, variables: [{ name: "RELEASE_AUTOPILOT", value: "off" }] },
+    ];
+    expect(failures((await run("rolled-back", target, w)).report)).toEqual([
+      'Variable RELEASE_AUTOPILOT: "off", not set before: gh variable delete RELEASE_AUTOPILOT -R "$REPO"',
+      'Variable WORKSHOP: not set, saved "on": gh variable set WORKSHOP --body VALUE -R "$REPO" with the saved value',
+      'Other repository variables: CVE_SCAN not set, saved "on"',
+    ]);
+  });
+
+  it("reads every page of the repository's variables", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const many = Array.from({ length: 30 }, (_, i) => ({ name: `V${i}`, value: String(i) }));
+    w.github[`${repo}/actions/variables?per_page=30&page=1`] = [
+      200,
+      { total_count: 33, variables: many },
+    ];
+    w.github[`${repo}/actions/variables?per_page=30&page=2`] = [
+      200,
+      { total_count: 33, variables: LIVE_VARIABLES },
+    ];
+    w.saved = {
+      ...w.saved,
+      [REPO_VARIABLES_BEFORE]: [
+        ...many.map((v) => `${v.name}\t${v.value}\t2026-12-01T10:00:00Z`),
+        SAVED_VARIABLES,
+      ].join("\n"),
+    };
+    const { report, calls } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(calls.unknown).toEqual([]);
+  });
+
+  it("fails each missing saved file with where step 1 saves it", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    w.saved = {};
+    const { report } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([
+      `Protect Main matches protect-main-before.json: protect-main-before.json is not in ${SAVED_DIR}. Step 1, item 3 saves it in the directory it ran in (gh api "repos/$REPO/rulesets/$RULESET_ID" > protect-main-before.json): run this from there, or pass --saved-dir`,
+      `Repository variables: repo-variables-before.txt is not in ${SAVED_DIR}. Step 1, item 3 saves it in the directory it ran in (gh variable list -R "$REPO" > repo-variables-before.txt): run this from there, or pass --saved-dir`,
+    ]);
+  });
+
+  it("fails saved files it can't read, rather than passing them", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    w.saved = {
+      [PROTECT_MAIN_BEFORE]: "not json",
+      [REPO_VARIABLES_BEFORE]: "NAME   VALUE   UPDATED\nWORKSHOP   on   about 1 day ago\n",
+    };
+    const lines = failures((await run("rolled-back", target, w)).report);
+    expect(lines[0]).toMatch(
+      /^Protect Main matches protect-main-before\.json: protect-main-before\.json is not a ruleset in JSON/,
+    );
+    expect(lines[1]).toMatch(
+      /^Repository variables: repo-variables-before\.txt lines 1, 2 have no tab between name and value/,
+    );
+    expect(lines).toHaveLength(2);
+  });
+
+  it("allows the sync's one true answer for Stratum's own main (gap 16), as a to do", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const project = `/api/projects/${target.namespace}/${target.slug}`;
+    w.stratum[`${project}/sync/status`] = [
+      200,
+      { lastSyncStatus: "success", hasUpdates: true, commitsBehind: 1, latestCommit: MAIN },
+    ];
+    const once = await run("rolled-back", target, w);
+    expect(failures(once.report)).toEqual([]);
+    expect(once.report.results.find((r) => r.check === "Sync hasUpdates")).toMatchObject({
+      status: "to do",
+      detail: expect.stringMatching(/gap 16.*sync again/),
+    });
+    w.stratum[`${project}/sync/status`] = [
+      200,
+      { lastSyncStatus: "success", hasUpdates: true, commitsBehind: 3, latestCommit: OLD },
+    ];
+    expect(failures((await run("rolled-back", target, w)).report)).toEqual([
+      "Sync hasUpdates: true, 3 commits behind, latest bbbbbbbbbbbb; GitHub has commits Stratum lacks: sync until it answers false and find out where they came from",
+    ]);
+  });
+
+  it("fails a missing force-push ruleset: step 4's rollback leaves it in place", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/rulesets?per_page=100`] = [200, [{ id: 1, name: "Protect Main" }]];
+    expect(failures((await run("rolled-back", target, w)).report)).toEqual([
+      `Block force pushes on main ruleset: not found: step 4's rollback leaves it in place. Create it with an empty bypass list, as ${RUNBOOK_PATH}, step 4, item 2 says`,
+    ]);
+  });
+
+  it("leaves a bypass list GitHub doesn't show to a person, never a pass", async () => {
+    const target = stagingTarget();
+    const w = rolledBackWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const { bypass_actors: _unseen, ...live } = protectMain();
+    w.github[`${repo}/rulesets/1`] = [200, live];
+    const { report } = await run("rolled-back", target, w);
+    expect(failures(report)).toEqual([]);
+    expect(
+      report.results.find((r) => r.check === "Protect Main matches protect-main-before.json"),
+    ).toMatchObject({ status: "by hand", detail: expect.stringMatching(/bypass_actors/) });
+  });
+});
+
+describe("rulesetDifferences and parseVariableList (SI-446)", () => {
+  it("compares the fields step 1's rollback puts back, rules in any order", () => {
+    const saved = protectMain();
+    const live = protectMain({ rules: [...(saved.rules as unknown[])].reverse(), id: 9 });
+    expect(rulesetDifferences(saved, live)).toEqual({ differences: [], unseen: [] });
+    const changed = protectMain({
+      enforcement: "disabled",
+      conditions: { ref_name: { include: ["refs/heads/main"], exclude: [] } },
+      rules: [{ type: "deletion" }, { type: "pull_request", parameters: { x: 1 } }],
+    });
+    expect(rulesetDifferences(saved, changed).differences).toEqual([
+      'enforcement: saved "active", on GitHub "disabled"',
+      'conditions: saved null, on GitHub {"ref_name":{"exclude":[],"include":["refs/heads/main"]}}',
+      "rules: on GitHub but not saved: pull_request; saved but not on GitHub: pull_request, required_status_checks",
+    ]);
+  });
+
+  it("reads gh variable list's tab-separated output, and names lines it can't read", () => {
+    expect(parseVariableList("A\t1\t2026-12-01\nb_two\tx y\t2026-12-01\n\n")).toEqual({
+      variables: new Map([
+        ["A", "1"],
+        ["B_TWO", "x y"],
+      ]),
+      unreadable: [],
+    });
+    expect(parseVariableList("").variables.size).toBe(0);
+    expect(parseVariableList("NAME  VALUE\nOK\t1\n").unreadable).toEqual([1]);
   });
 });

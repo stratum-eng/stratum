@@ -1,17 +1,19 @@
 /**
- * `npm run cutover:check -- <preflight|step-N> --project @ns/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID]`
+ * `npm run cutover:check -- <preflight|step-N|rolled-back> --project @ns/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH]`
  *
  * Runs the read-only checks the forge mode cutover runbook lists for that
  * point (docs/developer/forge-mode-cutover.md), staging first. Rules live in
  * scripts/cutover-check.ts. GitHub is read with `gh api` under your own gh
  * sign-in; Stratum with GET requests carrying the token from --token-file
  * (the runbook's $STRATUM_AUTH works) or STRATUM_TOKEN, never an argument.
+ * `rolled-back` reads step 1's two saved files from --saved-dir, or else the
+ * directory `npm run` was started in, and no other file there.
  *
  * Exits 1 when any check fails, 2 on bad arguments or a refused target, 0
  * otherwise.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
@@ -24,6 +26,8 @@ import {
   redact,
   resolveTarget,
   runChecks,
+  SAVED_FILES,
+  type SavedFile,
   USAGE,
 } from "./cutover-check.ts";
 import { ghRunner } from "./gh-exec.ts";
@@ -80,6 +84,17 @@ const deps: CheckDeps = {
 };
 if (token !== undefined) deps.token = token;
 if (options.changeId !== undefined) deps.changeId = options.changeId;
+if (options.point === "rolled-back") {
+  // `npm run` runs in the package root; INIT_CWD is where it was started, the
+  // shell step 1's commands ran in.
+  const savedDir = resolve(process.env.INIT_CWD ?? process.cwd(), options.savedDir ?? ".");
+  deps.savedDir = savedDir;
+  deps.readSavedFile = (name: SavedFile) => {
+    if (!SAVED_FILES.includes(name)) return undefined;
+    const full = join(savedDir, name);
+    return existsSync(full) && statSync(full).isFile() ? readFileSync(full, "utf8") : undefined;
+  };
+}
 
 const report = await runChecks(options.point, target.value, deps);
 console.log(formatReport(target.value, options.point, report, token));

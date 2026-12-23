@@ -9,7 +9,8 @@
  *   GitHub items (step 1's lock, steps 4 and 6, the rollbacks' rulesets) and
  *   the browser ones (step 7's approval) are printed for the person to do, and
  *   the step waits for Enter. Then it runs that step's `cutover:check`
- *   (`runChecks`, in-process) and prints pass or fail.
+ *   (`runChecks`, in-process) and prints pass or fail. The rollbacks end with
+ *   `rolled-back` (SI-446), which compares GitHub with step 1's saved files.
  * - Step 2 repeats the sync until `hasUpdates: false`, at most `SYNC_TRIES`
  *   times. After step 7 the rollback's first sync may answer `true` once, for
  *   Stratum's own `main` (runbook gap 16); `rollback-5` expects no such answer.
@@ -893,13 +894,13 @@ export function stepDefinition(step: DryRunStep, target: Target): StepDefinition
     case "rollback-5":
       return {
         title: "Roll back the whole cutover, from the state after step 5",
-        check: "preflight",
+        check: "rolled-back",
         actions: rollbackActions(target, "rollback-5"),
       };
     case "rollback-7":
       return {
         title: "Roll back the whole cutover, from the state after step 7",
-        check: "preflight",
+        check: "rolled-back",
         actions: rollbackActions(target, "rollback-7"),
       };
   }
@@ -1070,6 +1071,10 @@ export interface DryRunIo {
   writeResults: (text: string) => void;
   /** The checks; `runChecks` unless a test stands in for it. */
   runCheck?: (point: Point, target: Target, deps: CheckDeps) => Promise<CheckReport>;
+  /** Step 1's saved files, for the rollbacks' `rolled-back` check (SI-446). */
+  readSavedFile?: CheckDeps["readSavedFile"];
+  /** Where `readSavedFile` looks, for that check's messages. */
+  savedDir?: string;
 }
 
 /** A Stratum call with the token in the header only, following no redirect. */
@@ -1433,6 +1438,8 @@ export async function runDryRunCommand(argv: readonly string[], io: DryRunIo): P
         readWorkingFile: io.readWorkingFile,
         listWorkflowFiles: io.listWorkflowFiles,
       };
+      if (io.readSavedFile !== undefined) deps.readSavedFile = io.readSavedFile;
+      if (io.savedDir !== undefined) deps.savedDir = io.savedDir;
       if (token !== undefined) deps.token = token;
       if (ctx.state.changeId !== undefined) deps.changeId = ctx.state.changeId;
       out("");

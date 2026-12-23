@@ -69,6 +69,7 @@ export const POINTS = [
   "step-5",
   "step-6",
   "step-7",
+  "rolled-back",
 ] as const;
 export type Point = (typeof POINTS)[number];
 
@@ -80,13 +81,17 @@ const POINTS_USING_STRATUM: ReadonlySet<Point> = new Set([
   "step-3",
   "step-5",
   "step-7",
+  "rolled-back",
 ]);
 
 export function needsToken(point: Point): boolean {
   return POINTS_USING_STRATUM.has(point);
 }
 
-export const USAGE = `usage: npm run cutover:check -- <preflight|step-0..step-7> --project @namespace/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID]
+export const USAGE = `usage: npm run cutover:check -- <preflight|step-0..step-7|rolled-back> --project @namespace/slug --repo owner/name --stratum-url URL [--production] [--token-file PATH] [--change chg_ID] [--saved-dir PATH]
+
+rolled-back reads step 1's protect-main-before.json and repo-variables-before.txt
+from --saved-dir, or else the directory npm run was started in.
 
 The Stratum token is read from --token-file PATH (a file only you can read, such
 as the runbook's $STRATUM_AUTH) or the STRATUM_TOKEN environment variable,
@@ -104,11 +109,20 @@ export interface Options {
   production: boolean;
   tokenFile?: string;
   changeId?: string;
+  /** Where step 1's saved files are, for `rolled-back` (SI-446). */
+  savedDir?: string;
 }
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; message: string };
 
-const VALUE_OPTIONS = new Set(["project", "repo", "stratum-url", "token-file", "change"]);
+const VALUE_OPTIONS = new Set([
+  "project",
+  "repo",
+  "stratum-url",
+  "token-file",
+  "change",
+  "saved-dir",
+]);
 /** Options that would put a token on the command line: refused by name. */
 export const TOKEN_OPTIONS: ReadonlySet<string> = new Set([
   "token",
@@ -197,10 +211,15 @@ export function parseArgs(argv: readonly string[]): Parsed<Options> {
   if (changeId !== undefined && !CHANGE_ID_RE.test(changeId)) {
     return { ok: false, message: "--change must be a change id like chg_0123abcd" };
   }
+  const savedDir = values.get("saved-dir");
+  if (savedDir !== undefined && point !== "rolled-back") {
+    return { ok: false, message: "--saved-dir is only for rolled-back" };
+  }
   const options: Options = { point: point as Point, project, repo, stratumUrl, production };
   const tokenFile = values.get("token-file");
   if (tokenFile !== undefined) options.tokenFile = tokenFile;
   if (changeId !== undefined) options.changeId = changeId;
+  if (savedDir !== undefined) options.savedDir = savedDir;
   return { ok: true, value: options };
 }
 
@@ -476,7 +495,22 @@ export interface CheckDeps {
   changeId?: string;
   /** The clock, in milliseconds since the epoch; `Date.now` when absent. */
   now?: () => number;
+  /**
+   * One of step 1's saved files (`SAVED_FILES`), by name, or undefined if it
+   * isn't there. Only `rolled-back` reads them (SI-446).
+   */
+  readSavedFile?: (name: SavedFile) => string | undefined;
+  /** Where `readSavedFile` looks, for the messages. */
+  savedDir?: string;
 }
+
+/** Step 1, item 3's saved Protect Main ruleset: GitHub's whole answer. */
+export const PROTECT_MAIN_BEFORE = "protect-main-before.json";
+/** Step 1, item 3's saved repository variables: `gh variable list` output. */
+export const REPO_VARIABLES_BEFORE = "repo-variables-before.txt";
+/** The only files `readSavedFile` is ever asked for. */
+export const SAVED_FILES = [PROTECT_MAIN_BEFORE, REPO_VARIABLES_BEFORE] as const;
+export type SavedFile = (typeof SAVED_FILES)[number];
 
 export interface Reply {
   status: number;
@@ -2198,6 +2232,29 @@ async function checkForcePushLayout(
   protectMain: Record<string, unknown> | undefined,
 ): Promise<void> {
   const insideProtectMain = protectMain ? blocksForcePushes(protectMain) : false;
+  await checkForcePushRuleset(
+    ctx,
+    insideProtectMain
+      ? `not found: force pushes are blocked only inside Protect Main, where the App's bypass covers them. Create "${FORCE_PUSH_RULESET}" with an empty bypass list and take non_fast_forward out of Protect Main, as ${STEP_4_DOC}, items 2 and 3 say`
+      : `not found: nothing outside Protect Main's bypass blocks force pushes. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
+    "Step 4, item 2",
+  );
+  if (!protectMain) return;
+  ctx.emit(
+    insideProtectMain ? "fail" : "pass",
+    "Protect Main has no force-push rule",
+    insideProtectMain
+      ? `Protect Main carries non_fast_forward, and its App bypass covers every rule in it. Take the rule out of Protect Main so only "${FORCE_PUSH_RULESET}" holds it, as ${STEP_4_DOC}, item 3 says`
+      : `no non_fast_forward rule, so the App's bypass does not cover force pushes`,
+    "Step 4, item 3",
+  );
+}
+
+/**
+ * `FORCE_PUSH_RULESET` itself: active on main, `non_fast_forward`, an empty
+ * bypass list. `missing` is the line for a repository without it.
+ */
+async function checkForcePushRuleset(ctx: Context, missing: string, source: string): Promise<void> {
   const check = `${FORCE_PUSH_RULESET} ruleset`;
   const list = await ctx.read.gh(ctx.read.repoPath("/rulesets?per_page=100"));
   const force = asArray(list.body).find((item) => field(item, "name") === FORCE_PUSH_RULESET);
@@ -2206,12 +2263,8 @@ async function checkForcePushLayout(
     ctx.emit(
       "fail",
       check,
-      list.status !== 200
-        ? describeFailure(list, "the rulesets")
-        : insideProtectMain
-          ? `not found: force pushes are blocked only inside Protect Main, where the App's bypass covers them. Create "${FORCE_PUSH_RULESET}" with an empty bypass list and take non_fast_forward out of Protect Main, as ${STEP_4_DOC}, items 2 and 3 say`
-          : `not found: nothing outside Protect Main's bypass blocks force pushes. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
-      "Step 4, item 2",
+      list.status !== 200 ? describeFailure(list, "the rulesets") : missing,
+      source,
     );
   } else {
     const reply = await ctx.read.gh(ctx.read.repoPath(`/rulesets/${forceId}`));
@@ -2243,18 +2296,9 @@ async function checkForcePushLayout(
         : status === "by hand"
           ? `active${coversMain === true ? " on main" : ""}, non_fast_forward; ${unread.join("; ")}`
           : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain === true ? "applies to main" : coversMain === false ? "does not apply to main" : "a ref pattern can't be read"}`,
-      "Step 4, item 2",
+      source,
     );
   }
-  if (!protectMain) return;
-  ctx.emit(
-    insideProtectMain ? "fail" : "pass",
-    "Protect Main has no force-push rule",
-    insideProtectMain
-      ? `Protect Main carries non_fast_forward, and its App bypass covers every rule in it. Take the rule out of Protect Main so only "${FORCE_PUSH_RULESET}" holds it, as ${STEP_4_DOC}, item 3 says`
-      : `no non_fast_forward rule, so the App's bypass does not cover force pushes`,
-    "Step 4, item 3",
-  );
 }
 
 async function step4(ctx: Context): Promise<void> {
@@ -2563,6 +2607,386 @@ async function step7(ctx: Context): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// rolled-back: the whole cutover's rollback is complete (SI-446)
+// ---------------------------------------------------------------------------
+
+const ROLLBACK = "Rolling back the whole cutover";
+
+/** Where step 1 saves each file, as the runbook writes the command. */
+const SAVED_BY: Record<SavedFile, string> = {
+  [PROTECT_MAIN_BEFORE]: `gh api "repos/$REPO/rulesets/$RULESET_ID" > ${PROTECT_MAIN_BEFORE}`,
+  [REPO_VARIABLES_BEFORE]: `gh variable list -R "$REPO" > ${REPO_VARIABLES_BEFORE}`,
+};
+
+/** One of step 1's saved files, or the line saying it isn't there and where it comes from. */
+function savedFile(ctx: Context, name: SavedFile): { text?: string; missing?: string } {
+  const text = ctx.deps.readSavedFile?.(name);
+  if (text !== undefined) return { text };
+  return {
+    missing: `${name} is not in ${ctx.deps.savedDir ?? "the current directory"}. Step 1, item 3 saves it in the directory it ran in (${SAVED_BY[name]}): run this from there, or pass --saved-dir`,
+  };
+}
+
+/** JSON with every object's keys sorted, so two equal values print the same. */
+function canonical(value: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    const object = asObject(v);
+    if (!object) return v === undefined ? null : v;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort()
+        .map((key) => [key, sort(object[key])]),
+    );
+  };
+  return JSON.stringify(sort(value)) ?? "null";
+}
+
+/** The ruleset fields step 1's rollback puts back from `PROTECT_MAIN_BEFORE`. */
+const RULESET_FIELDS = ["name", "target", "enforcement", "conditions", "rules", "bypass_actors"];
+
+/**
+ * How a ruleset on GitHub differs from the saved one, field by field, in the
+ * fields step 1's rollback sends back. Rules compare as a set, by their whole
+ * JSON. `unseen` names a bypass list either side lacks: GitHub leaves it out
+ * of a ruleset the caller can't edit.
+ */
+export function rulesetDifferences(
+  saved: Record<string, unknown>,
+  live: Record<string, unknown>,
+): { differences: string[]; unseen: string[] } {
+  const differences: string[] = [];
+  const unseen: string[] = [];
+  for (const key of RULESET_FIELDS) {
+    if (key === "bypass_actors" && (!Array.isArray(saved[key]) || !Array.isArray(live[key]))) {
+      unseen.push(
+        `${Array.isArray(saved[key]) ? "GitHub's reply" : `${PROTECT_MAIN_BEFORE}`} has no bypass_actors list, which GitHub leaves out when the gh sign-in can't edit the ruleset; compare the bypass list on the ruleset's settings page`,
+      );
+      continue;
+    }
+    if (key === "rules") {
+      const savedRules = asArray(saved.rules).map(canonical);
+      const liveRules = asArray(live.rules).map(canonical);
+      const type = (rule: string) => String(field(JSON.parse(rule), "type") ?? "?");
+      const added = liveRules.filter((rule) => !savedRules.includes(rule)).map(type);
+      const gone = savedRules.filter((rule) => !liveRules.includes(rule)).map(type);
+      const parts = [
+        ...(added.length > 0 ? [`on GitHub but not saved: ${added.join(", ")}`] : []),
+        ...(gone.length > 0 ? [`saved but not on GitHub: ${gone.join(", ")}`] : []),
+      ];
+      if (parts.length > 0) differences.push(`rules: ${parts.join("; ")}`);
+      continue;
+    }
+    const before = canonical(saved[key]);
+    const now = canonical(live[key]);
+    if (before !== now) {
+      differences.push(`${key}: saved ${clip(before, 200)}, on GitHub ${clip(now, 200)}`);
+    }
+  }
+  return { differences, unseen };
+}
+
+/** A GitHub variable name; GitHub keeps them upper case and compares them so. */
+const VARIABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * `gh variable list -R "$REPO" > repo-variables-before.txt`: written to a
+ * file, gh prints one variable a line, name, value and update time separated
+ * by tabs. `unreadable` holds the line numbers that aren't that (the table gh
+ * prints to a terminal, say), so they fail rather than read as "not set".
+ */
+export function parseVariableList(text: string): {
+  variables: Map<string, string>;
+  unreadable: number[];
+} {
+  const variables = new Map<string, string>();
+  const unreadable: number[] = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (line.trim() === "") return;
+    const cells = line.split("\t");
+    const name = cells[0]?.trim() ?? "";
+    if (cells.length < 2 || !VARIABLE_NAME_RE.test(name)) {
+      unreadable.push(index + 1);
+      return;
+    }
+    variables.set(name.toUpperCase(), cells[1] as string);
+  });
+  return { variables, unreadable };
+}
+
+async function checkMirrorRolledBack(ctx: Context): Promise<void> {
+  const { mirror, error } = await readMirror(ctx);
+  if (mirror === undefined) {
+    ctx.emit("fail", "Push mirror disabled", error ?? "unreadable", "Step 5 Rollback");
+    return;
+  }
+  if (mirror === null) {
+    ctx.emit("pass", "Push mirror disabled", "no mirror configured: layer mode", "Step 5 Rollback");
+    ctx.emit(
+      "by hand",
+      "Mirror's last push",
+      "no mirror, so no last push to compare: check that GitHub's main has every merge made in Stratum",
+      "Step 5 Rollback",
+    );
+    return;
+  }
+  ctx.emit(
+    mirror.enabled === true ? "fail" : "pass",
+    "Push mirror disabled",
+    mirror.enabled === true
+      ? "still enabled, so the project is still in forge mode: step 5's rollback disables it"
+      : "disabled, the project is back in layer mode",
+    "Step 5 Rollback",
+  );
+  const stratum = await ctx.read.stratumMain();
+  const pushed = asString(mirror.lastPushedSha);
+  if (!stratum.oid) {
+    ctx.emit("fail", "Mirror's last push", stratum.error ?? "unreadable", "Step 5 Rollback");
+    return;
+  }
+  const same = pushed === stratum.oid;
+  ctx.emit(
+    same ? "pass" : "fail",
+    "Mirror's last push",
+    same
+      ? `${pushed}, Stratum's main: every merge made in Stratum reached GitHub`
+      : `lastPushedSha ${short(pushed)}, Stratum main ${short(stratum.oid)}: GitHub may lack merges made in Stratum`,
+    "Step 5 Rollback",
+  );
+}
+
+async function checkProtectMainRolledBack(ctx: Context): Promise<void> {
+  const check = `Protect Main matches ${PROTECT_MAIN_BEFORE}`;
+  const source = "Step 1 Rollback";
+  const { text, missing } = savedFile(ctx, PROTECT_MAIN_BEFORE);
+  if (text === undefined) {
+    ctx.emit("fail", check, missing ?? "missing", source);
+    return;
+  }
+  let saved: Record<string, unknown> | undefined;
+  try {
+    saved = asObject(JSON.parse(text));
+  } catch {
+    saved = undefined;
+  }
+  if (!saved || !Array.isArray(saved.rules)) {
+    ctx.emit(
+      "fail",
+      check,
+      `${PROTECT_MAIN_BEFORE} is not a ruleset in JSON (GitHub's answer for Protect Main, with its rules): save it again only from a ruleset you know is the one before the cutover`,
+      source,
+    );
+    return;
+  }
+  const { ruleset, id, error } = await ctx.read.protectMain();
+  if (!ruleset) {
+    ctx.emit("fail", check, error ?? "missing", source);
+    return;
+  }
+  const { differences, unseen } = rulesetDifferences(saved, ruleset);
+  const savedId = saved.id;
+  const idNote =
+    typeof savedId === "number" && savedId !== id
+      ? `; the saved ruleset was id ${savedId}, GitHub's Protect Main is id ${id}`
+      : "";
+  if (differences.length > 0) {
+    ctx.emit("fail", check, `${differences.join("; ")}${idNote}`, source);
+  } else if (unseen.length > 0) {
+    ctx.emit("by hand", check, `the rest matches; ${unseen.join("; ")}${idNote}`, source);
+  } else {
+    ctx.emit(
+      "pass",
+      check,
+      `name, target, enforcement, conditions, rules and bypass list as saved${idNote}`,
+      source,
+    );
+  }
+}
+
+/** Every repository variable, name (upper case) to value, read page by page. */
+async function readVariables(
+  ctx: Context,
+): Promise<{ variables?: Map<string, string>; error?: string }> {
+  const variables = new Map<string, string>();
+  // GitHub lists at most 30 a page; 10 pages is more than a repository holds.
+  for (let page = 1; page <= 10; page++) {
+    const reply = await ctx.read.gh(
+      ctx.read.repoPath(`/actions/variables?per_page=30&page=${page}`),
+    );
+    if (reply.status !== 200) {
+      return { error: describeFailure(reply, "the repository's variables") };
+    }
+    const list = asArray(field(reply.body, "variables"));
+    for (const variable of list) {
+      const name = asString(field(variable, "name"));
+      const value = asString(field(variable, "value"));
+      if (name !== undefined && value !== undefined) variables.set(name.toUpperCase(), value);
+    }
+    const total = field(reply.body, "total_count");
+    if (list.length < 30 || (typeof total === "number" && variables.size >= total)) break;
+  }
+  return { variables };
+}
+
+/** One variable, now and as saved, in words. */
+function variableDifference(
+  name: string,
+  now: string | undefined,
+  before: string | undefined,
+): string | undefined {
+  if (now === before) return undefined;
+  if (now === undefined) return `${name} not set, saved ${JSON.stringify(before)}`;
+  if (before === undefined) return `${name} ${JSON.stringify(now)}, not set before`;
+  return `${name} ${JSON.stringify(now)}, saved ${JSON.stringify(before)}`;
+}
+
+async function checkVariablesRolledBack(ctx: Context): Promise<void> {
+  const source = "Step 1 Rollback";
+  const { text, missing } = savedFile(ctx, REPO_VARIABLES_BEFORE);
+  if (text === undefined) {
+    ctx.emit("fail", "Repository variables", missing ?? "missing", source);
+    return;
+  }
+  const saved = parseVariableList(text);
+  if (saved.unreadable.length > 0) {
+    ctx.emit(
+      "fail",
+      "Repository variables",
+      `${REPO_VARIABLES_BEFORE} ${saved.unreadable.length === 1 ? "line" : "lines"} ${saved.unreadable.slice(0, 5).join(", ")} ${saved.unreadable.length === 1 ? "has" : "have"} no tab between name and value, so it is not what ${SAVED_BY[REPO_VARIABLES_BEFORE]} writes: read the values from it by hand`,
+      source,
+    );
+    return;
+  }
+  const { variables, error } = await readVariables(ctx);
+  if (!variables) {
+    ctx.emit("fail", "Repository variables", error ?? "unreadable", source);
+    return;
+  }
+  const named = ["RELEASE_AUTOPILOT", "WORKSHOP"];
+  for (const name of named) {
+    const now = variables.get(name);
+    const before = saved.variables.get(name);
+    const check = `Variable ${name}`;
+    if (now === before) {
+      ctx.emit(
+        "pass",
+        check,
+        now === undefined ? "not set, as before" : `${JSON.stringify(now)}, as saved`,
+        source,
+      );
+    } else if (before === undefined) {
+      ctx.emit(
+        "fail",
+        check,
+        `${JSON.stringify(now)}, not set before: gh variable delete ${name} -R "$REPO"`,
+        source,
+      );
+    } else {
+      ctx.emit(
+        "fail",
+        check,
+        `${now === undefined ? "not set" : JSON.stringify(now)}, saved ${JSON.stringify(before)}: gh variable set ${name} --body VALUE -R "$REPO" with the saved value`,
+        source,
+      );
+    }
+  }
+  const others = [...new Set([...variables.keys(), ...saved.variables.keys()])]
+    .filter((name) => !named.includes(name))
+    .sort();
+  const differ = others
+    .map((name) => variableDifference(name, variables.get(name), saved.variables.get(name)))
+    .filter((line): line is string => line !== undefined);
+  ctx.emit(
+    differ.length === 0 ? "pass" : "fail",
+    "Other repository variables",
+    differ.length === 0
+      ? `${others.length} more, each as saved`
+      : differ.map((line) => clip(line, 120)).join("; "),
+    source,
+  );
+}
+
+async function checkSyncRolledBack(ctx: Context): Promise<void> {
+  const source = "Step 5 Rollback";
+  const reply = await ctx.read.stratum("/sync/status");
+  const status = asObject(reply.body);
+  if (reply.status !== 200 || !status) {
+    ctx.emit("fail", "Sync hasUpdates", describeFailure(reply, "the sync status"), source);
+    return;
+  }
+  if (status.hasUpdates === false) {
+    ctx.emit("pass", "Sync hasUpdates", "false: GitHub has nothing Stratum lacks", source);
+    return;
+  }
+  const latest = asString(status.latestCommit);
+  if (status.hasUpdates === true && status.commitsBehind === 1 && latest !== undefined) {
+    const stratum = await ctx.read.stratumMain();
+    if (stratum.oid === latest) {
+      ctx.emit(
+        "to do",
+        "Sync hasUpdates",
+        `true once, for Stratum's own main ${short(latest)}, as expected after merges in Stratum (gap 16): sync again, with step 2's command, until it answers false, then run this again`,
+        source,
+      );
+      return;
+    }
+  }
+  const behind =
+    typeof status.commitsBehind === "number" ? `, ${status.commitsBehind} commits behind` : "";
+  ctx.emit(
+    "fail",
+    "Sync hasUpdates",
+    status.hasUpdates === true
+      ? `true${behind}, latest ${short(latest)}; GitHub has commits Stratum lacks: sync until it answers false and find out where they came from`
+      : `${JSON.stringify(status.hasUpdates ?? null)}: no sync answer yet; sync with step 2's command until it answers false`,
+    source,
+  );
+}
+
+async function checkExternalChanges(ctx: Context): Promise<void> {
+  const source = "Step 5 Rollback";
+  const reply = await ctx.read.stratum("/changes?status=external&limit=500");
+  const changes = field(reply.body, "changes");
+  if (reply.status !== 200 || !Array.isArray(changes)) {
+    ctx.emit("fail", "External changes", describeFailure(reply, "external changes"), source);
+    return;
+  }
+  const ids = changes.map((change) => asString(field(change, "id")) ?? "?");
+  ctx.emit(
+    ids.length === 0 ? "pass" : "fail",
+    "External changes",
+    ids.length === 0
+      ? "none open"
+      : `${ids.slice(0, 20).join(", ")} still open: reject each on its change page (its pull request stays open on GitHub)`,
+    source,
+  );
+}
+
+/**
+ * `rolled-back` (SI-446): the end of "Rolling back the whole cutover". The
+ * project is back in layer mode and GitHub can merge again: the mirror is off
+ * after pushing Stratum's main, the freeze is lifted, Protect Main and the
+ * repository variables are as step 1 saved them, the force-push ruleset is as
+ * step 4's rollback leaves it, the workflows are active, the sync finds
+ * nothing new and no external change is left open.
+ */
+async function rolledBack(ctx: Context): Promise<void> {
+  await checkMirrorRolledBack(ctx);
+  await checkFreeze(ctx, false, "Step 1 Rollback");
+  await checkProtectMainRolledBack(ctx);
+  await checkForcePushRuleset(
+    ctx,
+    `not found: step 4's rollback leaves it in place. Create it with an empty bypass list, as ${STEP_4_DOC}, item 2 says`,
+    "Step 4 Rollback",
+  );
+  await checkVariablesRolledBack(ctx);
+  await checkWorkflowState(ctx, "CI - Main Branch", "active", ROLLBACK);
+  await checkWorkflowState(ctx, "Release Autopilot", "active", ROLLBACK);
+  await checkSyncRolledBack(ctx);
+  await checkExternalChanges(ctx);
+}
+
 const STEPS: Record<Point, (ctx: Context) => Promise<void>> = {
   preflight,
   "step-0": step0,
@@ -2573,6 +2997,7 @@ const STEPS: Record<Point, (ctx: Context) => Promise<void>> = {
   "step-5": step5,
   "step-6": step6,
   "step-7": step7,
+  "rolled-back": rolledBack,
 };
 
 /** Run the read-only checks for one point of the runbook. */

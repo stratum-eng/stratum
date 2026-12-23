@@ -469,7 +469,8 @@ describe("each step makes the runbook's calls, in order, then runs its check", (
     ]);
     // Step 4's and step 1's GitHub rollbacks wait for the person, before the freeze lifts.
     expect(h.prompts).toHaveLength(2);
-    expect(h.checks.map((c) => c.point)).toEqual(["preflight"]);
+    // It ends with the check that the rollback is complete (SI-446), not the preflight.
+    expect(h.checks.map((c) => c.point)).toEqual(["rolled-back"]);
   });
 
   it("rollback-7: the sync's once-true answer after Stratum merges is expected (gap 16)", async () => {
@@ -489,7 +490,46 @@ describe("each step makes the runbook's calls, in order, then runs its check", (
     });
     expect(await runDryRunCommand(["rollback-7"], h.io), h.out()).toBe(0);
     expect(h.calls.filter((c) => c.url === `${API}/sync`)).toHaveLength(2);
+    expect(h.checks.map((c) => c.point)).toEqual(["rolled-back"]);
   });
+
+  it.each(["rollback-5", "rollback-7"])(
+    "%s: hands the rolled-back check step 1's saved files, and plans it (SI-446)",
+    async (step) => {
+      const merged = step === "rollback-7" ? MERGE : MAIN;
+      const h = harness({
+        [`PUT ${API}/merge-freeze`]: [
+          [200, { frozen: true }],
+          [200, { frozen: false }],
+        ],
+        [`GET ${API}/mirror`]: OK_MIRROR(merged),
+        [`GET ${API}/branches`]: BRANCHES(merged),
+        [`PUT ${API}/mirror`]: [200, { mirror: { repo: REPO, enabled: false } }],
+        [`POST ${API}/sync`]: [200, { hasUpdates: false, lastSyncedCommit: merged }],
+        [`GET ${API}/changes?status=external`]: [200, { changes: [] }],
+      });
+      const asked: string[] = [];
+      h.io.readSavedFile = (name) => {
+        asked.push(name);
+        return "saved";
+      };
+      h.io.savedDir = "/home/operator/cutover";
+      let seen: CheckDeps | undefined;
+      const fake = h.io.runCheck;
+      h.io.runCheck = async (point, target, deps) => {
+        seen = deps;
+        return (fake as NonNullable<typeof fake>)(point, target, deps);
+      };
+      expect(await runDryRunCommand([step], h.io), h.out()).toBe(0);
+      expect(h.checks.map((c) => c.point)).toEqual(["rolled-back"]);
+      expect(seen?.savedDir).toBe("/home/operator/cutover");
+      expect(seen?.readSavedFile?.("protect-main-before.json")).toBe("saved");
+      expect(asked).toEqual(["protect-main-before.json"]);
+      const plan = harness({}, { env: {} });
+      await runDryRunCommand([step, "--plan"], plan.io);
+      expect(plan.out()).toContain("npm run cutover:check -- rolled-back");
+    },
+  );
 
   it("rollback-5: a true answer fails, since nothing merged in Stratum", async () => {
     const h = harness({

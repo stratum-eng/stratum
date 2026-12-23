@@ -246,12 +246,33 @@ For production add `--production`. For step 7 add `--change <change id>`.
 - Step 7 with `--change` also checks that the `stratum/checks/<change id>`
   branch is gone: GitHub answers 404 for it while it can read `main`. A
   branch still there fails.
+- `rolled-back` checks that [Rolling back the whole cutover](#rolling-back-the-whole-cutover)
+  is complete (SI-446). It reads step 1's `protect-main-before.json` and
+  `repo-variables-before.txt` from the directory you started `npm run` in, or
+  from `--saved-dir PATH`, and fails, saying where step 1 saves them, when
+  either is missing. Each line passes or fails with what differs:
+  - the push mirror is disabled, and its `lastPushedSha` is Stratum's `main`;
+  - the project's merge freeze is off;
+  - Protect Main matches `protect-main-before.json`: name, target,
+    enforcement, conditions, rules and bypass list. A bypass list GitHub
+    leaves out of its answer, or out of the saved file, is by hand;
+  - **Block force pushes on main** is as step 4's rollback leaves it: in
+    place, active on `main`, `non_fast_forward` only, no bypass;
+  - the repository variables match `repo-variables-before.txt`, names and
+    values, with `RELEASE_AUTOPILOT` and `WORKSHOP` on lines of their own. A
+    file that isn't `gh variable list`'s tab-separated output fails, rather
+    than reading as "not set";
+  - **CI - Main Branch** and **Release Autopilot** are `active`;
+  - the project's last sync answered `"hasUpdates": false`. One `true` for
+    Stratum's own `main`, with `"commitsBehind": 1` (gap 16), is `to do`: sync
+    again and run it again. Any other `true` fails;
+  - no `external` change is left open.
 
 What it does not check, and prints as `by hand`: the boxes only a person can
 tick (the go-ahead, SI-170, the pinned backup project, SI-166, dependency
 updates), the App id against the App's settings page, the
-break-glass runbook's section for our mirror, `stratum policy check` (step 3), the saved
-files from step 1, and anything that would write. Step 5's sync refusal
+break-glass runbook's section for our mirror, `stratum policy check` (step 3), that
+step 1 saved its two files (`rolled-back` reads them later), and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
 the repository's owner, the App's permissions and events are by hand too. So
 is a ruleset's bypass list when GitHub's answer leaves `bypass_actors` out,
@@ -345,7 +366,9 @@ into the project in Stratum.
    ```
 
 3. Save the current ruleset and repository variables. The rollbacks restore
-   from these files, so keep them until the 30 days are over:
+   from these files, and `npm run cutover:check -- rolled-back` compares GitHub
+   with them, so keep them until the 30 days are over, in the directory you
+   run this in:
 
    ```bash
    RULESET_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Protect Main") | .id')
@@ -934,6 +957,21 @@ the sync after it brings in nothing new (after merges in Stratum it can answer
 `"hasUpdates": true` once first, as step 5's rollback says). If the mirror can't get there, the rollback
 stops at step 5, as its rollback says.
 
+4. Check that the rollback is complete, from the directory that holds step 1's
+   `protect-main-before.json` and `repo-variables-before.txt` (or pass
+   `--saved-dir` with that directory). For production add `--production`:
+
+   ```bash
+   npm run cutover:check -- rolled-back --project "$PROJECT" --repo "$REPO" \
+     --stratum-url "$STRATUM_URL" --token-file "$STRATUM_AUTH"
+   ```
+
+   Every line must pass. A half-done rollback (the mirror off but `main` still
+   locked to the App, the freeze left on, a variable not put back) leaves
+   GitHub unable to merge while Stratum doesn't merge either, and this is
+   where it shows. See [The check script](#the-check-script) for what each
+   line reads.
+
 ## Dry run on staging
 
 Run this whole runbook, end to end, against staging first, including every
@@ -1114,7 +1152,8 @@ preflight have none: run their checks with `npm run cutover:check`.
   answer fails. Step 4's and step 1's GitHub rollbacks wait for Enter, and the
   freeze is lifted last.
 - After the calls it runs that step's `cutover:check`, in-process (the
-  rollbacks run `preflight`), and prints `pass` or `fail` for the step. A step
+  rollbacks run `rolled-back`, reading step 1's saved files from the directory
+  you ran the driver in), and prints `pass` or `fail` for the step. A step
   that fails or stops exits 1.
 - `--plan` prints every call the step would make, with its URL and body, and
   the GitHub items, and makes none. It needs no token.
