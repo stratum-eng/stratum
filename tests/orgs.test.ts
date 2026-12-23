@@ -147,7 +147,7 @@ describe("POST /api/orgs", () => {
     vi.mocked(usernameNamespaceTaken).mockResolvedValue({ success: true, data: false });
   });
 
-  it("creates org and auto-adds owner as admin", async () => {
+  it("creates org, with the owner's admin row written by createOrg", async () => {
     const res = await app.fetch(
       request("POST", "/api/orgs", { name: "My Org", slug: "my-org" }, authHeader),
       env,
@@ -163,13 +163,9 @@ describe("POST /api/orgs", () => {
       "My Org",
       "my-org",
     );
-    expect(addOrgMember).toHaveBeenCalledWith(
-      env.DB,
-      expect.any(Object),
-      "org_abc",
-      "usr_owner",
-      "admin",
-    );
+    // createOrg writes the owner's admin membership in the same batch as the
+    // org (SI-436); the route makes no second write that could fail alone.
+    expect(addOrgMember).not.toHaveBeenCalled();
   });
 
   it("returns 401 without auth", async () => {

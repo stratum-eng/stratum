@@ -101,6 +101,7 @@ import {
   getOrgBySlug,
   getOrgMemberRole,
   isOrgMember,
+  listAdminOrgsForUser,
   listOrgsForUser,
 } from "../storage/orgs";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
@@ -776,7 +777,9 @@ async function loadAdminOrgs(
   userId: string,
   logger: ReturnType<typeof createLogger>,
 ): Promise<{ slug: string; name: string }[]> {
-  const orgs = await listOrgsForUser(db, logger, userId);
+  // Candidates by the org admin rule (SI-436): an owner without a member row
+  // still sees their org. holdsOrgAdmin below re-checks each one.
+  const orgs = await listAdminOrgsForUser(db, logger, userId);
   if (!orgs.success) return [];
   const admins: { slug: string; name: string }[] = [];
   for (const org of orgs.data) {

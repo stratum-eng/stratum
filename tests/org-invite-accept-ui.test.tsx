@@ -311,8 +311,11 @@ describe("Join", () => {
     const before = await (await request("GET", "/", { cookie: cookies.eve })).text();
     expect(before).toContain(`action="/orgs/acme/invites/${sent.id}/join"`);
     expect(before).toContain("Expired: ask @ari");
-    // The sender's memberships are gone, the invites never withdrawn.
+    // The sender's memberships are gone, the invites never withdrawn. They no
+    // longer own the orgs either: an owner counts as in the org with or
+    // without a member row (SI-436).
     raw.prepare("DELETE FROM org_members WHERE user_id = ?").run("usr_admin");
+    raw.prepare("UPDATE orgs SET owner_id = ? WHERE owner_id = ?").run("usr_otto", "usr_admin");
 
     const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
     expect(page).not.toContain("invited you to join");

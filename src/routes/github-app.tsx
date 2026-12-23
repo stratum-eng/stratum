@@ -72,7 +72,7 @@ import {
   readConnection,
   saveConnection,
 } from "../storage/github-user-connections";
-import { getOrg, getOrgBySlug, listOrgsForUser } from "../storage/orgs";
+import { getOrg, getOrgBySlug, listAdminOrgsForUser } from "../storage/orgs";
 import { getUser } from "../storage/users";
 import type { Env, User } from "../types";
 import {
@@ -145,7 +145,9 @@ async function adminOrgs(
   userId: string,
   logger: Logger,
 ): Promise<Array<{ id: string; slug: string }>> {
-  const orgs = await listOrgsForUser(c.env.DB, logger, userId);
+  // Candidates by the org admin rule (SI-436): an owner without a member row
+  // is still offered their org. orgAuthority below re-checks each one.
+  const orgs = await listAdminOrgsForUser(c.env.DB, logger, userId);
   if (!orgs.success) return [];
   const authority = await Promise.all(
     orgs.data.map(async (org) => ({

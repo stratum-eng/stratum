@@ -80,10 +80,15 @@ export function isOrgInviteId(id: string): boolean {
  * The rule applies to every invite, with no exception for other senders,
  * because there are none: `invited_by` is NOT NULL since migration 111, and
  * {@link createOrgInvite} is its only writer, reached only through
- * `inviteToOrg` by a caller who is an admin of that org (an `org_members`
- * row) on the API, the org's invites page and MCP. No instance-administrator,
+ * `inviteToOrg` by a caller who is an admin of that org (its owner, or an
+ * `org_members` row with role 'admin') on the API, the org's invites page and
+ * MCP. No instance-administrator,
  * API-key, SCIM, system or org-creation path sends org invites. A sender
  * demoted to member is still in the org, so their invites still admit.
+ *
+ * The org's owner (`orgs.owner_id`) counts as in the org whether or not they
+ * have a member row, as the org admin rule does (SI-433, SI-436), so the
+ * owner's invites admit and the owner can send them.
  *
  * A sender whose account is disabled (deactivated by SCIM, SI-428) keeps their
  * `org_members` row, so the rule also requires the sender's account to be
@@ -91,9 +96,12 @@ export function isOrgInviteId(id: string): boolean {
  * sender who left. Reactivating the account makes them admit again, as it
  * restores the account's other credentials (`enableUser`).
  */
-const SENDER_STILL_IN_ORG = `(EXISTS (SELECT 1 FROM org_members
+const SENDER_STILL_IN_ORG = `((EXISTS (SELECT 1 FROM org_members
             WHERE org_members.org_id = org_invites.org_id
               AND org_members.user_id = org_invites.invited_by)
+           OR EXISTS (SELECT 1 FROM orgs
+            WHERE orgs.id = org_invites.org_id
+              AND orgs.owner_id = org_invites.invited_by))
           AND NOT EXISTS (SELECT 1 FROM users
             WHERE users.id = org_invites.invited_by
               AND users.disabled_at IS NOT NULL))`;
@@ -395,7 +403,8 @@ export class OrgInviteSenderGoneError extends Error {}
  * to the same address or GitHub account is withdrawn first. Throws
  * OrgInviteLimitError at the cap and DuplicateOrgInviteError when the invitee
  * already has an open invite from this org. The sender must still be in the
- * org when the row is written, in the same write (SI-280), so an invite never
+ * org (a member, or its owner with or without a member row, SI-436) when the
+ * row is written, in the same write (SI-280), so an invite never
  * lands after its sender's removal or account deletion has withdrawn the
  * rest; otherwise it throws OrgInviteSenderGoneError.
  */
@@ -442,7 +451,8 @@ export async function createOrgInvite(
         `INSERT INTO org_invites (id, org_id, email, github_id, github_login, role, invited_by,
            created_at, expires_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?)
+          WHERE (EXISTS (SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?)
+                 OR EXISTS (SELECT 1 FROM orgs WHERE id = ? AND owner_id = ?))
             AND (SELECT COUNT(*) FROM org_invites
                   WHERE org_id = ? AND accepted_at IS NULL
                     AND ((withdrawn_at IS NULL AND expires_at > ?)
@@ -458,6 +468,8 @@ export async function createOrgInvite(
         invite.invitedBy,
         invite.createdAt,
         invite.expiresAt,
+        invite.orgId,
+        invite.invitedBy,
         invite.orgId,
         invite.invitedBy,
         invite.orgId,
@@ -477,8 +489,12 @@ export async function createOrgInvite(
     // Not written: the sender has left the org since the request checked
     // them (SI-280), or the org is at its cap.
     const sender = await db
-      .prepare("SELECT 1 AS present FROM org_members WHERE org_id = ? AND user_id = ?")
-      .bind(invite.orgId, invite.invitedBy)
+      .prepare(
+        `SELECT 1 AS present
+          WHERE EXISTS (SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?)
+             OR EXISTS (SELECT 1 FROM orgs WHERE id = ? AND owner_id = ?)`,
+      )
+      .bind(invite.orgId, invite.invitedBy, invite.orgId, invite.invitedBy)
       .first<{ present: number }>();
     if (!sender) throw new OrgInviteSenderGoneError("The sender is no longer in the org");
     throw new OrgInviteLimitError("Invite limit reached");
@@ -536,11 +552,14 @@ function sentByPredicate(invitedBy: string, opts: SentByScope): { sql: string; v
   const { orgId } = opts;
   // With `onlyIfSenderLeft`, an invite is withdrawn only once its sender is
   // no longer in its org, so a removal that was refused in the same batch
-  // leaves the sender's invites as they were.
+  // leaves the sender's invites as they were. The org's owner never leaves it
+  // (SI-436), member row or not.
   const senderLeft = opts.onlyIfSenderLeft
     ? `
           AND NOT EXISTS (SELECT 1 FROM org_members m
-                           WHERE m.org_id = org_invites.org_id AND m.user_id = org_invites.invited_by)`
+                           WHERE m.org_id = org_invites.org_id AND m.user_id = org_invites.invited_by)
+          AND NOT EXISTS (SELECT 1 FROM orgs o
+                           WHERE o.id = org_invites.org_id AND o.owner_id = org_invites.invited_by)`
     : "";
   return {
     sql: `invited_by = ?${orgId !== undefined ? " AND org_id = ?" : ""}

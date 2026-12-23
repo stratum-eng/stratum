@@ -45,12 +45,7 @@ const MAX_ORG_FORM_BODY_BYTES = 8 * 1024;
 
 /** Why `createOrgForUser` did not create the organization. */
 export type CreateOrgRefusal =
-  | "name_required"
-  | "invalid_slug"
-  | "user_namespace"
-  | "slug_taken"
-  | "create_failed"
-  | "member_failed";
+  "name_required" | "invalid_slug" | "user_namespace" | "slug_taken" | "create_failed";
 
 export type CreateOrgOutcome = { ok: true; org: Org } | { ok: false; reason: CreateOrgRefusal };
 
@@ -95,13 +90,9 @@ export async function createOrgForUser(
     logger.error("Failed to create org", orgResult.error, { name, slug });
     return { ok: false, reason: "create_failed" };
   }
+  // createOrg wrote the owner's admin membership with the org (SI-436), so a
+  // failure above left no org behind and there is no second write to fail.
   const org = orgResult.data;
-
-  const memberResult = await addOrgMember(env.DB, logger, org.id, userId, "admin");
-  if (!memberResult.success) {
-    logger.error("Failed to add org member", memberResult.error, { orgId: org.id, userId });
-    return { ok: false, reason: "member_failed" };
-  }
 
   await recordAudit(env.DB, logger, {
     action: "org.created",
@@ -123,7 +114,6 @@ const API_REFUSALS: Record<CreateOrgRefusal, { status: 400 | 500; error: string 
   user_namespace: { status: 400, error: "slug is already taken by a user namespace" },
   slug_taken: { status: 400, error: "slug is already taken" },
   create_failed: { status: 500, error: "Failed to create organization" },
-  member_failed: { status: 500, error: "Failed to add organization member" },
 };
 
 /** The Settings form's answer for each refusal, in words for a person. */
@@ -139,10 +129,6 @@ const FORM_REFUSALS: Record<CreateOrgRefusal, CreateOrgFormError> = {
   },
   slug_taken: { field: "slug", message: "That slug is already taken. Choose another." },
   create_failed: { message: "The organization could not be created. Try again." },
-  member_failed: {
-    message:
-      "The organization was created, but adding you as its admin failed. Ask your Stratum administrator to add you.",
-  },
 };
 
 /** A form post from a page, as opposed to the API's JSON body. */
