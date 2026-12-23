@@ -1,0 +1,2 @@
+### Changed
+- **Org admins can delete their organization's projects.** `DELETE /api/projects/{namespace}/{slug}` (and its form alias) now lets in the owner and admins of the organization that owns the project, with the same typed confirmation as before; the project settings page shows them the delete form. A member with write through a team gets `403`, and anyone else the same `404` as before. Agents are still refused. The `deletion.requested` audit entry records `deletedAs`: `owner` or `org_admin`.

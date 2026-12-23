@@ -156,6 +156,8 @@ const DOCS_CONFIG: CheckConfig = {
     // The commit examples' project id, cut short on the page.
     "0f1e2d3c-…": "0f1e2d3c-4b5a-4968-8776-655443322110",
     "<your-username>": "admin",
+    // The delete example's confirmation, which names the project in the URL.
+    "@namespace/slug": "@acme/billing",
   },
   routeSources: [],
   searchAllSources: true,

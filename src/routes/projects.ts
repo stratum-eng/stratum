@@ -121,6 +121,8 @@ import {
   filterReadableProjects,
   isBound,
   isDirectOwner,
+  isProjectAdmin,
+  refuseProjectAccess,
 } from "../utils/authz";
 import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
@@ -3351,10 +3353,12 @@ export const AGENT_CANNOT_DELETE_PROJECT_MESSAGE =
   "Agent credentials cannot delete projects. A signed-in owner must delete the project.";
 
 /**
- * Owner-only project deletion. Requires a confirm token that EXACTLY equals
- * `@namespace/slug` (no normalization) — this makes accidental deletion hard and
- * cross-user deletion impossible. Enqueues a durable job and best-effort drives
- * it now; the periodic sweep guarantees completion if this request dies.
+ * Project deletion, for the project's administrators: a personal project's
+ * owner, or the owner or an admin of the org that owns it (SI-427). Requires a
+ * confirm token that EXACTLY equals `@namespace/slug` (no normalization) — this
+ * makes accidental deletion hard and cross-user deletion impossible. Enqueues a
+ * durable job and best-effort drives it now; the periodic sweep guarantees
+ * completion if this request dies.
  */
 async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
   const logger = createLogger({
@@ -3385,11 +3389,19 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
   }
   const project = projectResult.data;
 
-  // Owner-only: mere write access (org member/team) is NOT enough — a 404 hides
-  // the project's existence from non-owners.
-  if (!isDirectOwner(project, credentialBindingFrom(c), userId)) {
-    return notFound("Project", `${namespace}/${slug}`);
+  // The project's administrators only (`isProjectAdmin`: its direct owner, or
+  // the owning org's owner or an admin), as for the project's other admin
+  // settings. Write access through a team is NOT enough: a writer learns they
+  // lack the role (they can see the project anyway); anyone else gets the same
+  // 404 as a missing project.
+  const binding = credentialBindingFrom(c);
+  if (!(await isProjectAdmin(c.env.DB, project, binding, userId))) {
+    const hidden = () => notFound("Project", `${namespace}/${slug}`);
+    return (await canWriteProject(c.env.DB, project, binding, userId))
+      ? refuseProjectAccess(binding, project, hidden)
+      : hidden();
   }
+  const deletedAs = isDirectOwner(project, binding, userId) ? "owner" : "org_admin";
 
   // Confirm token must EXACTLY equal "@namespace/slug".
   let confirm: unknown;
@@ -3443,7 +3455,9 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
     ...auditActor(c),
     subject: job.id,
     project,
-    detail: { kind: "project", namespace: project.namespace, slug: project.slug },
+    // `deletedAs` says whether the person deleted it as its owner or as an
+    // admin of the org that owns it.
+    detail: { kind: "project", namespace: project.namespace, slug: project.slug, deletedAs },
   });
 
   // Best-effort immediate drive; the sweep is authoritative.

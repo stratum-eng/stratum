@@ -3828,6 +3828,13 @@ app.get("/:namespace/:slug/settings", async (c) => {
   // page can write to the project, as the change page's cost figures require.
   const reviewCost = await projectReviewCostView(c.env.DB, logger, project.id, now);
 
+  // The delete form, for whoever the delete route lets in (SI-427): the
+  // project's admins, never an agent.
+  const canDelete =
+    c.get("agentId") === undefined &&
+    c.get("agentOwnerId") === undefined &&
+    (await isProjectAdmin(c.env.DB, project, credentialBindingFrom(c), userId));
+
   // Organizations this owner administers, which the project can move into (SI-254).
   const moveTargets: { slug: string; name: string }[] = [];
   if (isOwner) {
@@ -3867,6 +3874,7 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(ciMinutes !== null ? { ciMinutes } : {})}
       reviewCost={reviewCost}
       isOwner={isOwner}
+      canDelete={canDelete}
       moveTargets={moveTargets}
       {...(moveError !== undefined ? { moveError } : {})}
       canManageSecrets={showSecrets}

@@ -217,9 +217,11 @@ const MATRIX: Row[] = [
   ["POST /api/projects/:namespace/:slug/secrets",                           "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
   ["DELETE /api/projects/:namespace/:slug/secrets/:name",                   "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
   ["POST /api/projects/:namespace/:slug/secrets/:name/delete",              "admin",       ok,   ok,   403,   403,   404,     404,    403,  404,     401],
-  // Deleting and moving are for a project's direct owner; an org's project has none.
-  ["DELETE /api/projects/:namespace/:slug",                                 "nobody",      404,  404,  404,   404,   404,     404,    403,  404,     404],
-  ["POST /api/projects/:namespace/:slug/delete",                            "nobody",      404,  404,  404,   404,   404,     404,    403,  404,     404],
+  // Deleting is for the project's admins, never agents (403 for any agent): a
+  // writer is told so, anyone else gets 404. Both answer an empty body 400.
+  ["DELETE /api/projects/:namespace/:slug",                                 "admin",       ok,   ok,   403,   404,   404,     404,    403,  404,     404],
+  ["POST /api/projects/:namespace/:slug/delete",                            "admin",       ok,   ok,   403,   404,   404,     404,    403,  404,     404],
+  // Moving is for a personal project's direct owner; an org's project has none.
   ["POST /api/projects/:namespace/:slug/move",                              "nobody",      404,  404,  404,   404,   404,     404,    401,  404,     401],
   // Webhooks: writers, not agents. A member who can't write is told so; anyone else gets 404.
   ["POST /api/projects/:namespace/:slug/webhooks",                          "write",       ok,   ok,   ok,    403,   404,     404,    403,  404,     401],

@@ -313,15 +313,17 @@ paths:
     delete:
       operationId: deleteProject
       tags: [projects]
-      summary: Delete project (owner-only, cascading, async)
+      summary: Delete project (project admins, cascading, async)
       description: |
-        Owner-only. Requires a confirm token that EXACTLY equals
-        `@namespace/slug`. Enqueues a durable deletion job; a repeated request
-        while a cascade is in flight returns the same in-flight job.
-        Non-owners receive a 404 (existence is not disclosed). Agent tokens and
-        agent-bound OAuth grants are refused with a 403 (code
-        AGENT_NOT_ALLOWED), even for a project their owner owns: a signed-in
-        owner must delete the project.
+        For the project's admins: a personal project's owner, or the owner or
+        an admin of the organization that owns it. Requires a confirm token
+        that EXACTLY equals `@namespace/slug`. Enqueues a durable deletion job;
+        a repeated request while a cascade is in flight returns the same
+        in-flight job. A member of the owning organization with write who isn't
+        an admin gets a 403; anyone else receives a 404 (existence is not
+        disclosed). Agent tokens and agent-bound OAuth grants are refused with
+        a 403 (code AGENT_NOT_ALLOWED), even for a project their owner may
+        delete: a signed-in person must delete the project.
       requestBody:
         required: true
         content:
@@ -347,12 +349,13 @@ paths:
         "403":
           description: >-
             An agent credential (code AGENT_NOT_ALLOWED): agents can't delete
-            projects, and a signed-in owner must delete the project.
+            projects, and a signed-in person must delete the project. Or a
+            member of the owning organization with write who isn't an admin.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404":
-          description: Not found or not the owner
+          description: Not found, or not one of the project's admins
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

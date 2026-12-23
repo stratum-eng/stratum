@@ -62,6 +62,11 @@ interface ProjectSettingsProps {
   };
   isOwner: boolean;
   /**
+   * May delete the project (SI-427): its owner, or the owner or an admin of
+   * the org that owns it, as the delete route allows. Absent: the owner only.
+   */
+  canDelete?: boolean;
+  /**
    * Organizations the owner is an admin of, which a personal project can move
    * into (SI-254). Absent or empty: the card is left out.
    */
@@ -544,6 +549,7 @@ export function moveErrorMessage(code: string | undefined): string | undefined {
 export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   project,
   isOwner,
+  canDelete = isOwner,
   moveTargets,
   moveError,
   repoSize,
@@ -1139,7 +1145,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
         </div>
       )}
 
-      {isOwner && (
+      {canDelete && (
         <div class="card danger-zone">
           <h3 class="settings-card-title">Danger zone</h3>
           <p>

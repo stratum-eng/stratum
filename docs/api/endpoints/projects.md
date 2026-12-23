@@ -49,16 +49,18 @@ API token is refused. Text over 64 KB is refused with `413`. The CLI's
 `DELETE /api/projects/{namespace}/{slug}`
 
 Permanently deletes a project and **all** associated data (repo + workspace
-forks, changes, issues, events, metrics, webhooks). **Owner-only.** The request
-body must confirm the exact path:
+forks, changes, issues, events, metrics, webhooks). **Project admins only:**
+a personal project's owner, or, for an organization's project, the
+organization's owner or one of its admins. A member with write through a team
+can't. The request body must confirm the exact path:
 
 ```json
 { "confirm": "@namespace/slug" }
 ```
 
 Agent tokens, and OAuth grants bound to an agent, can't delete a project, even
-one their owner owns: the project's owner must delete it while signed in. An
-agent gets `403` before anything else is checked:
+one their owner may delete: a person must delete it while signed in. An agent
+gets `403` before anything else is checked:
 
 ```json
 { "error": "Agent credentials cannot delete projects. A signed-in owner must delete the project.", "code": "AGENT_NOT_ALLOWED" }
@@ -66,7 +68,12 @@ agent gets `403` before anything else is checked:
 
 Returns `202 Accepted` with `{ "status": "deleting", "jobId": "del_…" }` — the
 cascade runs asynchronously and is idempotent/resumable. A mismatched `confirm`
-returns `400`; a non-owner returns `404`.
+returns `400`. A member of the owning organization with write who isn't an
+admin gets `403`; anyone else who can't delete it gets `404`, the same as a
+missing project. The deletion's `deletion.requested` audit entry records who
+asked, and its `deletedAs` says whether as the project's owner (`owner`) or as
+an admin of the organization that owns it (`org_admin`). The project settings
+page shows the delete form to the same people.
 
 ## Move a project into an organization
 `POST /api/projects/{namespace}/{slug}/move`
