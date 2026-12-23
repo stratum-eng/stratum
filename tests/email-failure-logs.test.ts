@@ -90,6 +90,24 @@ describe("safeErrorMessage with a value that can't be read", () => {
     });
     expect(errorKind(badCode)).toEqual({ errorName: "Error" });
   });
+
+  it("gives a fixed name and placeholder for a revoked proxy, whose every read throws (SI-426)", () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(() => proxy instanceof Error).toThrow();
+    expect(errorKind(proxy)).toEqual({ errorName: "Error" });
+    expect(errorLogFields(proxy)).toEqual({
+      errorName: "Error",
+      errorMessage: "(message could not be read)",
+    });
+
+    const trapped = new Proxy(new Error("x"), {
+      getPrototypeOf() {
+        throw new Error("no");
+      },
+    });
+    expect(errorKind(trapped)).toEqual({ errorName: "Error" });
+  });
 });
 
 describe("errorKind", () => {

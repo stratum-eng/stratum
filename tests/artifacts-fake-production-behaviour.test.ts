@@ -515,3 +515,37 @@ describe("the Artifacts fake follows production where the simulator differs (SI-
     });
   });
 });
+
+describe("listRefs orders names by their UTF-8 bytes, as production documents (SI-426)", () => {
+  it("puts a name with a character outside the Basic Multilingual Plane after U+FF21, and pages in that order", async () => {
+    const artifacts = makeFakeArtifacts(() => undefined);
+    await artifacts.binding.create("utf8-order");
+    const remote = artifacts.repos.get("utf8-order") as FakeGitRemote;
+    const { fs, dir } = remote.repo;
+    const tip = await commitFiles(remote, { "README.md": "x\n" }, "c1", 1_700_000_001);
+    // U+FF21 is EF BC A1 in UTF-8 and U+1F600 is F0 9F 98 80, so UTF-8 puts
+    // the fullwidth A first; JavaScript's `<` (UTF-16: FF21 against D83D)
+    // would put the emoji first.
+    const fullwidth = "refs/heads/\uFF21";
+    const emoji = "refs/heads/\u{1F600}";
+    await git.writeRef({ fs, dir, ref: fullwidth, value: tip });
+    await git.writeRef({ fs, dir, ref: emoji, value: tip });
+    expect(emoji < fullwidth).toBe(true);
+
+    const handle = (await artifacts.binding.get("utf8-order")) as FakeArtifactsRepo;
+    const all = await handle.listRefs?.({ prefix: "refs/heads/" });
+    expect(all?.refs.map((ref) => ref.name)).toEqual(["refs/heads/main", fullwidth, emoji]);
+
+    // The cursor compares the same way: the page after the fullwidth A holds
+    // the emoji, not nothing.
+    const first = await handle.listRefs?.({ prefix: "refs/heads/", limit: 2 });
+    expect(first?.refs.map((ref) => ref.name)).toEqual(["refs/heads/main", fullwidth]);
+    const second = await handle.listRefs?.({
+      prefix: "refs/heads/",
+      limit: 2,
+      cursor: first?.cursor ?? undefined,
+    });
+    expect(second?.refs.map((ref) => ref.name)).toEqual([emoji]);
+    expect(second?.cursor).toBeUndefined();
+  });
+});

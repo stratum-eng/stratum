@@ -413,6 +413,11 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `ARTIFACTS_ERROR` — `502` from creating a workspace, or from a commit, when
   the workspace's repository could not be created, cloned or pushed to. The
   request was well formed; send it again.
+- `ARTIFACTS_TREE_TOO_LARGE` — `413` from listing a project's files
+  (`GET /api/projects/{namespace}/{slug}/files`): the repository has more than
+  200,000 files and folders, or more than 500 folders where it has to be read
+  folder by folder, so it cannot be listed at once. Read files by path
+  instead.
 - `WORKSPACE_HAS_OPEN_CHANGE` — `409` from a workspace delete while a change
   from the workspace is not merged, rejected or reverted. `changeId` names it.
   Nothing was deleted.
@@ -543,6 +548,45 @@ other than `CONTRIBUTOR_AGREEMENT_REQUIRED` is also stored on the change as
   (`SUBMODULES_UNSUPPORTED` likewise, for a submodule)
 - `PR_CONFLICTS` / `PR_UNRELATED_HISTORY` / `PR_EMPTY` — `422`; the pull request
   cannot be joined to the default branch, or adds nothing to it
+- `PR_HEAD_UNAVAILABLE` — `409`; GitHub has no `refs/pull/{number}/head` for
+  the pull request, so its commits could not be fetched. Nothing was imported.
+  Look at the pull request on GitHub and try again
+- `GITHUB_APP_KEY_INVALID` — `500`; the instance's GitHub App private key could
+  not be used, so no App token could be made for the mirror repository. An
+  operator replaces the key; retrying does not help until then
+
+### GitHub pull requests
+
+`POST /api/changes/{id}/github-pr` (promote a change) and
+`POST /api/changes/{id}/github-pr/ready` (mark its pull request ready for
+review) answer these when no GitHub credential may act on the project's
+repository:
+
+- `GITHUB_NOT_CONFIGURED` — `400`; the GitHub App cannot be used for the
+  repository and the instance has no GitHub token either. An operator sets up
+  the GitHub App
+- `GITHUB_NOT_AUTHORIZED` — `403`; the GitHub App cannot be used for the
+  repository, and the instance's GitHub token is not allowed to act for this
+  project's owner on it. Install the Stratum GitHub App on the repository and
+  link it to the project's owner
+- `GITHUB_REPO_NOT_CANONICAL` — `409`; the GitHub repository is already
+  connected to another Stratum project, and only that project may write to it
+
+`GET /api/changes/{id}/pr-feedback` (see the
+[endpoint](/reference/endpoints/#review-feedback-on-the-pull-request)) answers
+these as well as `NOT_PROMOTED`, `GITHUB_APP_PERMISSION_DENIED` (the App lacks
+**Pull requests: read**) and `GITHUB_ERROR`:
+
+- `GITHUB_NOT_CONNECTED` — `409`; the project has no linked GitHub repository,
+  or the Stratum GitHub App cannot read it for the project's owner. Install the
+  App on the repository and link it to the project's owner, then try again
+- `PR_NOT_ON_LINKED_REPO` — `409`; the change's pull request is on a repository
+  the project is no longer linked to. Promote the change again to open one on
+  the linked repository
+- `PR_NOT_FOUND` — `404`; GitHub no longer has the change's pull request. It may
+  have been deleted; promote the change again
+- `GITHUB_RATE_LIMITED` — `503`; GitHub is rate limiting Stratum. Try again in a
+  few minutes
 
 ### Break-glass resync
 
@@ -607,6 +651,11 @@ knows them:
 - `LOG_NOT_AVAILABLE` / `LOG_NOT_FOUND` — `404`, on
   `GET /api/deployments/{id}/log`; the deployment is not a pipeline deployment,
   or no step log has been stored for it yet
+- `DEPLOY_SECRET_KEY_MISSING` — `500`, on
+  `PUT /api/projects/{namespace}/{slug}/secrets/{name}` and its JSON
+  `POST .../secrets` alias; the instance has no key to encrypt deploy secrets
+  with, so none can be stored. The message is the fixed `Internal error`. An
+  operator configures the key
 
 ### Manual conflict resolution
 
@@ -621,6 +670,8 @@ and reports them with its own codes:
   built
 - `INVALID_INPUT` — `400`/`422`; the resolution body is malformed, names an
   unknown strategy, or carries a file over the 10 MB per-file cap
+- `FS_ERROR` — `500`; the files of the clone the resolution is made in could not
+  be listed or written. Nothing is pushed; retry
 - `AUTH_ERROR` — `401`; the project repository refused the resolution's push
   for its credentials (an expired access token, or one without write
   permission). Nothing is committed. The rejected credential is the instance's
@@ -642,8 +693,9 @@ specific endpoint — the coded errors above are the ones worth branching on:
   upstream call failed. `GITHUB_ERROR` is `503` where GitHub could not be asked
   at all, and `GIT_PROTOCOL` is `400` for a malformed git request
 - `INTERNAL_ERROR` — `500`; the server failed
-- `DATABASE_ERROR` / `STORAGE_ERROR` / `CONFIGURATION_ERROR` — `500`; the server
-  failed, and the code names the part that did. The message is the fixed
+- `DATABASE_ERROR` / `STORAGE_ERROR` / `CONFIGURATION_ERROR` / `PARSE_ERROR` —
+  `500`; the server failed, and the code names the part that did
+  (`PARSE_ERROR`: a stored record could not be read). The message is the fixed
   `Internal error`, as for any `500`
 
 Separately, an **import job** records a failure *category* on the job row —
