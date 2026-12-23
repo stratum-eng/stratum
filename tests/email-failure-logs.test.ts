@@ -66,6 +66,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("safeErrorMessage with a value that can't be read", () => {
+  it("gives a placeholder instead of throwing", () => {
+    const hostile = {
+      toString() {
+        throw new Error("no");
+      },
+    };
+    const withGetter = new Error("x");
+    Object.defineProperty(withGetter, "message", {
+      get() {
+        throw new Error("no");
+      },
+    });
+    expect(safeErrorMessage(hostile)).toBe("(message could not be read)");
+    expect(safeErrorMessage(withGetter)).toBe("(message could not be read)");
+    expect(errorLogFields(hostile).errorMessage).toBe("(message could not be read)");
+    const badCode = new Error("x");
+    Object.defineProperty(badCode, "code", {
+      get() {
+        throw new Error("no");
+      },
+    });
+    expect(errorKind(badCode)).toEqual({ errorName: "Error" });
+  });
+});
+
 describe("errorKind", () => {
   it("drops a code or name shaped like a hash, key or token", () => {
     const withCode = (code: string, name = "Error") =>

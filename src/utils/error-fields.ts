@@ -50,12 +50,32 @@ function loggableIdentifier(text: string): boolean {
 /** The name and code of a thrown value, never its message. */
 export function errorKind(error: unknown): ErrorKind {
   if (!(error instanceof Error)) return { errorName: typeof error };
-  const errorName = loggableIdentifier(error.name) ? error.name : "Error";
-  const code = (error as { code?: unknown }).code;
-  const text = typeof code === "string" || typeof code === "number" ? String(code) : undefined;
-  return text !== undefined && loggableIdentifier(text)
-    ? { errorName, errorCode: text }
-    : { errorName };
+  try {
+    const name = error.name;
+    const errorName = typeof name === "string" && loggableIdentifier(name) ? name : "Error";
+    const code = (error as { code?: unknown }).code;
+    const text = typeof code === "string" || typeof code === "number" ? String(code) : undefined;
+    return text !== undefined && loggableIdentifier(text)
+      ? { errorName, errorCode: text }
+      : { errorName };
+  } catch {
+    // A getter on `name` or `code` threw: logging the failure must not fail.
+    return { errorName: "Error" };
+  }
+}
+
+/**
+ * The text of a thrown value. Reading it can itself throw (a getter on
+ * `message`, or a value whose `toString` throws), and logging a failure must
+ * not fail again, so that case gives a fixed placeholder.
+ */
+function messageOf(error: unknown): string {
+  try {
+    const text = error instanceof Error ? error.message : String(error);
+    return typeof text === "string" ? text : "(no message)";
+  } catch {
+    return "(message could not be read)";
+  }
 }
 
 /**
@@ -64,7 +84,7 @@ export function errorKind(error: unknown): ErrorKind {
  */
 export function safeErrorMessage(error: unknown): string {
   // Cut before the patterns run, so a huge message costs nothing to scrub.
-  const raw = (error instanceof Error ? error.message : String(error)).slice(0, 4000);
+  const raw = messageOf(error).slice(0, 4000);
   const cleaned = redactSecretLike(
     raw
       // URL userinfo first, so `https://user:pass@host` loses the pair
