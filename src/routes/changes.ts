@@ -628,10 +628,7 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
     workspace?: unknown;
     title?: unknown;
     description?: unknown;
-  }>(c, MAX_CHANGE_CREATE_BODY_BYTES, logger).catch(
-    () =>
-      ({ workspace: undefined }) as { workspace?: unknown; title?: unknown; description?: unknown },
-  );
+  }>(c, MAX_CHANGE_CREATE_BODY_BYTES, logger, { requireObject: true });
   if (body instanceof Response) return body;
   if (typeof body.workspace !== "string" || !body.workspace.trim()) {
     return badRequest("workspace is required");
@@ -1734,7 +1731,8 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
     c,
     MAX_MERGE_BATCH_BODY_BYTES,
     logger,
-  ).catch(() => ({ changeIds: undefined, force: undefined }));
+    { requireObject: true },
+  );
   if (body instanceof Response) return body;
   if (!Array.isArray(body.changeIds) || body.changeIds.length === 0) {
     return badRequest("changeIds (non-empty array) is required");
@@ -2281,11 +2279,13 @@ app.post("/changes/:id/import", async (c) => {
     agreementConfirmed = form.agreementConfirmed !== undefined;
     if (typeof form.headSha === "string" && form.headSha !== "") expectedHeadSha = form.headSha;
   } else {
+    // No body at all is allowed: both fields are optional.
     const body = await readJsonWithLimit<{ agreementConfirmed?: unknown; headSha?: unknown }>(
       c,
       MAX_CHANGE_CREATE_BODY_BYTES,
       logger,
-    ).catch(() => ({}) as { agreementConfirmed?: unknown; headSha?: unknown });
+      { allowEmpty: true, requireObject: true },
+    );
     if (body instanceof Response) return body;
     agreementConfirmed = body.agreementConfirmed === true;
     if (typeof body.headSha === "string" && body.headSha !== "") expectedHeadSha = body.headSha;
@@ -2369,7 +2369,8 @@ app.patch("/changes/:id", async (c) => {
     c,
     MAX_CHANGE_CREATE_BODY_BYTES,
     logger,
-  ).catch(() => ({}) as { title?: unknown; description?: unknown });
+    { requireObject: true },
+  );
   if (body instanceof Response) return body;
   const text = parseChangeText(body);
   if (!text.success) return badRequest(text.error);
@@ -3452,11 +3453,13 @@ async function promoteToGitHub(
   }
   const repo = { owner: parsedRepo.info.owner, repo: parsedRepo.info.repo };
 
+  // No body at all is allowed: every field is optional.
   const body = await readJsonWithLimit<{ title?: string; body?: string; draft?: boolean }>(
     c,
     MAX_GITHUB_PR_BODY_BYTES,
     logger,
-  ).catch(() => ({}) as { title?: string; body?: string; draft?: boolean });
+    { allowEmpty: true, requireObject: true },
+  );
   if (body instanceof Response) return body;
 
   // Opening a pull request and asking people to review it are two decisions,

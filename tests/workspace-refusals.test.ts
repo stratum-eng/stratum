@@ -1184,10 +1184,17 @@ describe("POST /:namespace/:slug/workspaces", () => {
     expect(forkedNames.size).toBe(0);
   });
 
-  it("names the workspace itself when the body cannot be read", async () => {
-    const res = await call("/api/workspaces/@owner/mine/workspaces", { rawBody: "{not json" });
+  it("names the workspace itself when there is no body", async () => {
+    const res = await call("/api/workspaces/@owner/mine/workspaces", { rawBody: "" });
     expect(res.status).toBe(201);
     expect(((await res.json()) as { workspace: string }).workspace).toMatch(/^ws-\d+$/);
+  });
+
+  it("refuses a body that is not JSON with a 400 INVALID_BODY, forking nothing (SI-414)", async () => {
+    const res = await call("/api/workspaces/@owner/mine/workspaces", { rawBody: "{not json" });
+    expect(res.status).toBe(400);
+    expect((await errorOf(res)).code).toBe("INVALID_BODY");
+    expect(forkedNames.size).toBe(0);
   });
 
   it("refuses a body over its size limit", async () => {

@@ -3917,6 +3917,14 @@ paths:
                         description: >
                           `inline` means the evaluation has already run and
                           `change` carries its verdict.
+        "400":
+          description: >
+            The JSON body is not valid JSON, or is not an object
+            (`INVALID_BODY`). An empty body is accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

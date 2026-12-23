@@ -285,9 +285,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
       requireContributorAgreement?: unknown;
       autoImportDependencyUpdates?: unknown;
     }
-    const parsed = await readJsonWithLimit<MirrorBody>(c, MAX_MIRROR_BODY_BYTES, logger).catch(
-      () => ({}) as MirrorBody,
-    );
+    const parsed = await readJsonWithLimit<MirrorBody>(c, MAX_MIRROR_BODY_BYTES, logger);
     if (parsed instanceof Response) return parsed;
     // `null`, an array or a bare string parse without throwing. Reading
     // `.repo` off `null` would be a 500 for input that is only malformed; an

@@ -223,9 +223,9 @@ app.post("/changes/:id/comments", async (c) => {
   };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_COMMENT_BODY_BYTES, logger).catch(
-      () => ({}),
-    );
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_COMMENT_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {
@@ -407,9 +407,9 @@ app.post("/changes/:id/reviews", async (c) => {
   let body: { verdict?: unknown; comment?: unknown };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_REVIEW_BODY_BYTES, logger).catch(
-      () => ({}),
-    );
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_REVIEW_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {
@@ -643,9 +643,7 @@ app.post("/changes/:id/review-findings/:findingKey/feedback", async (c) => {
   const contentType = c.req.header("content-type") ?? "";
   const isJson = contentType.includes("application/json");
   if (isJson) {
-    const parsed = await readJsonWithLimit<unknown>(c, MAX_FEEDBACK_BODY_BYTES, logger).catch(
-      () => ({}),
-    );
+    const parsed = await readJsonWithLimit<unknown>(c, MAX_FEEDBACK_BODY_BYTES, logger);
     if (parsed instanceof Response) return parsed;
     // `null`, an array or a bare value is not a request: read it as no fields.
     body =

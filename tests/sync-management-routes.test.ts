@@ -902,7 +902,7 @@ describe("POST /api/projects/conflicts/:id/resolve", () => {
   });
 
   it.each([
-    ["a body that is not JSON", undefined, "{oops", "Invalid strategy"],
+    ["a body that is not JSON", undefined, "{oops", "not valid JSON"],
     [
       "manual with no resolutions array",
       { strategy: "manual", resolutions: "x" },

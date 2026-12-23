@@ -174,11 +174,13 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
     return c.json({ error: "Project is being deleted", code: "TARGET_DELETING" }, 409);
   }
 
+  // No body at all is allowed: the name is optional.
   const body = await readJsonWithLimit<{ name?: unknown }>(
     c,
     MAX_CREATE_WORKSPACE_BODY_BYTES,
     logger,
-  ).catch(() => ({ name: undefined }));
+    { allowEmpty: true, requireObject: true },
+  );
   if (body instanceof Response) return body;
   const workspaceName = isValidSlug(body.name) ? body.name : `ws-${Date.now()}`;
 
@@ -461,12 +463,14 @@ app.post("/:namespace/:slug/workspaces/:name/remote-credential", async (c) => {
   const { namespace, slug, name: workspaceName } = c.req.param();
   if (!isValidSlug(workspaceName)) return badRequest("invalid workspace name");
 
-  // An empty or unparseable body means "the default lifetime".
+  // An empty body, or JSON `null`, means "the default lifetime". A body that
+  // is not JSON is a 400.
   const body = await readJsonWithLimit<{ expiresInMinutes?: unknown } | null>(
     c,
     MAX_REMOTE_CREDENTIAL_BODY_BYTES,
     logger,
-  ).catch(() => null);
+    { allowEmpty: true },
+  );
   if (body instanceof Response) return body;
   const requested = body !== null && typeof body === "object" ? body.expiresInMinutes : undefined;
   const ttl = requested ?? DEFAULT_WORKSPACE_GIT_TTL_MINUTES;
@@ -1181,7 +1185,7 @@ app.post("/:name/commit-parts", async (c) => {
     part?: unknown;
     data?: unknown;
     sha256?: unknown;
-  }>(c, MAX_PART_BODY_BYTES, logger);
+  }>(c, MAX_PART_BODY_BYTES, logger, { requireObject: true });
   if (body instanceof Response) return body;
   if (!isValidUuid(body.projectId)) return badRequest("projectId must be a UUID");
   if (body.upload !== undefined && !isUploadId(body.upload)) {
@@ -1428,7 +1432,7 @@ app.post("/:name/commit", async (c) => {
     ref?: unknown;
     message?: unknown;
     projectId?: unknown;
-  }>(c, MAX_COMMIT_BODY_BYTES, logger);
+  }>(c, MAX_COMMIT_BODY_BYTES, logger, { requireObject: true });
   if (body instanceof Response) return body;
   // SI-110: `delete` (paths), `rename` (old path → new path), `patch`
   // (path → unified diff) and `mode` (path → "100644" or "100755") sit beside

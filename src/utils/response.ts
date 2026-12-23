@@ -93,6 +93,18 @@ export function payloadTooLarge(message: string): Response {
 }
 
 /**
+ * A `400` for a request body that is empty, is not valid JSON, or is not the
+ * JSON object the route reads, with the code `INVALID_BODY` so a client can
+ * tell "fix how you send the body" from a field the route refused. The message
+ * must be written here, never taken from the body or a parser's error, which
+ * quotes it.
+ */
+export function invalidBody(message: string): Response {
+  const body: ApiError = { error: message, code: "INVALID_BODY" };
+  return Response.json(body, { status: 400 });
+}
+
+/**
  * Creates an error response from an AppError, including the error code.
  */
 export function appError(error: AppError): Response {

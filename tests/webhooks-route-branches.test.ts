@@ -237,12 +237,12 @@ describe("project access refusals, on every webhook route", () => {
 describe("POST /webhooks — create", () => {
   const PATH = "/@alice/api/webhooks";
 
-  it("treats malformed JSON as an empty body and refuses the missing URL", async () => {
+  it("answers malformed JSON with a 400 INVALID_BODY (SI-414)", async () => {
     const res = await send(PATH, { method: "POST", headers: JSON_HEADERS, body: "{not json" });
 
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toMatch(/string/i);
+    const body = (await res.json()) as { error: string; code?: string };
+    expect(body.code).toBe("INVALID_BODY");
     expect(createWebhook).not.toHaveBeenCalled();
   });
 

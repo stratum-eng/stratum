@@ -546,6 +546,7 @@ app.post("/", async (c) => {
     c,
     MAX_BULK_IMPORT_BODY_BYTES,
     logger,
+    { requireObject: true },
   );
   if (body instanceof Response) return body;
 

@@ -56,7 +56,7 @@ app.post("/", async (c) => {
     model?: unknown;
     description?: unknown;
     promptHash?: unknown;
-  }>(c, MAX_AGENT_BODY_BYTES, logger);
+  }>(c, MAX_AGENT_BODY_BYTES, logger, { requireObject: true });
   if (body instanceof Response) return body;
   if (typeof body.name !== "string" || !body.name.trim()) {
     logger.warn("Missing or invalid agent name");

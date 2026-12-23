@@ -143,10 +143,10 @@ async function readScimBody(
 ): Promise<Record<string, unknown> | Response> {
   const body = await readJsonWithLimit<unknown>(c, MAX_SCIM_BODY_BYTES, logger).catch(() => null);
   if (body instanceof Response) {
-    // readJsonWithLimit's 413 is the repo's plain {error, code} shape; this
-    // surface answers in the SCIM Error schema.
+    // readJsonWithLimit's 413 and 400 are the repo's plain {error, code}
+    // shape; this surface answers in the SCIM Error schema.
     if (body.status === 413) return scimError(413, "Request body too large");
-    return body;
+    return scimError(400, "Request body must be a JSON object", "invalidSyntax");
   }
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     return scimError(400, "Request body must be a JSON object", "invalidSyntax");

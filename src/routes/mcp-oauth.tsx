@@ -308,8 +308,18 @@ app.post("/oauth/register", async (c) => {
   const limited = await registrationRateLimit(c, logger);
   if (limited !== null) return limited;
 
-  const raw = await readJsonWithLimit<RegistrationBody>(c, MAX_OAUTH_BODY_BYTES, logger);
-  if (raw instanceof Response) return raw;
+  const raw = await readJsonWithLimit<RegistrationBody>(c, MAX_OAUTH_BODY_BYTES, logger, {
+    requireObject: true,
+  });
+  if (raw instanceof Response) {
+    // An empty, malformed or non-object body: answered in the OAuth error
+    // shape (RFC 7591 section 3.2.2) a registering client parses. The 413
+    // keeps the read's own answer.
+    if (raw.status === 400) {
+      return oauthError("invalid_client_metadata", "The request body must be a JSON object");
+    }
+    return raw;
+  }
   const redirectUris = Array.isArray(raw.redirect_uris) ? raw.redirect_uris : [];
   if (redirectUris.some((uri) => typeof uri !== "string")) {
     return oauthError("invalid_redirect_uri", "redirect_uris must be an array of strings");

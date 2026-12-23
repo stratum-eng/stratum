@@ -203,7 +203,9 @@ app.post("/", async (c) => {
   };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_PROJECT_CREATE_BODY_BYTES, logger);
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_PROJECT_CREATE_BODY_BYTES, logger, {
+      requireObject: true,
+    });
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {
@@ -870,6 +872,7 @@ app.post(
             c,
             MAX_PROJECT_IMPORT_BODY_BYTES,
             logger,
+            { requireObject: true },
           );
           if (parsed instanceof Response) return parsed;
           body = parsed;
@@ -2102,9 +2105,7 @@ app.post("/:namespace/:slug/branches", async (c) => {
   }
 
   type BranchCreateBody = { name?: unknown; startPoint?: unknown };
-  const parsed = await readJsonWithLimit<BranchCreateBody>(c, MAX_BRANCH_BODY_BYTES, logger).catch(
-    (): BranchCreateBody => ({}),
-  );
+  const parsed = await readJsonWithLimit<BranchCreateBody>(c, MAX_BRANCH_BODY_BYTES, logger);
   if (parsed instanceof Response) return parsed;
   // `readJsonWithLimit` returns whatever JSON.parse produced, so a literal
   // `null` body throws nothing and arrives here — destructuring it is a
@@ -3396,7 +3397,8 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
       c,
       MAX_PROJECT_DELETE_BODY_BYTES,
       logger,
-    ).catch(() => ({}) as { confirm?: unknown });
+      { requireObject: true },
+    );
     if (body instanceof Response) return body;
     confirm = body.confirm;
   } else {
@@ -3496,7 +3498,8 @@ app.post("/:namespace/:slug/move", async (c) => {
       c,
       MAX_PROJECT_DELETE_BODY_BYTES,
       logger,
-    ).catch(() => ({}) as { org?: unknown; confirm?: unknown });
+      { requireObject: true },
+    );
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {

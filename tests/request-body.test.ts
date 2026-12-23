@@ -142,11 +142,20 @@ describe("readJsonWithLimit", () => {
     expect((result as Response).status).toBe(413);
   });
 
-  it("still throws on malformed JSON within the cap, matching plain c.req.json() — callers that .catch() it keep that fallback", async () => {
+  it("answers malformed JSON within the cap with a 400 INVALID_BODY, not a throw (SI-414)", async () => {
     const bytes = enc("{not valid json");
     const req = requestWithStream([bytes], { contentLength: bytes.byteLength });
 
-    await expect(readJsonWithLimit(ctxFor(req), 1024)).rejects.toThrow();
+    const result = await readJsonWithLimit(ctxFor(req), 1024);
+
+    expect(result).toBeInstanceOf(Response);
+    const res = result as Response;
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; code: string };
+    expect(body.code).toBe("INVALID_BODY");
+    // The message is fixed: it never quotes the body, as a parser's error does.
+    expect(body.error).toBe("The request body is not valid JSON");
+    expect(body.error).not.toContain("not valid json");
   });
 
   it("parses normally when there is no body-size concern at all", async () => {
