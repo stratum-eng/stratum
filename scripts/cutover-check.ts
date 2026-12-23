@@ -474,6 +474,8 @@ export interface CheckDeps {
   listWorkflowFiles: () => string[];
   token?: string;
   changeId?: string;
+  /** The clock, in milliseconds since the epoch; `Date.now` when absent. */
+  now?: () => number;
 }
 
 export interface Reply {
@@ -1037,11 +1039,12 @@ async function checkPhaseBoxes(ctx: Context): Promise<void> {
   emit("by hand", "Own Cloudflare account", "Stratum runs on it (SI-170)", BEFORE);
   emit(
     "by hand",
-    "Backup and restore drill",
-    "pinned backup project and a passed restore drill (SI-165)",
+    "Pinned backup project",
+    `${PRODUCTION_PROJECT} is in production's BACKUP_PINNED_PROJECTS (SI-165)`,
     BEFORE,
   );
-  emit("by hand", "Break-glass rehearsal", "a row in its rehearsal log (SI-164)", BEFORE);
+  await checkRestoreDrill(ctx);
+  checkBreakGlassRehearsal(ctx);
   emit("by hand", "Release pipeline", "runs on Stratum (SI-166)", BEFORE);
   emit(
     "by hand",
@@ -1049,11 +1052,190 @@ async function checkPhaseBoxes(ctx: Context): Promise<void> {
     "reach Stratum as mirror pull requests (SI-120); decide the auto-import setting at step 6",
     BEFORE,
   );
-  emit(
-    "by hand",
-    "Second maintainer",
-    "someone other than the author can approve step 7's change",
-    "Who must be present",
+  await checkSecondMaintainer(ctx);
+}
+
+/** How recent the restore drill's last pass must be for the box (SI-445). */
+export const RESTORE_DRILL_MAX_AGE_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The restore drill box (SI-165, SI-445): a drill whose status is `passed`
+ * in the last `RESTORE_DRILL_MAX_AGE_DAYS` days, read from the instance's
+ * `GET /api/admin/restore/drill` (instance admins only). The weekly drill runs
+ * on staging only, so production answers `runsHere: false` with no passes:
+ * that is for a person, read in the dry run's preflight, never a pass or a
+ * fail. In a dry run the box is production's, so the line is a pass or by
+ * hand, never a fail, like the deploy box.
+ */
+async function checkRestoreDrill(ctx: Context): Promise<void> {
+  const check = "Restore drill";
+  const box = `a restore drill passed in the last ${RESTORE_DRILL_MAX_AGE_DAYS} days (SI-165)`;
+  const reply = await stratumGet(ctx.deps, ctx.target, "/api/admin/restore/drill");
+  const drill = asObject(field(reply.body, "drill"));
+  if (reply.status !== 200 || !drill) {
+    ctx.emit(
+      "by hand",
+      check,
+      `${describeFailure(reply, "the restore drill's passes")}; check ${box}`,
+      BEFORE,
+    );
+    return;
+  }
+  const passes = asArray(drill.passes);
+  if (drill.runsHere === false && passes.length === 0) {
+    ctx.emit(
+      "by hand",
+      check,
+      `drills run on staging only, and ${ctx.target.stratumUrl} keeps none; the dry run's preflight reads staging's. Check ${box}`,
+      BEFORE,
+    );
+    return;
+  }
+  const now = (ctx.deps.now ?? Date.now)();
+  // Newest first, as the route keeps them; sorted anyway, by time.
+  const passed = passes
+    .filter((pass) => field(pass, "status") === "passed")
+    .map((pass) => ({ pass, time: Date.parse(asString(field(pass, "date")) ?? "") }))
+    .filter((entry) => !Number.isNaN(entry.time))
+    .sort((a, b) => b.time - a.time)[0];
+  const fresh =
+    passed !== undefined &&
+    now - passed.time <= RESTORE_DRILL_MAX_AGE_DAYS * DAY_MS &&
+    passed.time <= now + DAY_MS;
+  if (passed !== undefined && fresh) {
+    const verified = asArray(field(passed.pass, "repos")).filter(
+      (repo) => field(repo, "outcome") === "verified",
+    ).length;
+    ctx.emit(
+      "pass",
+      check,
+      `passed on ${new Date(passed.time).toISOString().slice(0, 10)} (${verified} ${verified === 1 ? "repository" : "repositories"} restored and verified)`,
+      BEFORE,
+    );
+    return;
+  }
+  const last = passed ? new Date(passed.time).toISOString().slice(0, 10) : "none";
+  ctx.emit(
+    ctx.target.production ? "fail" : "by hand",
+    check,
+    `no drill passed in the last ${RESTORE_DRILL_MAX_AGE_DAYS} days; last pass ${last}${ctx.target.production ? "" : `. The box counts staging's drill, so tick it once one passes`}`,
+    BEFORE,
+  );
+}
+
+export const BREAK_GLASS_RUNBOOK = "docs/runbooks/break-glass-self-hosting.md";
+/** The runbook's line until its first rehearsal is logged. */
+const NOT_YET_REHEARSED_RE = /status:\s*not yet rehearsed/i;
+
+/**
+ * The break-glass rehearsal box (SI-164, SI-445), from this checkout's
+ * runbook: its rehearsal log has a row and its "not yet rehearsed" status
+ * line is gone. In a dry run a pass or by hand, never a fail.
+ */
+function checkBreakGlassRehearsal(ctx: Context): void {
+  const check = "Break-glass rehearsal";
+  const miss = ctx.target.production ? "fail" : "by hand";
+  const runbook = ctx.deps.readWorkingFile(BREAK_GLASS_RUNBOOK);
+  if (runbook === undefined) {
+    ctx.emit(miss, check, `this checkout has no ${BREAK_GLASS_RUNBOOK}`, BEFORE);
+    return;
+  }
+  const rows = markdownTableRows(runbook, "Rehearsal log").filter((row) =>
+    Object.values(row).some((cell) => cell !== ""),
+  );
+  if (rows.length === 0) {
+    ctx.emit(miss, check, `no row in its rehearsal log in ${BREAK_GLASS_RUNBOOK} (SI-164)`, BEFORE);
+    return;
+  }
+  if (NOT_YET_REHEARSED_RE.test(runbook)) {
+    ctx.emit(
+      miss,
+      check,
+      `${BREAK_GLASS_RUNBOOK} has a rehearsal row but still says it is not yet rehearsed: take that status line out`,
+      BEFORE,
+    );
+    return;
+  }
+  const last = rows[rows.length - 1] as Record<string, string>;
+  const result = last.Result ? `, ${clip(last.Result, 60)}` : "";
+  ctx.emit(
+    "pass",
+    check,
+    `${rows.length} ${rows.length === 1 ? "row" : "rows"} in its rehearsal log, the last on ${clip(last.Date ?? "?", 40)}${result}`,
+    BEFORE,
+  );
+}
+
+/**
+ * The second maintainer (SI-445): someone other than the token's own user,
+ * a person and not an agent, with write access to the project or more, who
+ * meets the org's sign-in rules for the change page today (a second factor
+ * where the org requires one, single sign-on where it requires that), so they
+ * can approve step 7's change. Read from `GET .../approvers`, which only the
+ * project's admins can call. The org's IP allowlist can't be checked from
+ * here: the line says so when the org has one.
+ */
+async function checkSecondMaintainer(ctx: Context): Promise<void> {
+  const check = "Second maintainer";
+  const source = "Who must be present";
+  const reply = await ctx.read.stratum("/approvers");
+  const approvers = asObject(field(reply.body, "approvers"));
+  if (reply.status !== 200 || !approvers) {
+    ctx.emit(
+      "fail",
+      check,
+      `${describeFailure(reply, "the project's maintainers")}. Check that someone other than the author can approve step 7's change`,
+      source,
+    );
+    return;
+  }
+  const people = asArray(approvers.people).map((person) => ({
+    username: asString(field(person, "username")) ?? "?",
+    self: field(person, "self") === true,
+    person: field(person, "kind") === "person",
+    ready: field(person, "meetsSignInRules") === true,
+    missing: asArray(field(person, "missing")).filter((m): m is string => typeof m === "string"),
+  }));
+  const ipNote =
+    field(approvers.rules, "ipAllowlist") === true
+      ? "; they must also approve from one of the org's allowed networks"
+      : "";
+  const others = people.filter((p) => !p.self && p.person);
+  const ready = others.filter((p) => p.ready);
+  if (ready.length > 0) {
+    ctx.emit(
+      "pass",
+      check,
+      `${ready.map((p) => `@${p.username}`).join(", ")} can approve step 7's change: write access and the org's sign-in rules met${ipNote}`,
+      source,
+    );
+    return;
+  }
+  const you = people.find((p) => p.self);
+  const agents = people.filter((p) => !p.self && !p.person);
+  const agentNote =
+    agents.length > 0
+      ? `; an agent cannot approve: ${agents.map((p) => `@${p.username}`).join(", ")}`
+      : "";
+  if (others.length === 0) {
+    ctx.emit(
+      "fail",
+      check,
+      `no one but you${you ? ` (@${you.username})` : ""} has write access to ${ctx.target.project}${agentNote}. Give a second maintainer write access before step 7`,
+      source,
+    );
+    return;
+  }
+  const lacking = others.map(
+    (p) =>
+      `@${p.username} lacks ${p.missing.length > 0 ? p.missing.map((m) => clip(m, 120)).join(" and ") : "something the org's sign-in rules ask for"}`,
+  );
+  ctx.emit(
+    "fail",
+    check,
+    `no second maintainer can approve step 7's change today: ${lacking.join("; ")}${agentNote}${ipNote}`,
+    source,
   );
 }
 
@@ -1653,7 +1835,12 @@ async function checkCutoverLog(ctx: Context): Promise<void> {
 
 /** The rows of the runbook's "Cutover log" table, keyed by column heading. */
 export function cutoverLogRows(runbook: string): Array<Record<string, string>> {
-  const start = runbook.indexOf("\n## Cutover log");
+  return markdownTableRows(runbook, "Cutover log");
+}
+
+/** The table rows under a document's `## heading` (up to the next one), keyed by column heading. */
+export function markdownTableRows(runbook: string, heading: string): Array<Record<string, string>> {
+  const start = runbook.indexOf(`\n## ${heading}`);
   if (start === -1) return [];
   const section = runbook.slice(start + 1).split("\n## ")[0] ?? "";
   const tableLines = section.split("\n").filter((line) => line.trim().startsWith("|"));
@@ -1669,8 +1856,8 @@ export function cutoverLogRows(runbook: string): Array<Record<string, string>> {
   return body.map((line) => {
     const row: Record<string, string> = {};
     cells(line).forEach((cell, i) => {
-      const heading = headings[i];
-      if (heading) row[heading] = cell;
+      const name = headings[i];
+      if (name) row[name] = cell;
     });
     return row;
   });
