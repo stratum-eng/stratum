@@ -498,6 +498,42 @@ describe("passkeys as a second factor", () => {
       });
     });
 
+    it("refuses an assertion from a credential that was never registered (SI-420)", async () => {
+      await enroll(await freshSession());
+      const stranger = await makeSoftAuthenticator();
+      const pending = await primary();
+      const res = await verify(
+        pending,
+        await stranger.authenticate(await assertionOptions(pending), BASE),
+      );
+      expect(res.status).toBe(400);
+      expect((await jsonOf(res)).error).toMatch(/not registered to this account/);
+      expect(raw.prepare("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 1 });
+      const failure = raw
+        .prepare("SELECT actor_id, detail FROM audit_log WHERE action = 'auth.failed'")
+        .get() as { actor_id: string; detail: string };
+      expect(failure.actor_id).toBe(USER);
+      expect(JSON.parse(failure.detail)).toMatchObject({ reason: "unknown_credential" });
+    });
+
+    it("refuses another user's genuine passkey as this account's second factor (SI-420)", async () => {
+      // Bob's authenticator is real and registered — to Bob. Presented during
+      // Alice's sign-in it must resolve to nothing, not to Bob's key.
+      const { authn: bobsKey } = await enroll(await freshSession("usr_bob"));
+      await enroll(await freshSession());
+      const pending = await primary();
+      const res = await verify(
+        pending,
+        await bobsKey.authenticate(await assertionOptions(pending), BASE),
+      );
+      expect(res.status).toBe(400);
+      expect((await jsonOf(res)).error).toMatch(/not registered to this account/);
+      expect(cookieFrom(res, "stratum_session")).toBeUndefined();
+      // Bob's stored counter did not move either.
+      const bobs = await getPasskeyByCredentialId(db, logger, "usr_bob", bobsKey.credentialId);
+      expect(bobs.success && bobs.data.lastUsedAt).toBeNull();
+    });
+
     it("accepts a recovery code exactly once", async () => {
       const { body } = await enroll(await freshSession());
       const code = (body.recoveryCodes?.[3] ?? "").toUpperCase(); // typed in caps: still matches
@@ -688,6 +724,14 @@ describe("passkeys as a second factor", () => {
       expect(removed.status).toBe(200);
       expect(raw.prepare("SELECT COUNT(*) AS n FROM recovery_codes").get()).toEqual({ n: 0 });
       expect(auditActions(raw)).toContain("passkey.removed");
+
+      // A passkey is only ever a second factor, so removing the last one leaves
+      // the account's primary sign-in working, now without the extra step
+      // (SI-420): the account is not locked out.
+      const signIn = await req(`/test/primary/${USER}`);
+      expect(signIn.status).toBe(302);
+      expect(signIn.headers.get("Location")).toBe("/landing");
+      expect(cookieFrom(signIn, "stratum_session")).toBeTruthy();
     });
 
     it("lets a user remove their last passkey even while an org requires one", async () => {
