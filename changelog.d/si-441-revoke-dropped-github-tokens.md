@@ -1,2 +1,0 @@
-### Security
-- **Stratum now revokes a stored GitHub authorization at GitHub every time it removes one.** It already did this when you disconnect under **Settings → GitHub** or delete your account. It now also does it when your account's linked GitHub account changes, when another account's leftover authorization for your GitHub account is cleared, and when an authorization lapses or GitHub rejects it. Before, those removals left the token valid at GitHub until it expired. Revocation is best effort: if GitHub can't be reached, the authorization is still removed.
