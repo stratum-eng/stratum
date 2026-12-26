@@ -1,2 +1,0 @@
-### Fixed
-- **Commit lists now include the commits a merge brought in.** When the project page's recent commits or `GET /api/projects/{namespace}/{slug}/log` were answered by Stratum's fast read path, a branch with merges showed only the merge commits on the branch itself and left out the commits from the merged branch. They now show the full history, newest first, as `git log` and GitHub do, and as the slower path already did.

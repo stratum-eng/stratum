@@ -1,2 +1,0 @@
-### Added
-- **Responses now say where their time went.** Every response carries a `Server-Timing` header with the milliseconds spent in the database, in repository storage, in calls to GitHub and in rendering the page, plus the total, so browser devtools show them under the request's timing. Error responses carry only the total. A request that takes over a second also logs one `Slow request` line with its route pattern (never the address itself), status, the same figures and how many database queries it ran.
