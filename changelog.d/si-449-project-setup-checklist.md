@@ -1,2 +1,0 @@
-### Added
-- **A "Set up this project" card on the project page.** Project admins see what a new project still needs before its first change goes through: the GitHub App reaching the repository, a policy, who pays for AI review (included, a daily budget, or the project's own provider key), a first verdict, and a teammate with access or an open invite. Each item says done or not and links to where to do it. The card counts people and never names them. It goes away once every item is done, or when an admin dismisses it with `POST /api/projects/{namespace}/{slug}/setup/dismiss`.

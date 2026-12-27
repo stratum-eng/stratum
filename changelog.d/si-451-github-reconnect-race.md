@@ -1,2 +1,0 @@
-### Fixed
-- **Reconnecting GitHub while Stratum revokes an earlier authorization no longer loses the new connection without a word.** Connecting waits up to 10 seconds for a revoke of the same GitHub account's authorization to finish before it asks GitHub for a token. If a connection still slips in, Stratum finds it once the revoke ends, removes it, and Settings says "Your GitHub connection was reset. Connect GitHub again."
