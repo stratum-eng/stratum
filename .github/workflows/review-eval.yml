@@ -10,15 +10,17 @@
 # itself cannot run (a malformed case, a refused API call). Without its own
 # credentials (below) it skips, with a notice, before checking anything out.
 #
-# When it runs: once per pull request, when it is marked ready (or opened as
-# ready), and on manual dispatch. Not on every push: each push used to run all
-# 24 cases three times (72 reviews, about $0.25 a run), about $65 a month at
-# our pace, and three rounds of the default model come out identical. To
-# re-measure a PR after more pushes, run it from the Actions tab on its branch.
+# When it runs: only when a person asks, because every run calls a paid model.
+# On a pull request, add the `run-review-eval` label (one run per label added;
+# remove and add it again to re-measure after more pushes). Or start it from
+# the Actions tab, which also takes a model. Opening a PR or marking it ready no
+# longer runs it: the `Review eval skipped` job writes a note in the job summary
+# instead. It used to run on every ready PR that touched eval code, about $0.08
+# to $0.25 each, which was spend nobody had approved.
 #
-# Cost: one round, one gate call and one judge call per case, about $0.08 a
-# run on Scout. Manual runs can still ask for more rounds with `+repeat=N` in
-# the model input.
+# Cost: one round, one gate call and one judge call per case, about $0.08 to
+# $0.25 a run on the gate's own model. Manual runs can still ask for more
+# rounds with `+repeat=N` in the model input.
 #
 # Repository secrets of its own, read by no other workflow (SI-170):
 #   REVIEW_EVAL_CLOUDFLARE_ACCOUNT_ID - the account the runs are billed to
@@ -30,9 +32,10 @@ name: Review eval
 
 on:
   pull_request:
-    # opened covers a PR opened as ready; a draft is skipped by the job's `if`
-    # and then measured once when it is marked ready.
-    types: [opened, ready_for_review]
+    # `labeled` runs it when a person adds `run-review-eval`. `opened` and
+    # `ready_for_review` only write the skip note, so the author learns how to
+    # run it; any other label does nothing.
+    types: [opened, ready_for_review, labeled]
     paths:
       - "src/evaluation/**"
       - "src/github/sync.ts"
@@ -53,23 +56,59 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: review-eval-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  # No secrets and no checkout: says why the eval did not run on this event.
+  skipped:
+    name: Review eval skipped
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: >
+      github.repository == 'stratum-eng/stratum' &&
+      github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' ||
+        (github.event.label.name == 'run-review-eval' &&
+          (github.event.pull_request.draft ||
+           github.event.pull_request.head.repo.full_name != github.repository)))
+    steps:
+      - name: Say why
+        env:
+          ACTION: ${{ github.event.action }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$ACTION" != "labeled" ]; then
+            reason="It runs only when a maintainer adds the \`run-review-eval\` label to this pull request, or starts it from the Actions tab, because each run calls a paid model (about \$0.08 to \$0.25)."
+          elif [ "$DRAFT" = "true" ]; then
+            reason="This pull request is a draft. Mark it ready, then remove and add the \`run-review-eval\` label again."
+          else
+            reason="It never runs on a pull request from a fork, because it runs the pull request's code with a Cloudflare token."
+          fi
+          {
+            echo "## Review eval skipped"
+            echo
+            echo "$reason"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Review eval skipped. $reason"
+
   eval:
     name: Review eval
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # This runs the PR's own code with a Cloudflare token in its environment,
-    # so never on a fork, and never on a draft. Marking a PR ready is a
-    # person's step, and it is the approval for that code to run with the token.
+    # so never on a fork, and never on a draft. Adding the label is a person's
+    # step, and it is the approval both for that code to run with the token and
+    # for the spend.
     if: >
       github.repository == 'stratum-eng/stratum' &&
       (github.event_name == 'workflow_dispatch' ||
-        (github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.event.action == 'labeled' &&
+         github.event.label.name == 'run-review-eval' &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
          !github.event.pull_request.draft))
+    # On the job, not the workflow, so the skip note and other labels never
+    # cancel a run in progress.
+    concurrency:
+      group: review-eval-${{ github.head_ref || github.ref }}
+      cancel-in-progress: true
     steps:
       # Before any of the PR's code is checked out: with no token of its own
       # the job skips rather than falling back to a shared one.

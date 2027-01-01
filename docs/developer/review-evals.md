@@ -242,14 +242,17 @@ most three rounds of six requests, twelve and 30,000 characters per part of the 
 `src/evaluation/review-explore.ts`). Each round is another call, so tokens and dollars per review count
 every call. Commits the checkout lacks are fetched as for repository context. `+repeat=N` in the model input sets the rounds from the workflow (`--repeat`), for a one-round smoke test before a full run.
 
-**In CI.** `.github/workflows/review-eval.yml` runs the suite once per pull request that
-touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, when it is marked ready
-(or opened as ready), for one round; and on demand from the Actions tab (`workflow_dispatch`,
-optionally with another model, and `+repeat=N` for more rounds). It no longer runs on every push:
-three rounds on each push cost about $65 a month, and rounds of the default model come out the
-same. To re-measure a pull request after more pushes, dispatch the workflow on its branch. The numbers are in the job summary
+**In CI.** `.github/workflows/review-eval.yml` runs the suite only when a person asks, because
+every run calls a paid model (about $0.08 to $0.25 a round). On a pull request that touches
+`src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, add the `run-review-eval` label:
+one round runs for each time the label is added, so remove it and add it again to re-measure after
+more pushes. Or start it from the Actions tab (`workflow_dispatch`, optionally with another model,
+and `+repeat=N` for more rounds). Opening such a pull request or marking it ready runs only a
+"Review eval skipped" job, which says this in its job summary. Until Dec 22 it ran automatically
+on every ready pull request that touched eval code, which was spend nobody approved. The numbers are in the job summary
 and the per-case JSON is the `review-eval-results` artifact. It is informational: it never blocks a
-merge. It skips drafts and forks, because it runs the pull request's code with a Cloudflare token.
+merge. It skips drafts and forks, even when labelled, because it runs the pull request's code with a
+Cloudflare token.
 That token is its own: the repository secrets `REVIEW_EVAL_CLOUDFLARE_API_TOKEN` (Workers AI Read
 only) and `REVIEW_EVAL_CLOUDFLARE_ACCOUNT_ID`, which no other workflow reads, never the shared
 `CLOUDFLARE_API_TOKEN` that can deploy. Without both set, the job skips with a notice before it
