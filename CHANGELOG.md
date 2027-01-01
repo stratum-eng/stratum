@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2027-01-01
+
+### Security
+- **Updated hono to 4.13.28 and ws to 8.23.4.** The hono advisory (GHSA-fchq-xxfc-3c5m) concerns its AWS Lambda adapters, which Stratum doesn't use. The four ws advisories (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr) affect only the local development and test tooling (Wrangler's Miniflare), not the hosted service; ws is pinned through an npm override until Miniflare moves past 8.23.1.
+
 ## [0.14.0] - 2026-12-27
 
 ### Changed
@@ -3322,7 +3327,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/stratum-eng/stratum/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/stratum-eng/stratum/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/stratum-eng/stratum/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/stratum-eng/stratum/compare/v0.11.0...v0.12.0

@@ -1,2 +1,0 @@
-### Security
-- **Updated hono to 4.13.28 and ws to 8.23.4.** The hono advisory (GHSA-fchq-xxfc-3c5m) concerns its AWS Lambda adapters, which Stratum doesn't use. The four ws advisories (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr) affect only the local development and test tooling (Wrangler's Miniflare), not the hosted service; ws is pinned through an npm override until Miniflare moves past 8.23.1.
