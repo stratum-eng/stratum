@@ -17,15 +17,15 @@ The staging environment provides an isolated copy of the production infrastructu
 
 | Environment | Database Name | Database ID |
 |-------------|---------------|-------------|
-| Production | stratum | `de9b583b-d5f3-4868-a1eb-2208b76c7062` |
-| Staging | stratum-staging | `85c63ac2-381e-4cd9-9c35-e89dad02df65` |
+| Production | stratum | `REPLACE_WITH_NEW_PRODUCTION_D1_ID` |
+| Staging | stratum-staging | `REPLACE_WITH_NEW_STAGING_D1_ID` |
 
 ### KV Namespaces
 
 | Environment | Binding | ID |
 |-------------|---------|-----|
-| Production | STATE | `2285977f426647cf9e3db347cbc0f03b` |
-| Staging | STATE | `18a609aeddac442087de919a12677856` |
+| Production | STATE | `REPLACE_WITH_NEW_PRODUCTION_STATE_KV_ID` |
+| Staging | STATE | `REPLACE_WITH_NEW_STAGING_STATE_KV_ID` |
 
 ### Artifacts (Git Repositories)
 
@@ -55,12 +55,12 @@ namespace = "stratum-staging"
 
 [[env.staging.kv_namespaces]]
 binding = "STATE"
-id = "18a609aeddac442087de919a12677856"
+id = "REPLACE_WITH_NEW_STAGING_STATE_KV_ID"
 
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "stratum-staging"
-database_id = "85c63ac2-381e-4cd9-9c35-e89dad02df65"
+database_id = "REPLACE_WITH_NEW_STAGING_D1_ID"
 migrations_dir = "migrations"
 ```
 
