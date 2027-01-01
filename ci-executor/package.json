@@ -20,12 +20,12 @@
     "lint:fix": "biome check --write src tests"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
-    "@cloudflare/workers-types": "^5.20261207.1",
+    "@biomejs/biome": "^2.6.12",
+    "@cloudflare/workers-types": "^5.20261225.1",
     "@types/node": "^22.0.0",
     "typescript": "^5.8.3",
     "vitest": "^5.1.2",
-    "wrangler": "4.171.1"
+    "wrangler": "4.177.0"
   },
   "engines": {
     "node": ">=22.12.0"
