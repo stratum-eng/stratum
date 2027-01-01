@@ -4,7 +4,7 @@
  * to the project see it.
  */
 import { renderToString } from "hono/jsx/dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import {
   getProjectReviewCosts,
@@ -254,7 +254,15 @@ describe("who sees the cost", () => {
     return worker.fetch(new Request(`${ORIGIN}/@ana/api/settings`, { headers }), env, ctx);
   }
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(async () => {
+    // The page reads "this month" from the clock, and the seeded reviews are in
+    // December 2026, so the clock is pinned there.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
     const sqlite = makeSqliteD1();
     env = { DB: sqlite.db, STATE: makeFakeKV() } as unknown as Env;
     for (const [id, username] of [
